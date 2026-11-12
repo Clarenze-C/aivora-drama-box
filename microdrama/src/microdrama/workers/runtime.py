@@ -46,13 +46,22 @@ from microdrama.contracts.enums import JobStatus, QueueName
 from microdrama.contracts.errors import DuplicateSemanticKey, MicrodramaError, SchemaInvalid
 from microdrama.contracts.infra import Clock, RateLimiter
 from microdrama.core.jobs import (
+    Deferred,
     Failed,
     Job,
     JobContext,
     JobOutcome,
     JobService,
+    LlmBlocked,
+    LlmCancelled,
+    LlmDeferred,
+    LlmLeaseLost,
+    LlmNeedsReconciliation,
+    LlmWait,
+    NeedsReconciliation,
     RetryLater,
     Succeeded,
+    WaitExternal,
 )
 from microdrama.persistence.db import Database
 
@@ -243,10 +252,49 @@ class WorkerRuntime:
             context = self._jobs.context(job, self._deployment.name)
             try:
                 outcome = handler(context)
+            # A0 §5.2: signals are translated before generic exception handling —
+            # a MicrodramaError raised by the step is still an attempt failure below.
+            except LlmWait as signal:
+                outcome = WaitExternal(
+                    external_id=signal.external_id, poll_after_ms=signal.poll_after_ms
+                )
+            except LlmDeferred as signal:
+                outcome = Deferred(reason=signal.reason, retry_after_ms=signal.retry_after_ms)
+            except LlmBlocked as signal:
+                outcome = Failed(error_code="LLM_BLOCKED", detail=signal.detail[:500])
+            except LlmCancelled:
+                # §5.1: the gateway confirmed the cancellation
+                outcome = Failed(error_code="CANCELLED", detail="llm invocation cancelled")
+            except LlmNeedsReconciliation as signal:
+                outcome = NeedsReconciliation(
+                    detail=signal.detail[:500], external_id=signal.invocation_id
+                )
+            except LlmLeaseLost:
+                # Stop every guarded write and never finish: the durable operation stays
+                # in flight; the janitor quarantines the expired job and the reconciler
+                # resolves it under its own authority (A0 §5.1 lease-loss contract).
+                return RunReport(
+                    job.queue,
+                    job.id,
+                    job.job_type,
+                    "LEASE_LOST",
+                    "no finish; left for reconciliation",
+                )
             except MicrodramaError as error:
                 outcome = Failed(error_code=error.code, detail=error.message)
             except Exception as error:  # a handler bug fails the attempt, never the worker
                 outcome = Failed(error_code=type(error).__name__, detail=str(error)[:500])
+        if isinstance(outcome, Deferred):
+            # A0 §5.2: a deferral is handled before ordinary completion — it never
+            # reaches finish(), whose in-flight rules would quarantine instead.
+            self._jobs.defer(
+                job.id,
+                worker_id=self._deployment.name,
+                retry_after_ms=outcome.retry_after_ms,
+                now=now,
+                reason=outcome.reason,
+            )
+            return RunReport(job.queue, job.id, job.job_type, "RATE_DEFERRED", outcome.reason.value)
         self._finish(job, outcome, now=now)
         if isinstance(outcome, Failed):
             action, detail = "FAILED", outcome.error_code

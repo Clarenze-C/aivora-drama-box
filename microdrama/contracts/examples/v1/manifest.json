@@ -762,7 +762,7 @@
     "model": "ProviderOperation"
   },
   "examples/v1/valid/ProviderOperationResult.json": {
-    "canonical_sha256": "c3631a02cae5fb3c2e12f0f1822621441f0d26cccaf7890027c30eac6f01344e",
+    "canonical_sha256": "398c965b03a40e22a74d996355e9b8145bbe06620be28df59742a5c9128e7ba4",
     "expect": "valid",
     "model": "ProviderOperationResult"
   },

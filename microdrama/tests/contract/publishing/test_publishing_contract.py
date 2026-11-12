@@ -40,13 +40,16 @@ def test_publish_job_specs_match_the_frozen_contracts() -> None:
     assert specs["publish.submit_slot"].input_model is PublicationCommand
 
 
-def test_unmetered_kinds_are_exactly_the_publish_operations() -> None:
+def test_unmetered_kinds_are_exactly_the_publish_operations_plus_llm_subscription() -> None:
+    # A0 §5.5(1) adds llm.subscription (quota-admitted, never cash-metered); the
+    # four publishing exemptions and the mandatory job linkage are unchanged.
     assert UNMETERED_OPERATION_KINDS == frozenset(
         {
             "publish.submit_slot",
             "publish.poll_status",
             "publish.reconcile_slot",
             "publish.update_metadata",
+            "llm.subscription",
         }
     )
 

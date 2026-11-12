@@ -1,6 +1,7 @@
 {
   "error_code": null,
   "external_id": "fake-prompt-0001",
+  "launched": null,
   "operation_id": "d17b2edf-68d7-5728-8f0d-51c64eb4853b",
   "outputs": [
     {
@@ -14,6 +15,7 @@
   ],
   "provenance": "FAKE_SYNTHETIC",
   "raw_response_key": null,
+  "refusal_reason": null,
   "retry_after_ms": null,
   "schema_version": "1.0",
   "state": "FAILED",

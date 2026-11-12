@@ -136,12 +136,15 @@ def test_every_event_core_emits_is_a_valid_contract_event_type(event_type: str) 
 def test_outcome_union_and_hook_names_are_stable() -> None:
     from microdrama.core import hooks, jobs
 
+    # Extended deliberately for A0 (spec §5.2): Deferred joins the V1 five; V1 outcome
+    # behaviour is unchanged (pinned by the A0 V1 regression tests).
     assert set(typing.get_args(jobs.JobOutcome)) == {
         jobs.Succeeded,
         jobs.WaitExternal,
         jobs.RetryLater,
         jobs.Failed,
         jobs.NeedsReconciliation,
+        jobs.Deferred,
     }
     assert hooks.TransitionGuard.__name__ == "TransitionGuard"
     assert hooks.ApprovalHook.__name__ == "ApprovalHook"

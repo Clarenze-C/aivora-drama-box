@@ -124,7 +124,8 @@
         "FAILED",
         "CANCELLED",
         "UNKNOWN",
-        "NOT_FOUND"
+        "NOT_FOUND",
+        "REFUSED_PRELAUNCH"
       ],
       "title": "ProviderOperationState",
       "type": "string"
@@ -300,10 +301,10 @@
       "type": "object"
     }
   },
-  "$id": "urn:microdrama:contracts:1.15.0:ProviderOperationResult",
+  "$id": "urn:microdrama:contracts:1.16.0:ProviderOperationResult",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
-  "description": "Result of submit/status/reconcile. UNKNOWN means reconcile, never blind resubmit.",
+  "description": "Result of submit/status/reconcile. UNKNOWN means reconcile, never blind resubmit.\n\n``launched`` and ``refusal_reason`` carry the gateway's admission evidence (A0 §5.5):\na REFUSED_PRELAUNCH result must prove ``launched=false`` and name the admission\nrefusal; the same evidence gates the kind-limited ``PENDING_SUBMIT -> CANCELLED``\ntransition and the REFUSED_PRELAUNCH re-arm in ``resubmit_allowed``.",
   "properties": {
     "error_code": {
       "anyOf": [
@@ -332,6 +333,19 @@
       ],
       "default": null,
       "title": "External Id"
+    },
+    "launched": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Whether the provider actually launched the call",
+      "title": "Launched"
     },
     "operation_id": {
       "format": "uuid",
@@ -364,6 +378,21 @@
       "default": null,
       "description": "Private raw response",
       "title": "Raw Response Key"
+    },
+    "refusal_reason": {
+      "anyOf": [
+        {
+          "maxLength": 500,
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Admission refusal reason (pre-launch, launched=false)",
+      "title": "Refusal Reason"
     },
     "retry_after_ms": {
       "anyOf": [

@@ -131,7 +131,9 @@ def test_hook_protocols_are_runtime_checkable() -> None:
     assert not isinstance(object(), hooks.ApprovalHook)
 
 
-def test_job_outcome_union_is_exactly_the_five_handler_outcomes() -> None:
+def test_job_outcome_union_is_exactly_the_six_handler_outcomes() -> None:
+    # Extended deliberately for A0 (spec §5.2): Deferred joins the V1 five; V1
+    # outcome behaviour is unchanged (pinned by the A0 V1 regression tests).
     members = set(typing.get_args(jobs.JobOutcome))
     assert members == {
         jobs.Succeeded,
@@ -139,6 +141,7 @@ def test_job_outcome_union_is_exactly_the_five_handler_outcomes() -> None:
         jobs.RetryLater,
         jobs.Failed,
         jobs.NeedsReconciliation,
+        jobs.Deferred,
     }
 
 

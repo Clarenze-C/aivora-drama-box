@@ -9,13 +9,14 @@
         "FAILED",
         "CANCELLED",
         "UNKNOWN",
-        "NOT_FOUND"
+        "NOT_FOUND",
+        "REFUSED_PRELAUNCH"
       ],
       "title": "ProviderOperationState",
       "type": "string"
     }
   },
-  "$id": "urn:microdrama:contracts:1.15.0:ProviderOperation",
+  "$id": "urn:microdrama:contracts:1.16.0:ProviderOperation",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "description": "Durable record of one external call (submit → status → reconcile).",

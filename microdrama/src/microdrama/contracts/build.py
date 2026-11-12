@@ -35,7 +35,7 @@ from microdrama.contracts.registry import ALL_MODELS, CORE_PAYLOADS
 from microdrama.contracts.v2 import V2Record, verify_v2_record_hash
 
 ROOT = Path(__file__).resolve().parents[3] / "contracts"
-LEGACY_CONTRACT_VERSION = "1.15.0"
+LEGACY_CONTRACT_VERSION = "1.16.0"
 
 
 def _schema_generation(model: type[BaseModel]) -> tuple[str, str]:

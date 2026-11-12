@@ -92,14 +92,17 @@ CLEANUP_OPERATION_KINDS: frozenset[str] = frozenset(
 
 # Provider operation kinds that need no budget reservation. Publishing calls are free platform
 # API requests: no provider bills them, so a reservation would be a fabricated hold (reserve()
-# already refuses zero-exposure prices). They still carry job linkage for crash recovery. The
-# database CHECK (relaxed per kind by migration 0016) is the second layer of this rule (V-24).
+# already refuses zero-exposure prices). Subscription LLM calls are admitted by quota, not by
+# cash: no reservation, no UsageReceipt, no charge (A0 §1.2/§5.5). They still carry job linkage
+# for crash recovery. The database CHECK (relaxed per kind by migrations 0016 and 0027) is the
+# second layer of this rule (V-24).
 UNMETERED_OPERATION_KINDS: frozenset[str] = frozenset(
     {
         "publish.submit_slot",
         "publish.poll_status",
         "publish.reconcile_slot",
         "publish.update_metadata",
+        "llm.subscription",
     }
 )
 
@@ -726,7 +729,13 @@ class ProviderOperation(VersionedPayload):
 
 
 class ProviderOperationResult(VersionedPayload):
-    """Result of submit/status/reconcile. UNKNOWN means reconcile, never blind resubmit."""
+    """Result of submit/status/reconcile. UNKNOWN means reconcile, never blind resubmit.
+
+    ``launched`` and ``refusal_reason`` carry the gateway's admission evidence (A0 §5.5):
+    a REFUSED_PRELAUNCH result must prove ``launched=false`` and name the admission
+    refusal; the same evidence gates the kind-limited ``PENDING_SUBMIT -> CANCELLED``
+    transition and the REFUSED_PRELAUNCH re-arm in ``resubmit_allowed``.
+    """
 
     operation_id: UUID
     state: ProviderOperationState
@@ -736,6 +745,12 @@ class ProviderOperationResult(VersionedPayload):
     error_code: ShortText | None = None
     transient: bool = False
     retry_after_ms: DurationMs | None = None
+    launched: bool | None = Field(
+        default=None, description="Whether the provider actually launched the call"
+    )
+    refusal_reason: ShortText | None = Field(
+        default=None, description="Admission refusal reason (pre-launch, launched=false)"
+    )
     raw_response_key: ObjectKey | None = Field(default=None, description="Private raw response")
     provenance: Provenance
 
@@ -745,6 +760,13 @@ class ProviderOperationResult(VersionedPayload):
             raise ValueError("a succeeded operation cannot carry an error code")
         if self.state is ProviderOperationState.FAILED and not self.error_code:
             raise ValueError("a failed operation must carry an error code")
+        if self.state is ProviderOperationState.REFUSED_PRELAUNCH:
+            if self.launched is not False:
+                raise ValueError(
+                    "a REFUSED_PRELAUNCH result must prove launched=false admission evidence"
+                )
+            if not self.refusal_reason:
+                raise ValueError("a REFUSED_PRELAUNCH result must name its refusal reason")
         for receipt in self.usage:
             if (receipt.provenance is Provenance.FAKE_SYNTHETIC) != (
                 self.provenance is Provenance.FAKE_SYNTHETIC

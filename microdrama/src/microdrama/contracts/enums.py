@@ -132,6 +132,29 @@ class ProviderOperationState(StrEnum):
     CANCELLED = "CANCELLED"
     UNKNOWN = "UNKNOWN"  # ambiguous: reconcile before any resubmission
     NOT_FOUND = "NOT_FOUND"  # reconcile proved the provider never accepted it
+    # terminal admission refusal, proven launched=false; llm.subscription only (A0 §5.5).
+    # Not in flight: a job with only a REFUSED_PRELAUNCH operation is claimable again.
+    REFUSED_PRELAUNCH = "REFUSED_PRELAUNCH"
+
+
+class DeferReason(StrEnum):
+    """The closed vocabulary persisted on ``jobs.defer_reason`` (A0 §5.2, migration 0027).
+
+    Every value is mapped explicitly by the phase-A waiting view (A1 ruling OQ-3):
+    QUOTA_5H / PACE_WEEK / QUOTA_UNREADABLE / CONCURRENCY → WAITING_QUOTA;
+    BUDGET → WAITING_BUDGET; GATEWAY_UNAVAILABLE / PROVIDER_RATE_LIMITED / the legacy
+    RATE_LIMITED → WAITING_PROVIDER. ``defer_reason IS NULL`` on a RETRY_WAIT job is an
+    ordinary bounded transport retry (a RetryLater outcome), which projects no wait row.
+    """
+
+    QUOTA_5H = "QUOTA_5H"
+    PACE_WEEK = "PACE_WEEK"
+    QUOTA_UNREADABLE = "QUOTA_UNREADABLE"
+    CONCURRENCY = "CONCURRENCY"
+    BUDGET = "BUDGET"
+    GATEWAY_UNAVAILABLE = "GATEWAY_UNAVAILABLE"
+    PROVIDER_RATE_LIMITED = "PROVIDER_RATE_LIMITED"
+    RATE_LIMITED = "RATE_LIMITED"  # legacy shared-bucket throttle deferral (V1 runtime)
 
 
 class PodState(StrEnum):

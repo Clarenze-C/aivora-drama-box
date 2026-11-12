@@ -4,13 +4,20 @@ Every external call (submit, poll, cancel) is first recorded with ``begin`` unde
 so a crash can never create an untracked external request. The state machine allows:
 
     PENDING_SUBMIT -> SUBMITTED | RUNNING | SUCCEEDED | FAILED | UNKNOWN | NOT_FOUND
-    SUBMITTED / RUNNING -> RUNNING | SUCCEEDED | FAILED | UNKNOWN | CANCELLED
+                     | CANCELLED | REFUSED_PRELAUNCH   (both llm.subscription only, A0 §5.5)
+    SUBMITTED / RUNNING -> RUNNING | SUCCEEDED | FAILED | UNKNOWN | CANCELLED | REFUSED_PRELAUNCH
+                                                                            (llm.subscription only)
     UNKNOWN -> NOT_FOUND | SUBMITTED | RUNNING | SUCCEEDED | FAILED
     NOT_FOUND -> PENDING_SUBMIT only through ``resubmit_allowed`` (reconciliation proved the
                  provider never accepted the request)
-    SUCCEEDED / FAILED / CANCELLED are terminal
+    REFUSED_PRELAUNCH -> PENDING_SUBMIT only through ``resubmit_allowed`` (llm.subscription
+                 only, and only with durable launched=false admission-refusal evidence)
+    SUCCEEDED / FAILED / CANCELLED / REFUSED_PRELAUNCH are terminal
 
-UNKNOWN is never resubmitted: it must be reconciled first.
+UNKNOWN is never resubmitted: it must be reconciled first. The two A0 edges (REFUSED_PRELAUNCH
+from anywhere, and PENDING_SUBMIT -> CANCELLED) sit in the static map but are refused by
+``record_result`` for every kind except ``llm.subscription``, and require launched=false
+gateway evidence (A0 §5.5).
 """
 
 from __future__ import annotations
@@ -38,20 +45,53 @@ from microdrama.core.events import append_event
 from microdrama.persistence.db import Tx, update_with_revision
 
 _S = ProviderOperationState
+#: The only operation kind that may record admission refusals and the kind-limited
+#: queued-cancellation edge (A0 §5.5). Enforced in ``record_result``/``resubmit_allowed``
+#: on top of the static ``ALLOWED_MOVES`` map.
+LLM_SUBSCRIPTION_KIND = "llm.subscription"
 ALLOWED_MOVES: Mapping[ProviderOperationState, frozenset[ProviderOperationState]] = {
     _S.PENDING_SUBMIT: frozenset(
-        {_S.SUBMITTED, _S.RUNNING, _S.SUCCEEDED, _S.FAILED, _S.UNKNOWN, _S.NOT_FOUND}
+        {
+            _S.SUBMITTED,
+            _S.RUNNING,
+            _S.SUCCEEDED,
+            _S.FAILED,
+            _S.UNKNOWN,
+            _S.NOT_FOUND,
+            _S.CANCELLED,  # llm.subscription only, with launched=false evidence (A0)
+            _S.REFUSED_PRELAUNCH,  # llm.subscription only (A0)
+        }
     ),
-    _S.SUBMITTED: frozenset({_S.RUNNING, _S.SUCCEEDED, _S.FAILED, _S.UNKNOWN, _S.CANCELLED}),
-    _S.RUNNING: frozenset({_S.RUNNING, _S.SUCCEEDED, _S.FAILED, _S.UNKNOWN, _S.CANCELLED}),
+    _S.SUBMITTED: frozenset(
+        {_S.RUNNING, _S.SUCCEEDED, _S.FAILED, _S.UNKNOWN, _S.CANCELLED, _S.REFUSED_PRELAUNCH}
+    ),
+    _S.RUNNING: frozenset(
+        {_S.RUNNING, _S.SUCCEEDED, _S.FAILED, _S.UNKNOWN, _S.CANCELLED, _S.REFUSED_PRELAUNCH}
+    ),
     _S.UNKNOWN: frozenset({_S.NOT_FOUND, _S.SUBMITTED, _S.RUNNING, _S.SUCCEEDED, _S.FAILED}),
     _S.SUCCEEDED: frozenset(),
     _S.FAILED: frozenset(),
     _S.CANCELLED: frozenset(),
     _S.NOT_FOUND: frozenset(),
+    _S.REFUSED_PRELAUNCH: frozenset(),
 }
 _IN_FLIGHT = frozenset({_S.PENDING_SUBMIT, _S.SUBMITTED, _S.RUNNING, _S.UNKNOWN})
 _SUBMISSION_STATES = frozenset({_S.SUBMITTED, _S.RUNNING, _S.SUCCEEDED})
+
+
+def _require_llm_edge(
+    row: Mapping[str, Any],
+    *,
+    what: str,
+) -> None:
+    """Refuse an A0 edge for every kind except ``llm.subscription``."""
+    if row["operation_kind"] != LLM_SUBSCRIPTION_KIND:
+        raise InvalidTransition(
+            f"{what} is allowed only for llm.subscription operations; this one is "
+            f"{row['operation_kind']}",
+            from_state=row["state"],
+            to_state="LLM_EDGE",
+        )
 
 
 def _aware(value: datetime, name: str) -> datetime:
@@ -232,14 +272,14 @@ def begin(
             summary=_summary(blocking),
         )
     not_found = tx.fetchall(
-        "SELECT id, state FROM provider_operations WHERE job_id = %s AND state = 'NOT_FOUND' "
-        "ORDER BY created_at, id",
+        "SELECT id, state FROM provider_operations WHERE job_id = %s "
+        "AND state IN ('NOT_FOUND', 'REFUSED_PRELAUNCH') ORDER BY created_at, id",
         (job_id,),
     )
     if not_found:
         raise Conflict(
-            "this job has a NOT_FOUND provider operation; resubmit it with resubmit_allowed "
-            "(same client token) instead of starting a new one",
+            "this job has a NOT_FOUND or REFUSED_PRELAUNCH provider operation; resubmit it "
+            "with resubmit_allowed (same client token) instead of starting a new one",
             operations=[{"id": str(row["id"]), "state": row["state"]} for row in not_found],
             summary=_summary(not_found),
         )
@@ -307,6 +347,27 @@ def record_result(
             from_state=current.value,
             to_state=target.value,
         )
+    # A0 §5.5: the admission-refusal and queued-cancellation edges are llm.subscription
+    # only, and both need durable launched=false gateway evidence.
+    if target is _S.REFUSED_PRELAUNCH:
+        _require_llm_edge(row, what="recording REFUSED_PRELAUNCH")
+        if result.launched is not False:
+            raise SchemaInvalid(
+                "REFUSED_PRELAUNCH needs launched=false admission-refusal evidence",
+                operation_id=str(operation_id),
+            )
+        if not result.refusal_reason:
+            raise SchemaInvalid(
+                "REFUSED_PRELAUNCH needs its refusal reason as evidence",
+                operation_id=str(operation_id),
+            )
+    if target is _S.CANCELLED and current is _S.PENDING_SUBMIT:
+        _require_llm_edge(row, what="PENDING_SUBMIT -> CANCELLED")
+        if result.launched is not False:
+            raise SchemaInvalid(
+                "PENDING_SUBMIT -> CANCELLED needs gateway evidence that no attempt launched",
+                operation_id=str(operation_id),
+            )
     if result.external_id is not None and row["external_id"] not in (None, result.external_id):
         raise Conflict(
             "provider external id changed for this operation", operation_id=str(operation_id)
@@ -349,7 +410,13 @@ def resubmit_allowed(
     now: datetime,
     deadline_at: datetime | None = None,
 ) -> ProviderOperation:
-    """Re-arm a NOT_FOUND operation for one more submission. UNKNOWN is refused."""
+    """Re-arm a NOT_FOUND operation for one more submission. UNKNOWN is refused.
+
+    A0 §5.5 (3): a REFUSED_PRELAUNCH operation is re-armed too, but only for
+    ``llm.subscription`` and only when ``last_result`` carries launched=false
+    admission-refusal evidence. NOT_FOUND re-arming and every paid restriction are
+    unchanged.
+    """
     instant = _aware(now, "now")
     peek = tx.fetchone(
         "SELECT job_id, reservation_id FROM provider_operations WHERE id = %s", (operation_id,)
@@ -359,9 +426,24 @@ def resubmit_allowed(
     _lock_linked(tx, peek["job_id"], peek["reservation_id"])
     row = _lock(tx, operation_id)
     current = ProviderOperationState(row["state"])
-    if current is not ProviderOperationState.NOT_FOUND:
+    if current is ProviderOperationState.REFUSED_PRELAUNCH:
+        _require_llm_edge(row, what="re-arming REFUSED_PRELAUNCH")
+        last = row["last_result"]
+        evidence = (
+            isinstance(last, Mapping)
+            and last.get("launched") is False
+            and bool(last.get("refusal_reason"))
+        )
+        if not evidence:
+            raise InvalidTransition(
+                "REFUSED_PRELAUNCH may be re-armed only with durable launched=false "
+                "admission-refusal evidence in last_result",
+                state=current.value,
+            )
+    elif current is not ProviderOperationState.NOT_FOUND:
         raise InvalidTransition(
-            f"only a NOT_FOUND operation may be resubmitted; this one is {current.value}",
+            f"only a NOT_FOUND or REFUSED_PRELAUNCH operation may be resubmitted; "
+            f"this one is {current.value}",
             state=current.value,
         )
     blocking = _linked_in_flight(

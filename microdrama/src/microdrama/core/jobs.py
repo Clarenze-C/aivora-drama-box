@@ -23,7 +23,7 @@ from typing import Any
 from uuid import UUID
 
 from microdrama.contracts.cost import ProviderOperationState
-from microdrama.contracts.enums import JobStatus, QueueName
+from microdrama.contracts.enums import DeferReason, JobStatus, QueueName
 from microdrama.contracts.errors import (
     Conflict,
     IdempotencyConflict,
@@ -80,12 +80,83 @@ class Failed:
 
 
 @dataclass(frozen=True)
+class Deferred:
+    """An attempt-preserving wait with a closed-vocabulary reason (A0 §5.2).
+
+    Handled before ordinary completion: it maps to ``JobService.defer()``, which refunds
+    the claim's attempt increment only when this claim incremented it, and persists the
+    reason on ``jobs.defer_reason``. Never returned while a linked provider operation is
+    still in flight — ``defer()`` quarantines such a job instead.
+    """
+
+    reason: DeferReason
+    retry_after_ms: int
+
+
+@dataclass(frozen=True)
 class NeedsReconciliation:
     detail: str
     external_id: str | None = None
 
 
-JobOutcome = Succeeded | WaitExternal | RetryLater | Failed | NeedsReconciliation
+JobOutcome = Succeeded | WaitExternal | RetryLater | Failed | NeedsReconciliation | Deferred
+
+
+# --- handler signals (A0 §5.2; shared with phase A) --------------------------------------
+#
+# A handler may raise these instead of returning an outcome. The worker runtime
+# translates them BEFORE generic exception handling; a plain ``MicrodramaError`` from a
+# handler is still an attempt failure, never a signal.
+
+
+class LlmWait(Exception):
+    """The step submitted durable external work; translate to ``WaitExternal``."""
+
+    def __init__(self, external_id: str, poll_after_ms: int) -> None:
+        super().__init__(external_id)
+        self.external_id = external_id
+        self.poll_after_ms = poll_after_ms
+
+
+class LlmDeferred(Exception):
+    """The step hit a wait with a closed-vocabulary reason; translate to ``Deferred``."""
+
+    def __init__(self, reason: DeferReason, retry_after_ms: int) -> None:
+        super().__init__(reason.value)
+        self.reason = reason
+        self.retry_after_ms = retry_after_ms
+
+
+class LlmBlocked(Exception):
+    """The step settled its operation and then hit a hard block; ``Failed('LLM_BLOCKED')``."""
+
+    def __init__(self, detail: str = "") -> None:
+        super().__init__(detail)
+        self.detail = detail
+
+
+class LlmCancelled(Exception):
+    """The invocation was cancelled (A0 §5.1); translate to ``Failed('CANCELLED')``."""
+
+    def __init__(self, invocation_id: str) -> None:
+        super().__init__(invocation_id)
+        self.invocation_id = invocation_id
+
+
+class LlmNeedsReconciliation(Exception):
+    """The launch outcome is ambiguous (A0 §5.1); translate to NeedsReconciliation."""
+
+    def __init__(self, invocation_id: str, detail: str = "") -> None:
+        super().__init__(detail or invocation_id)
+        self.invocation_id = invocation_id
+        self.detail = detail
+
+
+class LlmLeaseLost(Exception):
+    """The lease guard refused a guarded write: stop writing and never finish.
+
+    The durable operation stays in flight; the janitor quarantines the job and the
+    reconciler resolves it under its own authority (A0 §5.1/§5.3)."""
 
 
 # --- views ------------------------------------------------------------------------------
@@ -531,6 +602,11 @@ class JobService:
                 "lease_expires_at": lease_until,
                 "heartbeat_at": instant,
                 "attempt": attempt,
+                # A0 §5.2: the claim records whether it consumed an attempt, so a later
+                # Deferred can refund exactly an incrementing claim (a WAITING_EXTERNAL
+                # poll consumes none), and a stale defer_reason never survives the claim.
+                "consumed_attempt": from_queued,
+                "defer_reason": None,
             }
             updated = update_with_revision(
                 tx, "jobs", row["id"], row["revision"], values, now=instant
@@ -556,6 +632,7 @@ class JobService:
         worker_id: str,
         retry_after_ms: int,
         now: datetime | None = None,
+        reason: DeferReason = DeferReason.RATE_LIMITED,
     ) -> Job:
         """Return a RUNNING job to RETRY_WAIT WITHOUT consuming a transport attempt.
 
@@ -564,27 +641,49 @@ class JobService:
         failure, so the increment is restored — healthy work can never silently
         exhaust its attempt allowance on quota waits. Only the lease holder may
         defer, and only a RUNNING job; the durable event records the deferral.
+
+        A0 §5.2: the refund happens only when this claim actually incremented
+        ``attempt`` (the claim records ``consumed_attempt``; a WAITING_EXTERNAL
+        polling claim does not), and the closed-vocabulary ``reason`` is persisted
+        on ``jobs.defer_reason`` (migration 0027 CHECK). A deferral while any
+        linked provider operation is still in flight is refused: the job moves to
+        NEEDS_RECONCILIATION exactly as ``finish`` does — REFUSED_PRELAUNCH and
+        NOT_FOUND are settled, so a deferral after them is allowed.
         """
         worker = _worker(worker_id)
         delay = _whole(retry_after_ms, "retry_after_ms")
+        if not isinstance(reason, DeferReason):
+            raise SchemaInvalid(f"reason must be a DeferReason, got {reason!r}")
         instant = self._now(now)
         with self._db.transaction() as tx:
             row = self._lock(tx, job_id)
             if not self._holds_lease(row, worker, instant):
                 raise Conflict("lease lost", job_id=str(job_id), status=row["status"])
-            changes = {
+            in_flight = _linked_ops(tx, job_id, in_flight_only=True)
+            if in_flight:
+                updated = self._quarantine(tx, row, ops=in_flight, now=instant, attempted="defer")
+                return _job(updated)
+            refund = bool(row["consumed_attempt"])
+            changes: dict[str, Any] = {
                 "error_code": "RATE_LIMITED",
                 "run_after": instant + timedelta(milliseconds=delay),
-                "attempt": max(0, int(row["attempt"]) - 1),
+                "defer_reason": reason.value,
+                "consumed_attempt": False,
                 "outcome": {"kind": "RATE_DEFERRED", "retry_after_ms": delay},
             }
+            if refund:
+                changes["attempt"] = max(0, int(row["attempt"]) - 1)
             updated = self._move(
                 tx,
                 row,
                 JobStatus.RETRY_WAIT,
                 now=instant,
                 changes=changes,
-                event={"rate_deferred": True, "attempt_restored": True},
+                event={
+                    "rate_deferred": True,
+                    "attempt_refunded": refund,
+                    "defer_reason": reason.value,
+                },
             )
         return _job(updated)
 
@@ -673,6 +772,16 @@ class JobService:
         """
         worker = _worker(worker_id)
         instant = self._now(now)
+        if isinstance(outcome, Deferred):
+            # A0 §5.2: Deferred is handled before ordinary completion — it is a deferral,
+            # not a finish, and routes through the claim-aware refund in defer().
+            return self.defer(
+                job_id,
+                worker_id=worker,
+                retry_after_ms=outcome.retry_after_ms,
+                now=now,
+                reason=outcome.reason,
+            )
         with self._db.transaction() as tx:
             row = self._lock(tx, job_id)
             if not self._holds_lease(row, worker, instant):
@@ -864,16 +973,41 @@ class JobService:
     def cancel(self, job_id: UUID, *, reason: str, now: datetime | None = None) -> Job:
         """Cancel a job that has not reached a terminal state (and is not awaiting reconciliation).
 
-        Cancelling does not touch external work. A provider operation still in flight for this job
-        (PENDING_SUBMIT, SUBMITTED, RUNNING or UNKNOWN) is left as it is: it is not cancelled,
-        resubmitted or refunded here. It stays for reconciliation, and its budget reservation stays
-        open until the reconciler settles it. A RUNNING holder loses its lease and its later
-        ``finish`` is refused with ``Conflict``.
+        Cancelling does not itself touch external work. A provider operation still in flight for
+        this job (PENDING_SUBMIT, SUBMITTED, RUNNING or UNKNOWN) is left as it is: it is not
+        cancelled, resubmitted or refunded here. It stays for reconciliation, and its budget
+        reservation stays open until the reconciler settles it. A RUNNING holder loses its lease
+        and its later ``finish`` is refused with ``Conflict``.
+
+        A0 §5.4 (cancellation forwarding): for jobs with an in-flight ``llm.subscription``
+        operation, the same transaction persists ``llm_invocations.cancel_requested_at_ms``
+        and emits the domain event ``llm.cancel_requested``; the outbox consumer
+        ``llm_gateway_cancel`` POSTs the cancel to the gateway and retries until
+        acknowledged. The operation's own ``CANCELLED`` is recorded only after the gateway
+        confirms (by the step or the reconciler observing it).
         """
         why = _text(reason, "reason")
         instant = self._now(now)
         with self._db.transaction() as tx:
             row = self._lock(tx, job_id)
+            llm_ops = tx.fetchall(
+                "SELECT po.id, po.external_id FROM provider_operations po "
+                "WHERE po.job_id = %s AND po.operation_kind = 'llm.subscription' "
+                "AND po.state IN ('PENDING_SUBMIT','SUBMITTED','RUNNING','UNKNOWN')",
+                (job_id,),
+            )
+            forwarded = []
+            for op in llm_ops:
+                if op["external_id"] is None:
+                    continue
+                tx.execute(
+                    "UPDATE llm_invocations SET cancel_requested_at_ms = %s "
+                    "WHERE invocation_id = %s AND cancel_requested_at_ms IS NULL",
+                    (int(instant.timestamp() * 1000), UUID(op["external_id"])),
+                )
+                forwarded.append(
+                    {"invocation_id": op["external_id"], "operation_id": str(op["id"])}
+                )
             updated = self._move(
                 tx,
                 row,
@@ -885,6 +1019,17 @@ class JobService:
                 },
                 event={"reason": why},
             )
+            for item in forwarded:
+                append_event(
+                    tx,
+                    aggregate_type="job",
+                    aggregate_id=job_id,
+                    event_type="llm.cancel_requested",
+                    payload={"reason": why, **item},
+                    correlation_id=updated["correlation_id"] or job_id,
+                    causation_id=updated["causation_id"],
+                    occurred_at=instant,
+                )
             return _job(updated)
 
     # -- reads ------------------------------------------------------------------------
@@ -924,12 +1069,19 @@ class JobService:
 
 
 __all__ = [
+    "Deferred",
     "EnqueueResult",
     "Failed",
     "Job",
     "JobContext",
     "JobOutcome",
     "JobService",
+    "LlmBlocked",
+    "LlmCancelled",
+    "LlmNeedsReconciliation",
+    "LlmDeferred",
+    "LlmLeaseLost",
+    "LlmWait",
     "NeedsReconciliation",
     "RetryLater",
     "Succeeded",

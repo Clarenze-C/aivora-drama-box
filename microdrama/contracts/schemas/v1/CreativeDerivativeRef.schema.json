@@ -294,7 +294,7 @@
       "type": "object"
     }
   },
-  "$id": "urn:microdrama:contracts:1.15.0:CreativeDerivativeRef",
+  "$id": "urn:microdrama:contracts:1.16.0:CreativeDerivativeRef",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "properties": {

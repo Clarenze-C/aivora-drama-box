@@ -53,6 +53,7 @@ def _begin(
     provider: str = "fake-comfy",
 ):
     job = job_id or linked_job(db)
+    llm = kind == "llm.subscription"
     with db.transaction() as tx:
         return begin(
             tx,
@@ -63,7 +64,7 @@ def _begin(
             deadline_at=deadline or T0 + timedelta(minutes=10),
             job_id=job,
             now=T0,
-            reservation_id=make_reservation(db),
+            reservation_id=None if llm else make_reservation(db),
         )
 
 
@@ -75,12 +76,21 @@ def _force_state(db: Database, operation_id, state: S, external: str | None = No
         )
 
 
-def _result(operation_id, state: S, external: str | None = None) -> ProviderOperationResult:
+def _result(
+    operation_id,
+    state: S,
+    external: str | None = None,
+    *,
+    launched: bool | None = None,
+    refusal_reason: str | None = None,
+) -> ProviderOperationResult:
     return ProviderOperationResult(
         operation_id=operation_id,
         state=state,
         external_id=external,
         error_code="FAKE_REJECTED" if state is S.FAILED else None,
+        launched=launched,
+        refusal_reason=refusal_reason,
         provenance=Provenance.FAKE_SYNTHETIC,
     )
 
@@ -187,16 +197,32 @@ def test_result_must_belong_to_the_operation_and_the_operation_must_exist(db: Da
 
 
 def test_the_full_transition_matrix_matches_the_documented_moves(db: Database) -> None:
-    """All 8 x 8 (from, to) pairs. Table moves succeed; every other move is InvalidTransition."""
+    """All 9 x 9 (from, to) pairs for the llm.subscription kind (the only kind that may
+    reach REFUSED_PRELAUNCH and the PENDING_SUBMIT -> CANCELLED edge). Table moves succeed;
+    every other move is InvalidTransition. The kind gates themselves (a paid kind is
+    refused on the LLM-only edges) are covered in test_core_a0_llm_transitions."""
     problems: list[str] = []
     for source in S:
         for target in S:
-            op = _begin(db, f"matrix-{source.value}-{target.value}")
+            op = _begin(db, f"matrix-{source.value}-{target.value}", kind="llm.subscription")
             _force_state(db, op.operation_id, source)
             allowed = target in ALLOWED_MOVES[source]
+            evidence = target in (S.REFUSED_PRELAUNCH,) or (
+                target is S.CANCELLED and source is S.PENDING_SUBMIT
+            )
             try:
                 with db.transaction() as tx:
-                    record_result(tx, op.operation_id, _result(op.operation_id, target), now=T0)
+                    record_result(
+                        tx,
+                        op.operation_id,
+                        _result(
+                            op.operation_id,
+                            target,
+                            launched=False if evidence else None,
+                            refusal_reason="QUOTA_5H" if target is S.REFUSED_PRELAUNCH else None,
+                        ),
+                        now=T0,
+                    )
                 outcome = "ok"
             except InvalidTransition:
                 outcome = "invalid"
@@ -207,7 +233,16 @@ def test_the_full_transition_matrix_matches_the_documented_moves(db: Database) -
                 )
     assert problems == []
     assert ALLOWED_MOVES[S.PENDING_SUBMIT] == frozenset(
-        {S.SUBMITTED, S.RUNNING, S.SUCCEEDED, S.FAILED, S.UNKNOWN, S.NOT_FOUND}
+        {
+            S.SUBMITTED,
+            S.RUNNING,
+            S.SUCCEEDED,
+            S.FAILED,
+            S.UNKNOWN,
+            S.NOT_FOUND,
+            S.CANCELLED,  # llm.subscription only, launched=false evidence (A0)
+            S.REFUSED_PRELAUNCH,  # llm.subscription only (A0)
+        }
     )
 
 
@@ -828,15 +863,17 @@ def test_begin_without_a_reservation_is_refused_for_a_metered_kind(db: Database)
     assert _refused_tokens(db, "v24-no-reservation") == 0
 
 
-def test_the_unmetered_kind_list_is_exactly_the_publish_kinds() -> None:
-    """Free platform API calls only (T020, contract 1.6.0): the four publish kinds and nothing
-    else — every other provider operation stays reservation-gated at both layers."""
+def test_the_unmetered_kind_list_is_exactly_the_publish_and_llm_kinds() -> None:
+    """Free platform API calls (T020) plus the subscription LLM kind (A0 §5.5): the four
+    publish kinds and ``llm.subscription`` — every other provider operation stays
+    reservation-gated at both layers."""
     assert UNMETERED_OPERATION_KINDS == frozenset(
         {
             "publish.submit_slot",
             "publish.poll_status",
             "publish.reconcile_slot",
             "publish.update_metadata",
+            "llm.subscription",
         }
     )
 

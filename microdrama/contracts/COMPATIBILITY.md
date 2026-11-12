@@ -435,8 +435,26 @@ payloads and hashes remain byte-identical. New examples demonstrate a voice
 binding and a manifest with an explicit speaker anchor. This additive proposal
 received independent contract guardian ACCEPT before implementation.
 
+## Contract 2.17.0 / V1 schema set 1.16.0 — A0 LLM subscription operations
+
+Phase A0 (spec `phase-A0-spec.md` v0.4 §5.5, guardian-approved): `llm.subscription`
+joins `UNMETERED_OPERATION_KINDS` (migration 0027 relaxes the 0016 per-kind linkage
+CHECK for exactly that kind; job linkage stays mandatory). `ProviderOperationState`
+gains the terminal `REFUSED_PRELAUNCH` admission-refusal state, reachable from
+PENDING_SUBMIT/SUBMITTED/RUNNING only for `llm.subscription` with `launched=false`
+evidence; `PENDING_SUBMIT → CANCELLED` is likewise kind- and evidence-gated.
+`ProviderOperationResult` gains optional `launched` and `refusal_reason` evidence
+fields (null on every non-refusal result; existing payloads and hashes stay valid).
+`jobs.Deferred` joins the handler outcome union and `DeferReason` is the closed
+deferral vocabulary persisted on `jobs.defer_reason` (migration 0027 CHECK); V1
+outcome behaviour is unchanged. No `UsageReceipt` or charge exists for
+`llm.subscription`; `UsageReceipt` still rejects `ESTIMATED`.
+
 ## Change log
 
+- **2.17.0 / V1 schema set 1.16.0** (2026-11-12, guardian-approved A0 §5.5):
+  `llm.subscription` unmetered kind, `REFUSED_PRELAUNCH` state, result admission
+  evidence, `Deferred` outcome + `DeferReason` vocabulary.
 - **2.16.0** (2026-11-06, guardian): additive VOICE reference; one anchor per speaker.
 
 
