@@ -33,6 +33,7 @@ def test_world_refuses_non_offline_settings(db, tmp_path) -> None:
             "execution_mode": ExecutionMode.PRODUCTION,
             "object_store_root": tmp_path / "objects",
             "is_offline_mock": False,
+            "llm_route": "legacy",
         },
     )()
     with pytest.raises(EffectDenied):

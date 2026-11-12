@@ -1,0 +1,706 @@
+"""``LlmStep``: a resumable LLM call as a job step (A0 spec §5.1, §5.7).
+
+An LLM call is NOT a blocking call. The handler calls ``LlmStep.ensure(ctx, call)``
+on every claim; the step is driven entirely by the durable operation's current
+state and the gateway's answer, and every guarded write runs under the worker's
+lease with freshly sampled time (A0R-1). Results:
+
+- returns ``LlmDone`` when the call is finished (or a terminal replay of it);
+- raises ``LlmWait`` / ``LlmDeferred`` / ``LlmBlocked`` / ``LlmLeaseLost`` (§5.2
+  signals), plus ``LlmCancelled`` (→ ``Failed("CANCELLED")``) and
+  ``LlmNeedsReconciliation`` (→ ``NeedsReconciliation``) for the two §5.1 rows
+  whose results are ordinary handler outcomes rather than new signals;
+- raises ``LlmCallFailed`` (a ``MicrodramaError``) for DONE + CAP_EXCEEDED /
+  CLI_ERROR / PARSE_ERROR / DEADLINE / invalid output: an attempt failure the
+  handler may catch to retry with a new ``logical_call_id``, or let fail.
+
+The §5.1 table, row by row, lives in ``LlmStep.ensure``.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import uuid
+from dataclasses import dataclass
+from datetime import timedelta
+from typing import Any
+
+from psycopg.types.json import Jsonb
+
+from microdrama.config import Settings
+from microdrama.contracts.cost import ProviderOperationResult, ProviderOperationState
+from microdrama.contracts.enums import DeferReason, EffectKind, Provenance
+from microdrama.contracts.errors import Conflict, MicrodramaError, SchemaInvalid
+from microdrama.contracts.infra import Clock
+from microdrama.core import provider_ops
+from microdrama.core.jobs import (
+    JobContext,
+    JobService,
+    LlmBlocked,
+    LlmCancelled,
+    LlmDeferred,
+    LlmLeaseLost,
+    LlmNeedsReconciliation,
+    LlmWait,
+)
+from microdrama.llm.gateway_client import (
+    GatewayApiError,
+    GatewayTransportError,
+    LlmGatewayClient,
+)
+from microdrama.persistence import Database
+
+GATEWAY_PROVIDER = "dramabox-llm-gateway"
+GATEWAY_UNAVAILABLE_RETRY_MS = 60_000
+MAX_TRANSPORT_FAILURES = 10
+POLL_AFTER_MS = 5_000
+DEADLINE_GRACE_S = 120
+#: Deterministic invocation identity: the same logical call maps to the same
+#: gateway invocation across claims, processes and transport recovery (A0C-5).
+LLM_NS = uuid.UUID("6f4a1d54-3b6e-4a2f-9d18-a0d5b1f0c2e7")
+
+#: §5.1: DONE outcomes that are attempt failures (the handler may retry with a
+#: new logical call or fail); ISOLATION_* are handled separately (settle, block).
+_ATTEMPT_FAILURE_OUTCOMES = frozenset({"CAP_EXCEEDED", "CLI_ERROR", "PARSE_ERROR", "DEADLINE"})
+
+#: gateway admission refusal reasons → the closed DeferReason vocabulary (§5.2)
+_REFUSAL_TO_DEFER: dict[str, DeferReason] = {
+    "QUOTA_UNREADABLE": DeferReason.QUOTA_UNREADABLE,
+    "QUOTA_5H": DeferReason.QUOTA_5H,
+    "PACE_WEEK": DeferReason.PACE_WEEK,
+    "CONCURRENCY": DeferReason.CONCURRENCY,
+}
+
+
+class LlmRouteDisabled(MicrodramaError):
+    """The §5.7 composition gate refused the subscription route."""
+
+    code = "LLM_ROUTE_DISABLED"
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(detail)
+
+
+class GatewayUnhealthy(MicrodramaError):
+    """The gateway health check failed or its policy identity is unexpected."""
+
+    code = "LLM_GATEWAY_UNHEALTHY"
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(detail)
+
+
+class LlmCallFailed(MicrodramaError):
+    """The gateway finished the attempt with a failure outcome (§5.1)."""
+
+    def __init__(self, outcome: str) -> None:
+        super().__init__(f"the gateway attempt ended {outcome}")
+        self.outcome = outcome
+
+
+@dataclass(frozen=True)
+class LlmDone:
+    """The call's result, replayed identically on terminal re-claims."""
+
+    invocation_id: str
+    structured_output: dict[str, Any]
+    structured_output_text: str
+    model_usage: dict[str, Any]
+    cost_estimate_microusd: int | None
+    usage_unavailable: bool
+
+
+@dataclass(frozen=True)
+class FrozenLlmCall:
+    """The immutable request, persisted as canonical text before any POST (§5.6).
+
+    Transport recovery reuses the same ``logical_call_id``; a new content attempt
+    gets a new one. Arbitrary JSON (the schema) is carried as canonical text so
+    fractional bounds survive byte-exactly (A0R-10).
+    """
+
+    logical_call_id: str
+    profile: str
+    model: str
+    prompt_text: str
+    schema_text: str
+    max_budget_microusd: int
+    deadline_s: int
+    season_id: uuid.UUID | None = None
+    episode_id: uuid.UUID | None = None
+
+    @property
+    def invocation_id(self) -> str:
+        return str(uuid.uuid5(LLM_NS, self.logical_call_id))
+
+    @property
+    def request_text(self) -> str:
+        return json.dumps(
+            {
+                "model": self.model,
+                "profile": self.profile,
+                "prompt": self.prompt_text,
+                "schema": json.loads(self.schema_text),
+                "max_budget_microusd": self.max_budget_microusd,
+                "deadline_s": self.deadline_s,
+            },
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+
+    @property
+    def request_sha256(self) -> str:
+        return hashlib.sha256(self.request_text.encode("utf-8")).hexdigest()
+
+    @property
+    def frozen_call_text(self) -> str:
+        return json.dumps(
+            {
+                "logical_call_id": self.logical_call_id,
+                "profile": self.profile,
+                "model": self.model,
+                "prompt": self.prompt_text,
+                "schema_text": self.schema_text,
+                "max_budget_microusd": self.max_budget_microusd,
+                "deadline_s": self.deadline_s,
+                "season_id": str(self.season_id) if self.season_id else None,
+                "episode_id": str(self.episode_id) if self.episode_id else None,
+            },
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+
+    @property
+    def frozen_call_sha256(self) -> str:
+        return hashlib.sha256(self.frozen_call_text.encode("utf-8")).hexdigest()
+
+
+def mirror_invocation_result(
+    tx,
+    invocation_id: str,
+    record: dict[str, Any],
+    result: dict[str, Any],
+    structured_output_text: str | None,
+) -> None:
+    """Mirror a settled gateway result onto the invocation records (§5.6), inside
+    the caller's transaction. Shared by ``LlmStep`` and the auto-reconciler."""
+    attempts = record.get("attempts") or []
+    attempt = attempts[-1] if attempts else {}
+    number = int(attempt.get("attempt") or 1)
+    tx.execute(
+        "UPDATE llm_invocations SET outcome = %s, model_usage = %s, "
+        "cost_estimate_microusd = %s, usage_unavailable = %s, "
+        "policy_identity = %s, cli_version = %s, started_at_ms = %s, ended_at_ms = %s, "
+        "structured_output_text = %s, structured_output_sha256 = %s "
+        "WHERE invocation_id = %s",
+        (
+            result.get("outcome") or attempt.get("outcome"),
+            Jsonb(result.get("model_usage") or {}),
+            result.get("cost_estimate_microusd"),
+            bool(result.get("usage_unavailable")),
+            result.get("policy_identity"),
+            result.get("cli_version"),
+            result.get("started_at_ms"),
+            result.get("ended_at_ms"),
+            structured_output_text,
+            (
+                hashlib.sha256(structured_output_text.encode("utf-8")).hexdigest()
+                if isinstance(structured_output_text, str)
+                else None
+            ),
+            uuid.UUID(invocation_id),
+        ),
+    )
+    tx.execute(
+        "INSERT INTO llm_invocation_attempts (invocation_id, attempt, outcome, "
+        "launched, refusal_reason, retry_at_ms, result_sha256, ended_at_ms) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT (invocation_id, attempt) "
+        "DO NOTHING",
+        (
+            uuid.UUID(invocation_id),
+            number,
+            attempt.get("outcome") or result.get("outcome"),
+            bool(attempt.get("launched", result.get("launched"))),
+            attempt.get("refusal_reason"),
+            attempt.get("retry_at_ms"),
+            hashlib.sha256(
+                json.dumps(
+                    {**record, "result": result}, sort_keys=True, separators=(",", ":")
+                ).encode()
+            ).hexdigest(),
+            attempt.get("ended_at_ms") or result.get("ended_at_ms"),
+        ),
+    )
+
+
+def require_llm_route(
+    settings: Settings,
+    client: LlmGatewayClient,
+    *,
+    expected_policy_identity: str | None,
+) -> None:
+    """The §5.7 composition gate, checked at startup and at every dispatch:
+    the paid-external effect authorised, the subscription route selected, and the
+    gateway healthy with the expected policy identity."""
+    settings.require_effect(EffectKind.PAID_REQUEST, what="the llm subscription route")
+    if settings.llm_route != "subscription":
+        raise LlmRouteDisabled(
+            f"MICRODRAMA_LLM_ROUTE is {settings.llm_route!r}, not 'subscription'"
+        )
+    try:
+        health = client.health()
+    except GatewayTransportError as exc:
+        raise GatewayUnhealthy(f"gateway health unreachable: {exc}") from exc
+    except GatewayApiError as exc:
+        raise GatewayUnhealthy(f"gateway health failed: {exc.status} {exc.code}") from exc
+    if not health.get("ok"):
+        raise GatewayUnhealthy(f"gateway health is not ok: {health}")
+    identity = (health.get("policy_identity") or {}).get("expected")
+    if expected_policy_identity is not None and identity != expected_policy_identity:
+        raise GatewayUnhealthy(
+            f"gateway policy identity {identity!r} != expected {expected_policy_identity!r}"
+        )
+
+
+class LlmStep:
+    """The §5.1 state-driven step. One instance per composition; thread-safe by
+    lease discipline (one job, one worker at a time)."""
+
+    def __init__(
+        self,
+        jobs: JobService,
+        db: Database,
+        client: LlmGatewayClient,
+        clock: Clock,
+        settings: Settings,
+        *,
+        expected_policy_identity: str | None = None,
+        provenance: Provenance = Provenance.LIVE_PROVIDER,
+        gateway_unavailable_retry_ms: int = GATEWAY_UNAVAILABLE_RETRY_MS,
+        max_transport_failures: int = MAX_TRANSPORT_FAILURES,
+        gate: bool = True,
+    ) -> None:
+        self._jobs = jobs
+        self._db = db
+        self._client = client
+        self._clock = clock
+        self._settings = settings
+        self._expected_policy_identity = expected_policy_identity
+        self._provenance = provenance
+        self._gateway_unavailable_retry_ms = gateway_unavailable_retry_ms
+        self._max_transport_failures = max_transport_failures
+        self._gate = gate
+
+    # -- public entry ----------------------------------------------------------------------
+
+    def ensure(self, ctx: JobContext, call: FrozenLlmCall) -> LlmDone:
+        """Drive the step from the operation's current state (the §5.1 table)."""
+        if self._gate:
+            require_llm_route(
+                self._settings,
+                self._client,
+                expected_policy_identity=self._expected_policy_identity,
+            )
+        invocation_id = call.invocation_id
+        op = self._begin_under_lease(ctx, call)
+        state = op.state
+        if state is ProviderOperationState.NOT_FOUND:
+            op = self._rearm_under_lease(ctx, op, call)
+            state = op.state
+        elif state is ProviderOperationState.REFUSED_PRELAUNCH:
+            op = self._rearm_under_lease(ctx, op, call)
+            state = op.state
+        if state is ProviderOperationState.PENDING_SUBMIT:
+            return self._submit(ctx, call, op)
+        if state in (ProviderOperationState.SUBMITTED, ProviderOperationState.RUNNING):
+            return self._poll(ctx, call, op)
+        if state is ProviderOperationState.SUCCEEDED:
+            return self._terminal_replay(call)
+        if state is ProviderOperationState.FAILED:
+            raise LlmCallFailed(self._failed_code(op))
+        if state is ProviderOperationState.CANCELLED:
+            raise LlmCancelled(invocation_id)
+        if state is ProviderOperationState.UNKNOWN:
+            raise LlmNeedsReconciliation(
+                invocation_id, "the operation is UNKNOWN; reconcile before any resubmission"
+            )
+        raise SchemaInvalid(f"unexpected provider operation state {state}")  # pragma: no cover
+
+    # -- guarded writes (A0R-1: lease + fresh time in the same transaction) ------------------
+
+    def _guarded(self, ctx: JobContext, tx):
+        """Prove the lease inside ``tx``; a lost lease becomes ``LlmLeaseLost``."""
+        try:
+            self._jobs.lease_guard(tx, ctx.job.id, worker_id=ctx.worker_id, now=self._clock.now())
+        except Conflict as exc:
+            raise LlmLeaseLost() from exc
+
+    def _begin_under_lease(self, ctx: JobContext, call: FrozenLlmCall):
+        now = self._clock.now()
+        with self._db.transaction() as tx:
+            self._guarded(ctx, tx)
+            op = provider_ops.begin(
+                tx,
+                provider=GATEWAY_PROVIDER,
+                operation_kind=provider_ops.LLM_SUBSCRIPTION_KIND,
+                client_token=call.invocation_id,
+                request_hash=call.request_sha256,
+                job_id=ctx.job.id,
+                deadline_at=now + timedelta(seconds=call.deadline_s + DEADLINE_GRACE_S),
+                reservation_id=None,
+                episode_id=call.episode_id,
+                now=now,
+            )
+            self._ensure_invocation_row(tx, call, op.operation_id, ctx)
+            return op
+
+    def _rearm_under_lease(self, ctx: JobContext, op, call: FrozenLlmCall):
+        now = self._clock.now()
+        with self._db.transaction() as tx:
+            self._guarded(ctx, tx)
+            return provider_ops.resubmit_allowed(
+                tx,
+                op.operation_id,
+                now=now,
+                deadline_at=now + timedelta(seconds=call.deadline_s + DEADLINE_GRACE_S),
+            )
+
+    def _record_under_lease(
+        self,
+        ctx: JobContext,
+        op,
+        result: ProviderOperationResult,
+        *,
+        invocation: tuple[str, dict[str, Any], dict[str, Any], str | None] | None = None,
+    ):
+        """Record the operation result (and optionally the invocation metering
+        mirror) under the lease, in one transaction with fresh time."""
+        with self._db.transaction() as tx:
+            self._guarded(ctx, tx)
+            updated = provider_ops.record_result(tx, op.operation_id, result, now=self._clock.now())
+            if invocation is not None:
+                invocation_id, record, result_payload, structured_text = invocation
+                mirror_invocation_result(tx, invocation_id, record, result_payload, structured_text)
+            return updated
+
+    # -- records (§5.6) ----------------------------------------------------------------------
+
+    def _ensure_invocation_row(
+        self, tx, call: FrozenLlmCall, operation_id: uuid.UUID, ctx: JobContext
+    ) -> None:
+        """Insert the llm_invocations row once; identical replays are no-ops."""
+        existing = tx.fetchone(
+            "SELECT frozen_call_sha256 FROM llm_invocations WHERE logical_call_id = %s",
+            (call.logical_call_id,),
+        )
+        if existing is not None:
+            if existing["frozen_call_sha256"] != call.frozen_call_sha256:
+                raise Conflict(
+                    "the same logical call was frozen with different content",
+                    summary=call.logical_call_id,
+                )
+            return
+        tx.execute(
+            "INSERT INTO llm_invocations (id, logical_call_id, invocation_id, operation_id, "
+            "job_id, season_id, episode_id, profile, model, max_budget_microusd, "
+            "frozen_call_text, frozen_call_sha256) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            (
+                uuid.uuid4(),
+                call.logical_call_id,
+                call.invocation_id,
+                operation_id,
+                ctx.job.id,
+                call.season_id,
+                call.episode_id,
+                call.profile,
+                call.model,
+                call.max_budget_microusd,
+                call.frozen_call_text,
+                call.frozen_call_sha256,
+            ),
+        )
+
+    def _latest_attempt(self, record: dict[str, Any]) -> dict[str, Any] | None:
+        attempts = record.get("attempts") or []
+        return attempts[-1] if attempts else None
+
+    # -- §5.1: PENDING_SUBMIT ---------------------------------------------------------------
+
+    def _submit(self, ctx: JobContext, call: FrozenLlmCall, op) -> LlmDone:
+        invocation_id = call.invocation_id
+        try:
+            accepted = self._client.accept(invocation_id, call.request_text)
+        except GatewayTransportError as exc:
+            if exc.not_sent:  # connect-level: provably not sent
+                return self._transport_not_sent(ctx, call, op)
+            return self._transport_ambiguous(ctx, call, op)
+        # a fresh accept (or an idempotent replay of the same hash)
+        state = accepted.get("state")
+        if state == "REFUSED":
+            # a prior admission refusal is settled; readmit to a new attempt
+            latest = self._latest_attempt(accepted)
+            prior = int(latest["attempt"]) if latest else 1
+            readmitted = self._client.readmit(invocation_id, prior)
+            state = readmitted.get("state") or state
+        self._record_under_lease(
+            ctx,
+            op,
+            self._result(op, ProviderOperationState.SUBMITTED, external_id=invocation_id),
+        )
+        self._reset_transport_failures(call)
+        raise LlmWait(invocation_id, POLL_AFTER_MS)
+
+    def _transport_not_sent(self, ctx: JobContext, call: FrozenLlmCall, op) -> LlmDone:
+        """Connect-level failure: NOT_FOUND with transport evidence + a bounded
+        deferral; MAX_TRANSPORT_FAILURES consecutive failures block the step."""
+        failures = self._bump_transport_failures(call)
+        self._record_under_lease(
+            ctx,
+            op,
+            self._result(op, ProviderOperationState.NOT_FOUND, error_code="TRANSPORT_NOT_SENT"),
+        )
+        if failures >= self._max_transport_failures:
+            raise LlmBlocked(
+                f"{failures} consecutive gateway-unavailable failures for {call.logical_call_id}"
+            )
+        raise LlmDeferred(DeferReason.GATEWAY_UNAVAILABLE, self._gateway_unavailable_retry_ms)
+
+    def _transport_ambiguous(self, ctx: JobContext, call: FrozenLlmCall, op) -> LlmDone:
+        """A failure after the request may have been sent: one bounded GET decides
+        (§5.1); still unreachable leaves the operation PENDING_SUBMIT for the
+        auto-reconciler."""
+        try:
+            record = self._client.get_status(call.invocation_id)
+        except GatewayTransportError as exc:
+            raise LlmNeedsReconciliation(
+                call.invocation_id,
+                f"transport ambiguous and the gateway is unreachable: {exc}",
+            ) from exc
+        if record is None:  # 404: the gateway never accepted it
+            self._record_under_lease(
+                ctx,
+                op,
+                self._result(op, ProviderOperationState.NOT_FOUND, error_code="TRANSPORT_NOT_SENT"),
+            )
+            raise LlmDeferred(DeferReason.GATEWAY_UNAVAILABLE, self._gateway_unavailable_retry_ms)
+        self._record_under_lease(
+            ctx,
+            op,
+            self._result(op, ProviderOperationState.SUBMITTED, external_id=call.invocation_id),
+        )
+        self._reset_transport_failures(call)
+        raise LlmWait(call.invocation_id, POLL_AFTER_MS)
+
+    # -- §5.1: SUBMITTED / RUNNING ----------------------------------------------------------
+
+    def _poll(self, ctx: JobContext, call: FrozenLlmCall, op) -> LlmDone:
+        invocation_id = call.invocation_id
+        try:
+            record = self._client.get_status(invocation_id)
+        except GatewayTransportError as exc:
+            # polling is itself reconciliation (claim() does not quarantine
+            # WAITING_EXTERNAL): leave everything untouched and wait again
+            raise LlmWait(invocation_id, POLL_AFTER_MS) from exc
+        if record is None:
+            # previously accepted work has vanished: NOT_FOUND or readmission needs
+            # authoritative no-execution evidence → UNKNOWN (A0S-2)
+            self._record_under_lease(ctx, op, self._result(op, ProviderOperationState.UNKNOWN))
+            raise LlmNeedsReconciliation(
+                invocation_id,
+                "the gateway no longer knows an invocation it previously accepted",
+            )
+        state = record.get("state")
+        result = record.get("result") or {}
+        if state in ("ACCEPTED", "LAUNCH_INTENT", "RUNNING", "CANCEL_REQUESTED"):
+            if op.state is ProviderOperationState.SUBMITTED:
+                self._record_under_lease(
+                    ctx,
+                    op,
+                    self._result(op, ProviderOperationState.RUNNING, external_id=invocation_id),
+                )
+            raise LlmWait(invocation_id, POLL_AFTER_MS)
+        if state == "DONE":
+            return self._done(ctx, call, op, record, result)
+        if state == "REFUSED":
+            reason = str(result.get("refusal_reason") or "QUOTA_UNREADABLE")
+            retry_at_ms = result.get("retry_at_ms")
+            self._record_under_lease(
+                ctx,
+                op,
+                self._result(
+                    op,
+                    ProviderOperationState.REFUSED_PRELAUNCH,
+                    launched=False,
+                    refusal_reason=reason,
+                    retry_after_ms=self._clamp_retry(retry_at_ms),
+                ),
+            )
+            raise LlmDeferred(
+                _REFUSAL_TO_DEFER.get(reason, DeferReason.QUOTA_UNREADABLE),
+                self._clamp_retry(retry_at_ms),
+            )
+        if state == "CANCELLED":
+            self._record_under_lease(
+                ctx,
+                op,
+                self._result(op, ProviderOperationState.CANCELLED),
+            )
+            raise LlmCancelled(invocation_id)
+        if state == "UNKNOWN":
+            self._record_under_lease(ctx, op, self._result(op, ProviderOperationState.UNKNOWN))
+            raise LlmNeedsReconciliation(invocation_id, "the gateway reports UNKNOWN")
+        raise SchemaInvalid(f"unexpected gateway state {state!r}")  # pragma: no cover
+
+    def _done(
+        self, ctx: JobContext, call: FrozenLlmCall, op, record: dict, result: dict
+    ) -> LlmDone:
+        outcome = str(result.get("outcome") or "")
+        invocation_id = call.invocation_id
+        mirror = (invocation_id, record, result, result.get("structured_output_text"))
+        if outcome == "SUCCEEDED":
+            text = result.get("structured_output_text")
+            try:
+                parsed = json.loads(text) if isinstance(text, str) else None
+                if not isinstance(parsed, dict):
+                    raise ValueError("the structured output is not an object")
+            except ValueError as exc:
+                self._record_under_lease(
+                    ctx,
+                    op,
+                    self._result(op, ProviderOperationState.FAILED, error_code="INVALID_OUTPUT"),
+                    invocation=(invocation_id, record, result, None),
+                )
+                raise LlmCallFailed("INVALID_OUTPUT") from exc
+            self._record_under_lease(
+                ctx,
+                op,
+                self._result(op, ProviderOperationState.SUCCEEDED, external_id=call.invocation_id),
+                invocation=mirror,
+            )
+            return LlmDone(
+                invocation_id=call.invocation_id,
+                structured_output=parsed,
+                structured_output_text=text,
+                model_usage=result.get("model_usage") or {},
+                cost_estimate_microusd=result.get("cost_estimate_microusd"),
+                usage_unavailable=bool(result.get("usage_unavailable")),
+            )
+        if outcome in ("ISOLATION_UNAVAILABLE", "ISOLATION_VIOLATION"):
+            # settle first (A0R-4/A0C-4), then block
+            self._record_under_lease(
+                ctx,
+                op,
+                self._result(op, ProviderOperationState.FAILED, error_code=outcome),
+                invocation=mirror,
+            )
+            raise LlmBlocked(f"gateway outcome {outcome}")
+        if outcome:
+            self._record_under_lease(
+                ctx,
+                op,
+                self._result(op, ProviderOperationState.FAILED, error_code=outcome),
+                invocation=mirror,
+            )
+            raise LlmCallFailed(outcome)
+        raise SchemaInvalid(f"unexpected gateway outcome {outcome!r}")  # pragma: no cover
+
+    # -- §5.1: terminal replay --------------------------------------------------------------
+
+    def _terminal_replay(self, call: FrozenLlmCall) -> LlmDone:
+        with self._db.transaction(readonly=True) as tx:
+            row = tx.fetchone(
+                "SELECT structured_output_text, model_usage, cost_estimate_microusd, "
+                "usage_unavailable FROM llm_invocations WHERE logical_call_id = %s",
+                (call.logical_call_id,),
+            )
+        if row is None or row["structured_output_text"] is None:
+            raise LlmNeedsReconciliation(
+                call.invocation_id,
+                "the operation is SUCCEEDED but no structured output was persisted",
+            )
+        return LlmDone(
+            invocation_id=call.invocation_id,
+            structured_output=json.loads(row["structured_output_text"]),
+            structured_output_text=row["structured_output_text"],
+            model_usage=row["model_usage"] or {},
+            cost_estimate_microusd=row["cost_estimate_microusd"],
+            usage_unavailable=bool(row["usage_unavailable"]),
+        )
+
+    # -- helpers ------------------------------------------------------------------------------
+
+    def _result(
+        self,
+        op,
+        state: ProviderOperationState,
+        *,
+        external_id: str | None = None,
+        error_code: str | None = None,
+        launched: bool | None = None,
+        refusal_reason: str | None = None,
+        retry_after_ms: int | None = None,
+    ) -> ProviderOperationResult:
+        return ProviderOperationResult(
+            operation_id=op.operation_id,
+            state=state,
+            external_id=external_id or op.external_id,
+            error_code=error_code,
+            launched=launched,
+            refusal_reason=refusal_reason,
+            retry_after_ms=retry_after_ms,
+            provenance=self._provenance,
+        )
+
+    def _clamp_retry(self, retry_at_ms: Any) -> int:
+        """clamp(retry_at − now, 60 s, 6 h) as a duration (§5.1)."""
+        now = self._clock.now()
+        if not isinstance(retry_at_ms, int):
+            return GATEWAY_UNAVAILABLE_RETRY_MS
+        delta = retry_at_ms - int(now.timestamp() * 1000)
+        return max(60_000, min(delta, 6 * 3_600_000))
+
+    def _failed_code(self, op) -> str:
+        with self._db.transaction(readonly=True) as tx:
+            row = tx.fetchone(
+                "SELECT last_result->>'error_code' AS code FROM provider_operations WHERE id = %s",
+                (op.operation_id,),
+            )
+        return str((row or {}).get("code") or "LLM_FAILED")
+
+    def _bump_transport_failures(self, call: FrozenLlmCall) -> int:
+        with self._db.transaction() as tx:
+            row = tx.fetchone(
+                "UPDATE llm_invocations SET transport_failures = transport_failures + 1 "
+                "WHERE logical_call_id = %s RETURNING transport_failures",
+                (call.logical_call_id,),
+            )
+        return int(row["transport_failures"]) if row else 1
+
+    def _reset_transport_failures(self, call: FrozenLlmCall) -> None:
+        with self._db.transaction() as tx:
+            tx.execute(
+                "UPDATE llm_invocations SET transport_failures = 0 WHERE logical_call_id = %s",
+                (call.logical_call_id,),
+            )
+
+
+__all__ = [
+    "DEADLINE_GRACE_S",
+    "FrozenLlmCall",
+    "GATEWAY_PROVIDER",
+    "GatewayUnhealthy",
+    "LlmCallFailed",
+    "LlmCancelled",
+    "LlmDone",
+    "LlmNeedsReconciliation",
+    "LlmRouteDisabled",
+    "LlmStep",
+    "LLM_NS",
+    "MAX_TRANSPORT_FAILURES",
+    "POLL_AFTER_MS",
+    "require_llm_route",
+]

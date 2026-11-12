@@ -333,6 +333,13 @@ def build_pipeline_world(
     seed_registries: bool = True,
 ) -> PipelineWorld:
     """Construct every accepted service once (OFFLINE_MOCK only)."""
+    if settings.llm_route == "subscription":
+        # A0 §5.5(6): the legacy synchronous LLMProvider path never gets the
+        # subscription route; that route is LlmStep + the host gateway (§5.1)
+        raise ValueError(
+            "the offline pipeline world composes the legacy LLMProvider path; "
+            "MICRODRAMA_LLM_ROUTE=subscription is composed through LlmStep instead"
+        )
     fake_clock = clock or FakeClock(T0)
     fake_ids = ids or SequentialIds("pipeline")
     if store is None:

@@ -1,0 +1,397 @@
+"""A0-1 (= V3-AT-27): every §5.1 row, through a real test V3 handler and the
+real WorkerRuntime, against real PostgreSQL and the fake gateway (§5.8)."""
+
+from __future__ import annotations
+
+import json
+import uuid
+
+import pytest
+from llm_world import SCHEMA_TEXT, make_llm_handler
+
+from microdrama.llm.gateway_client import GatewayTransportError
+from microdrama.testing.fakes.llm_gateway import FakeLlmGatewayClient
+
+pytestmark = pytest.mark.db
+
+
+def _output(call) -> dict:
+    return {"line": "เธอปิดประตูไว้ข้างหลัง", "confidence": 0.5}
+
+
+def _ungated_step(world):
+    """The §5.7 gate is proven separately (test_llm_gate.py); the transport rows
+    script the gateway DOWN, which the gate would (correctly) refuse first, so
+    these rows run with the gate seam off (§5.7 "tests use injection seams")."""
+    from microdrama.contracts.enums import Provenance
+
+    world.step = type(world.step)(
+        world.jobs,
+        world.db,
+        world.client,
+        world.clock,
+        world.settings,
+        expected_policy_identity="fake-identity",
+        provenance=Provenance.FAKE_SYNTHETIC,
+        gate=False,
+    )
+    return world.step
+
+
+def test_happy_path_submit_poll_adopt_and_the_records(llm_world):
+    world = llm_world
+    job_id = world.enqueue_llm_job()
+    call = world.call_for(job_id)
+    record = world.client.script_invocation(call.invocation_id, state="ACCEPTED")
+    runtime = world.runtime(make_llm_handler(world))
+
+    runtime.run_cycle()  # claim 1: accept → SUBMITTED → WaitExternal
+    job = world.job_row(job_id)
+    assert job["status"] == "WAITING_EXTERNAL" and job["lease_owner"] is None
+    op = world.op_row(job_id)
+    assert op["state"] == "SUBMITTED" and op["external_id"] == call.invocation_id
+    assert op["operation_kind"] == "llm.subscription" and op["reservation_id"] is None
+
+    record.state = "RUNNING"
+    world.clock.advance(ms=5_000)
+    runtime.run_cycle()  # claim 2: poll → RUNNING (once) → WaitExternal
+    assert world.op_row(job_id)["state"] == "RUNNING"
+
+    record.state = "DONE"
+    record.result = FakeLlmGatewayClient.succeeded_result(call.invocation_id, _output(call))
+    world.clock.advance(ms=5_000)
+    runtime.run_cycle()  # claim 3: DONE + SUCCEEDED → LlmDone → Succeeded
+    job = world.job_row(job_id)
+    assert job["status"] == "SUCCEEDED"
+    # the fractional structured output lives as TEXT everywhere (A0R-10); the
+    # handler stores the canonical text, never a float, in its own result JSON
+    assert (
+        job["outcome"]["result"]["structured_output_text"]
+        == (record.result["structured_output_text"])
+    )
+    assert world.op_row(job_id)["state"] == "SUCCEEDED"
+
+    # §5.6/A0-10 records: one invocation row, one attempt row, byte-exact texts
+    invocation = world.invocation_row(call.logical_call_id)
+    assert invocation["invocation_id"] == uuid.UUID(call.invocation_id)
+    assert invocation["frozen_call_sha256"] == call.frozen_call_sha256
+    assert json.loads(invocation["frozen_call_text"])["schema_text"] == SCHEMA_TEXT
+    assert json.loads(SCHEMA_TEXT)["properties"]["confidence"]["minimum"] == 0.25  # fractional
+    assert invocation["structured_output_text"] == record.result["structured_output_text"]
+    assert invocation["cost_estimate_microusd"] == 1250
+    with world.db.transaction(readonly=True) as tx:
+        attempts = tx.fetchall(
+            "SELECT * FROM llm_invocation_attempts WHERE invocation_id = %s",
+            (uuid.UUID(call.invocation_id),),
+        )
+        charges = tx.fetchall("SELECT * FROM charges")
+    assert len(attempts) == 1 and attempts[0]["outcome"] == "SUCCEEDED"
+    assert charges == []  # unmetered: no reservation, no receipt, no charge (§5.5(5))
+
+
+def test_terminal_replay_returns_the_same_result_without_new_transitions(llm_world):
+    world = llm_world
+    job_id = world.enqueue_llm_job()
+    call = world.call_for(job_id)
+    world.client.script_invocation(call.invocation_id, state="ACCEPTED")
+
+    seen: list[dict] = []
+
+    def handler(ctx):
+        first = world.step.ensure(ctx, call)
+        second = world.step.ensure(ctx, call)  # §5.1 terminal replay: load() only
+        seen.extend((first.structured_output, second.structured_output))
+        from microdrama.core.jobs import Succeeded
+
+        return Succeeded(result={"structured_output_text": second.structured_output_text})
+
+    runtime = world.runtime(handler)
+    runtime.run_cycle()  # submit → SUBMITTED → WaitExternal
+    world.clock.advance(ms=5_000)
+    record = world.client.script[call.invocation_id]
+    record.state = "DONE"
+    record.result = FakeLlmGatewayClient.succeeded_result(call.invocation_id, _output(call))
+    runtime.run_cycle()  # one claim: adopt, then replay
+    assert world.job_row(job_id)["status"] == "SUCCEEDED"
+    assert seen[0] == seen[1] == _output(call)
+    with world.db.transaction(readonly=True) as tx:
+        transitions = tx.fetchall(
+            "SELECT payload->>'to' AS target FROM domain_events "
+            "WHERE aggregate_id = %s AND event_type = 'provider_operation.state_changed'",
+            (world.op_row(job_id)["id"],),
+        )
+    targets = [t["target"] for t in transitions]
+    assert targets.count("SUCCEEDED") == 1  # no repeated terminal transition
+
+
+def test_connect_level_failure_not_found_defer_and_ten_strike_block(llm_world):
+    world = llm_world
+    _ungated_step(world)
+    job_id = world.enqueue_llm_job()
+    world.client.down = "connect"
+    runtime = world.runtime(make_llm_handler(world))
+
+    runtime.run_cycle()  # 1st failure: NOT_FOUND + GATEWAY_UNAVAILABLE defer
+    job = world.job_row(job_id)
+    assert job["status"] == "RETRY_WAIT"
+    assert job["defer_reason"] == "GATEWAY_UNAVAILABLE"
+    assert job["attempt"] == 0  # the claim incremented 0→1; the defer refunded it
+    assert world.op_row(job_id)["state"] == "NOT_FOUND"
+    assert world.op_row(job_id)["last_result"]["error_code"] == "TRANSPORT_NOT_SENT"
+
+    for cycle in range(2, 10):  # failures 2..9: rearms 2..9, same deferral
+        world.clock.advance(ms=60_000)
+        runtime.run_cycle()
+        assert world.job_row(job_id)["status"] == "RETRY_WAIT", f"cycle {cycle}"
+        assert world.op_row(job_id)["attempt"] == cycle
+
+    world.clock.advance(ms=60_000)
+    runtime.run_cycle()  # failure 10: blocked
+    job = world.job_row(job_id)
+    assert job["status"] == "FAILED" and job["error_code"] == "LLM_BLOCKED"
+    assert world.op_row(job_id)["state"] == "NOT_FOUND"
+
+
+def test_after_send_failure_get_found_submits_get_404_defers_get_unreachable_needs_reconciliation(
+    llm_world,
+):
+    world = llm_world
+    _ungated_step(world)
+    # (a) the bounded GET finds the record: SUBMITTED, no second execution
+    job_id = world.enqueue_llm_job()
+    call = world.call_for(job_id)
+    world.client.script_invocation(call.invocation_id, state="RUNNING")
+
+    class AfterSendOnce:
+        """accept fails after send; the following GET succeeds (the honest case)."""
+
+        def __init__(self, inner):
+            self.inner = inner
+            self.fired = False
+
+        def accept(self, invocation_id, request_text):
+            if not self.fired:
+                self.fired = True
+                raise GatewayTransportError("boom after send", not_sent=False)
+            return self.inner.accept(invocation_id, request_text)
+
+        def __getattr__(self, name):
+            return getattr(self.inner, name)
+
+    world.step._client = AfterSendOnce(world.client)
+    world.runtime(make_llm_handler(world)).run_cycle()
+    assert world.job_row(job_id)["status"] == "WAITING_EXTERNAL"
+    assert world.op_row(job_id)["state"] == "SUBMITTED"
+
+    # (b) the bounded GET is a 404: NOT_FOUND + deferral
+    job2 = world.enqueue_llm_job()
+
+    class AfterSendAlways:
+        def __init__(self, inner):
+            self.inner = inner
+
+        def accept(self, invocation_id, request_text):
+            raise GatewayTransportError("boom after send", not_sent=False)
+
+        def get_status(self, invocation_id):
+            return self.inner.get_status(invocation_id)  # 404: not scripted
+
+        def __getattr__(self, name):
+            return getattr(self.inner, name)
+
+    world.step._client = AfterSendAlways(world.client)
+    world.runtime(make_llm_handler(world)).run_cycle()
+    job2_row = world.job_row(job2)
+    assert job2_row["status"] == "RETRY_WAIT"
+    assert job2_row["defer_reason"] == "GATEWAY_UNAVAILABLE"
+    assert world.op_row(job2)["state"] == "NOT_FOUND"
+
+    # (c) the bounded GET is unreachable too: PENDING_SUBMIT + NeedsReconciliation
+    job3 = world.enqueue_llm_job()
+
+    class AfterSendAndDown:
+        def __init__(self, inner):
+            self.inner = inner
+
+        def accept(self, invocation_id, request_text):
+            raise GatewayTransportError("boom after send", not_sent=False)
+
+        def get_status(self, invocation_id):
+            raise GatewayTransportError("still down", not_sent=False)
+
+        def __getattr__(self, name):
+            return getattr(self.inner, name)
+
+    world.step._client = AfterSendAndDown(world.client)
+    world.runtime(make_llm_handler(world)).run_cycle()
+    assert world.job_row(job3)["status"] == "NEEDS_RECONCILIATION"
+    assert world.op_row(job3)["state"] == "PENDING_SUBMIT"  # untouched, per §5.1
+
+
+def test_refusal_defer_rearm_readmit_success_round_trip(llm_world):
+    world = llm_world
+    job_id = world.enqueue_llm_job()
+    call = world.call_for(job_id)
+    runtime = world.runtime(make_llm_handler(world))
+
+    # the gateway refuses attempt 1 pre-launch; retry_at is 10 minutes out
+    now_ms = int(world.clock.now().timestamp() * 1000)
+    refused = FakeLlmGatewayClient.succeeded_result(call.invocation_id, _output(call))
+    refused.update(
+        {
+            "outcome": "REFUSED",
+            "launched": False,
+            "refusal_reason": "QUOTA_5H",
+            "retry_at_ms": now_ms + 600_000,
+        }
+    )
+    record = world.client.script_invocation(call.invocation_id, state="REFUSED", result=refused)
+    record.attempts = [{"attempt": 1, "launched": False, "refusal_reason": "QUOTA_5H"}]
+
+    runtime.run_cycle()  # submit: accept replays the REFUSED record → readmit → SUBMITTED
+    assert world.job_row(job_id)["status"] == "WAITING_EXTERNAL"
+    assert world.op_row(job_id)["state"] == "SUBMITTED"
+
+    # the readmitted attempt is refused too: the poll observes REFUSED → defers
+    record.attempts.append({"attempt": 2, "launched": False, "refusal_reason": "QUOTA_5H"})
+    record.state = "REFUSED"
+    world.clock.advance(ms=5_000)
+    runtime.run_cycle()  # poll → REFUSED_PRELAUNCH + LlmDeferred(QUOTA_5H)
+    job = world.job_row(job_id)
+    assert job["status"] == "RETRY_WAIT"
+    assert job["defer_reason"] == "QUOTA_5H"
+    waited_s = job["run_after"].timestamp() - job["updated_at"].timestamp()
+    # clamp(retry_at − now_at_deferral, 60 s, 6 h): retry_at was fixed at script
+    # time, the deferral happens two polls later
+    assert 590_000 <= waited_s * 1000 <= 601_000
+    op = world.op_row(job_id)
+    assert op["state"] == "REFUSED_PRELAUNCH"
+    assert op["last_result"]["launched"] is False
+    assert op["last_result"]["refusal_reason"] == "QUOTA_5H"
+    assert job["attempt"] == 1  # a polling claim does not increment; no refund due
+    # (§5.2/A0-6: the refund happens only on an incrementing claim)
+
+    # the quota resets: the refused operation rearms, the gateway readmits, and
+    # the third gateway attempt succeeds
+    world.clock.advance(ms=600_000)
+    record.state = "ACCEPTED"
+    record.attempts.append({"attempt": 3, "launched": True})
+    runtime.run_cycle()  # rearm → accept(REFUSED record) → readmit(2) → SUBMITTED
+    assert world.op_row(job_id)["state"] == "SUBMITTED"
+    assert world.op_row(job_id)["attempt"] == 2  # two rearms: 1 → 2
+    assert ("readmit", call.invocation_id) in world.client.calls
+
+    record.state = "RUNNING"
+    world.clock.advance(ms=5_000)
+    runtime.run_cycle()
+    record.state = "DONE"
+    record.result = FakeLlmGatewayClient.succeeded_result(call.invocation_id, _output(call))
+    record.result["attempt"] = 3
+    world.clock.advance(ms=5_000)
+    runtime.run_cycle()
+    assert world.job_row(job_id)["status"] == "SUCCEEDED"
+
+
+def test_readmit_replay_of_a_lost_acknowledge_still_submits_once(llm_world):
+    world = llm_world
+    job_id = world.enqueue_llm_job()
+    call = world.call_for(job_id)
+    refused = {"outcome": "REFUSED", "launched": False, "refusal_reason": "CONCURRENCY"}
+    record = world.client.script_invocation(call.invocation_id, state="REFUSED", result=refused)
+    # a lost acknowledgement already created attempt 2 (the readmit replay case)
+    record.attempts = [
+        {"attempt": 1, "launched": False, "refusal_reason": "CONCURRENCY"},
+        {"attempt": 2, "launched": True},
+    ]
+    record.state = "REFUSED"  # accept() replays the current record
+    world.runtime(make_llm_handler(world)).run_cycle()
+    # accept returned the REFUSED record; readmit(1) replays attempt 2 → SUBMITTED
+    assert world.op_row(job_id)["state"] == "SUBMITTED"
+    assert [c for c in world.client.calls if c[0] == "readmit"] == [("readmit", call.invocation_id)]
+
+
+def test_isolation_failure_is_settled_before_the_job_blocks(llm_world):
+    world = llm_world
+    job_id = world.enqueue_llm_job()
+    call = world.call_for(job_id)
+    runtime = world.runtime(make_llm_handler(world))
+    world.client.script_invocation(call.invocation_id, state="RUNNING")
+    runtime.run_cycle()  # SUBMITTED
+    world.clock.advance(ms=5_000)
+    record = world.client.script[call.invocation_id]
+    record.state = "DONE"
+    record.result = {
+        "outcome": "ISOLATION_VIOLATION",
+        "launched": True,
+        "effective_tools": ["Bash"],
+    }
+    runtime.run_cycle()
+    job = world.job_row(job_id)
+    assert job["status"] == "FAILED" and job["error_code"] == "LLM_BLOCKED"
+    op = world.op_row(job_id)  # A0R-4: settled FIRST
+    assert op["state"] == "FAILED" and op["last_result"]["error_code"] == "ISOLATION_VIOLATION"
+
+
+def test_attempt_failure_outcomes_fail_the_attempt(llm_world):
+    world = llm_world
+    job_id = world.enqueue_llm_job()
+    call = world.call_for(job_id)
+    runtime = world.runtime(make_llm_handler(world))
+    world.client.script_invocation(call.invocation_id, state="RUNNING")
+    runtime.run_cycle()  # SUBMITTED
+    world.clock.advance(ms=5_000)
+    record = world.client.script[call.invocation_id]
+    record.state = "DONE"
+    record.result = {"outcome": "CAP_EXCEEDED", "launched": True}
+    runtime.run_cycle()
+    job = world.job_row(job_id)
+    # the test handler maps LlmCallFailed to Failed: an attempt failure that this
+    # handler chooses not to retry (a retrying handler would use RetryLater with a
+    # new logical_call_id)
+    assert job["status"] == "FAILED" and job["error_code"] == "CAP_EXCEEDED"
+    assert world.op_row(job_id)["state"] == "FAILED"
+
+
+def test_invalid_structured_output_fails_with_invalid_output(llm_world):
+    world = llm_world
+    job_id = world.enqueue_llm_job()
+    call = world.call_for(job_id)
+    runtime = world.runtime(make_llm_handler(world))
+    world.client.script_invocation(call.invocation_id, state="RUNNING")
+    runtime.run_cycle()  # SUBMITTED
+    world.clock.advance(ms=5_000)
+    record = world.client.script[call.invocation_id]
+    record.state = "DONE"
+    record.result = {"outcome": "SUCCEEDED", "launched": True, "structured_output_text": "[1,2]"}
+    runtime.run_cycle()
+    assert world.job_row(job_id)["error_code"] == "INVALID_OUTPUT"
+    assert world.op_row(job_id)["last_result"]["error_code"] == "INVALID_OUTPUT"
+
+
+def test_gateway_cancelled_leads_to_failed_cancelled(llm_world):
+    world = llm_world
+    job_id = world.enqueue_llm_job()
+    call = world.call_for(job_id)
+    world.client.script_invocation(call.invocation_id, state="RUNNING")
+    runtime = world.runtime(make_llm_handler(world))
+    runtime.run_cycle()  # SUBMITTED
+    world.clock.advance(ms=5_000)
+    world.client.script[call.invocation_id].state = "CANCELLED"
+    runtime.run_cycle()  # poll: CANCELLED → record CANCELLED → Failed("CANCELLED")
+    job = world.job_row(job_id)
+    assert job["status"] == "FAILED" and job["error_code"] == "CANCELLED"
+    assert world.op_row(job_id)["state"] == "CANCELLED"
+
+
+def test_gateway_unknown_leaves_reconciliation(llm_world):
+    world = llm_world
+    job_id = world.enqueue_llm_job()
+    call = world.call_for(job_id)
+    world.client.script_invocation(call.invocation_id, state="RUNNING")
+    runtime = world.runtime(make_llm_handler(world))
+    runtime.run_cycle()
+    world.clock.advance(ms=5_000)
+    world.client.script[call.invocation_id].state = "UNKNOWN"
+    runtime.run_cycle()
+    assert world.job_row(job_id)["status"] == "NEEDS_RECONCILIATION"
+    assert world.op_row(job_id)["state"] == "UNKNOWN"

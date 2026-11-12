@@ -15,6 +15,7 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping
 from pathlib import Path
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -48,6 +49,9 @@ class Settings(BaseModel):
     paid_requests_enabled: bool = False
     cloud_resources_enabled: bool = False
     public_actions_enabled: bool = False
+    # A0 §5.7: "subscription" routes LLM calls through LlmStep and the host
+    # gateway (composition-gated); "legacy" keeps the synchronous LLMProvider path.
+    llm_route: Literal["legacy", "subscription"] = "legacy"
 
     database_url: str | None = None
     redis_url: str | None = None
@@ -103,6 +107,9 @@ class Settings(BaseModel):
             "paid_requests_enabled": flag("PAID_REQUESTS_ENABLED"),
             "cloud_resources_enabled": flag("CLOUD_RESOURCES_ENABLED"),
             "public_actions_enabled": flag("PUBLIC_ACTIONS_ENABLED"),
+            # A0 §5.7: the subscription route is opt-in; the legacy synchronous
+            # LLMProvider path remains the default
+            "llm_route": env.get(ENV_PREFIX + "LLM_ROUTE", "legacy"),
         }
         for key in ("DATABASE_URL", "REDIS_URL", "OBJECT_STORE_ROOT", "SESSION_SECRET_REF"):
             if (value := env.get(ENV_PREFIX + key)) is not None:
