@@ -1,0 +1,30 @@
+# dramabox-llm-gateway: the host-side LLM invocation service (A0 spec §4).
+# Installed by the OPERATOR (see INSTALL.md); tests never load this unit.
+#
+# The pinned interpreter must be set to the absolute path chosen at install
+# time (the service is stdlib-only; any pinned CPython >= 3.12 works).
+# The store is created by the tmpfiles entry with 0700; the socket directory
+# is a preserved RuntimeDirectory whose group ownership (64010) the tmpfiles
+# entry enforces on every boot, because systemd cannot set a group itself.
+
+[Unit]
+Description=Drama Box LLM gateway (A0)
+After=systemd-tmpfiles-setup.service
+RequiresMountsFor=/var/lib/dramabox-llm
+
+[Service]
+Type=simple
+User=root
+UMask=0077
+RuntimeDirectory=dramabox-llm
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
+ExecStart=/usr/bin/python3.12 /root/AIVORA/drama-box/microdrama/deployment/llm-gateway/gateway.py
+Restart=on-failure
+RestartSec=2
+# the launch ledger is fsynced per state write; give shutdown time to settle
+TimeoutStopSec=20
+KillMode=control-group
+
+[Install]
+WantedBy=multi-user.target
