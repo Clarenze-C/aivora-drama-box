@@ -9,6 +9,7 @@ from llm_world import make_llm_handler
 
 from microdrama.core.events import OutboxDispatcher
 from microdrama.llm.cancel_outbox import adopt_confirmed_cancels, route_llm_cancel
+from microdrama.testing.fakes.llm_gateway import FakeLlmGatewayClient
 
 pytestmark = pytest.mark.db
 
@@ -157,3 +158,34 @@ def test_ad3_cancellation_forwards_without_a_recorded_external_id(llm_world):
     world.client.script[call.invocation_id].state = "CANCELLED"
     assert adopt_confirmed_cancels(world.db, world.client, clock=world.clock) == 1
     assert world.op_row(job_id)["state"] == "CANCELLED"
+
+
+def test_ad11_a_completion_race_settles_the_operation_and_discards_content(llm_world):
+    """AD-11: the gateway completes just before the cancel arrives. Delivery is
+    acknowledged with the existing DONE state — the adoption must reconcile
+    that authoritative terminal answer: the operation settles (nothing left in
+    flight), the job stays cancelled, and the content output is discarded."""
+    world = llm_world
+    job_id, call = _submitted_job(world)
+    # the gateway finished between the submit and the cancel
+    record = world.client.script[call.invocation_id]
+    record.state = "DONE"
+    record.result = FakeLlmGatewayClient.succeeded_result(
+        call.invocation_id, {"line": "จบก่อน", "confidence": 0.5}
+    )
+    world.jobs.cancel(job_id, reason="operator stopped the run")
+    dispatcher = OutboxDispatcher(
+        world.db,
+        transport="llm_gateway_cancel",
+        publish=route_llm_cancel(world.client, lambda event: None),
+    )
+    assert dispatcher.dispatch_pending() >= 1  # the DONE answer acknowledges delivery
+    assert adopt_confirmed_cancels(world.db, world.client, clock=world.clock) == 1
+    op = world.op_row(job_id)
+    assert op["state"] == "SUCCEEDED"  # settled from the authoritative answer
+    assert world.job_row(job_id)["status"] == "CANCELLED"  # the job stays cancelled
+    invocation = world.invocation_row(call.logical_call_id)
+    # metering is kept, the content output is discarded (§4.3)
+    assert invocation["structured_output_text"] is None
+    assert invocation["cost_estimate_microusd"] == 1250
+    assert adopt_confirmed_cancels(world.db, world.client, clock=world.clock) == 0

@@ -49,6 +49,7 @@ from microdrama.llm.gateway_client import (
     GatewayTransportError,
     LlmGatewayClient,
 )
+from microdrama.llm.result_validation import validate_gateway_result
 from microdrama.persistence import Database
 
 GATEWAY_PROVIDER = "dramabox-llm-gateway"
@@ -188,6 +189,59 @@ def clamp_retry_ms(retry_at_ms: Any, now: datetime) -> int:
     return max(60_000, min(delta, 6 * 3_600_000))
 
 
+def _attempt_evidence_sha(entry: dict[str, Any]) -> str:
+    """The evidence hash for one gateway attempt (AD-10): exactly the attempt
+    entry as the gateway reported it. Deliberately independent of which
+    settlement mirrors it — the entry IS the per-attempt evidence, so a later
+    settlement of another attempt replays identically, while any changed field
+    (outcome, launched, refusal, timing) is a conflict."""
+    return hashlib.sha256(
+        json.dumps(entry, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+    ).hexdigest()
+
+
+def _quota_observation_values(result: dict[str, Any]) -> tuple | None:
+    """Map §3.5 quota readings to a quota_observations row; None when the
+    result carries no readings at all (nothing to observe)."""
+    before = result.get("quota_before")
+    after = result.get("quota_after")
+    if not isinstance(before, dict) and not isinstance(after, dict):
+        return None
+
+    def bp(reading: Any, key: str) -> int | None:
+        value = reading.get(key) if isinstance(reading, dict) else None
+        return int(value) if isinstance(value, int) and not isinstance(value, bool) else None
+
+    def reset(reading: Any, key: str) -> int | None:
+        value = reading.get(key) if isinstance(reading, dict) else None
+        return int(value) if isinstance(value, int) and not isinstance(value, bool) else None
+
+    five_before, five_after = bp(before, "five_hour_bp"), bp(after, "five_hour_bp")
+    week_before, week_after = bp(before, "week_bp"), bp(after, "week_bp")
+    unreadable = bool(
+        (isinstance(before, dict) and before.get("unreadable"))
+        or (isinstance(after, dict) and after.get("unreadable"))
+    )
+    complete = None not in (five_before, five_after, week_before, week_after)
+    uncertainty: list[str] = []
+    if unreadable:
+        uncertainty.append("quota_unreadable")
+    if not complete:
+        uncertainty.append("incomplete_readings")
+    concurrent = result.get("concurrent_jobs", result.get("concurrent_jobs_ms"))
+    return (
+        five_before,
+        five_after,
+        reset(before, "five_hour_reset_at_ms") or reset(after, "five_hour_reset_at_ms"),
+        week_before,
+        week_after,
+        reset(before, "week_reset_at_ms") or reset(after, "week_reset_at_ms"),
+        unreadable,
+        int(concurrent) if isinstance(concurrent, int) and not isinstance(concurrent, bool) else 0,
+        Jsonb(uncertainty),
+    )
+
+
 def mirror_invocation_result(
     tx,
     invocation_id: str,
@@ -195,11 +249,17 @@ def mirror_invocation_result(
     result: dict[str, Any],
     structured_output_text: str | None,
 ) -> None:
-    """Mirror a settled gateway result onto the invocation records (§5.6), inside
-    the caller's transaction. Shared by ``LlmStep`` and the auto-reconciler."""
+    """Mirror a settled gateway result onto the invocation records (§5.6),
+    inside the caller's transaction. Shared by ``LlmStep``, the auto-reconciler
+    and the cancellation adoption.
+
+    A0-D fix1 AD-10: EVERY settled attempt in the gateway record is persisted
+    (append-only, identical replay a no-op, a conflicting replay for the same
+    (invocation, attempt) a Conflict — never a silent ignore), and the settled
+    attempt's quota observation is inserted when the result carries readings."""
     attempts = record.get("attempts") or []
-    attempt = attempts[-1] if attempts else {}
-    number = int(attempt.get("attempt") or 1)
+    latest = attempts[-1] if attempts else {}
+    number = int(latest.get("attempt") or 1)
     tx.execute(
         "UPDATE llm_invocations SET outcome = %s, model_usage = %s, "
         "cost_estimate_microusd = %s, usage_unavailable = %s, "
@@ -207,7 +267,7 @@ def mirror_invocation_result(
         "structured_output_text = %s, structured_output_sha256 = %s "
         "WHERE invocation_id = %s",
         (
-            result.get("outcome") or attempt.get("outcome"),
+            result.get("outcome") or latest.get("outcome"),
             Jsonb(result.get("model_usage") or {}),
             result.get("cost_estimate_microusd"),
             bool(result.get("usage_unavailable")),
@@ -224,26 +284,62 @@ def mirror_invocation_result(
             uuid.UUID(invocation_id),
         ),
     )
-    tx.execute(
-        "INSERT INTO llm_invocation_attempts (invocation_id, attempt, outcome, "
-        "launched, refusal_reason, retry_at_ms, result_sha256, ended_at_ms) "
-        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT (invocation_id, attempt) "
-        "DO NOTHING",
-        (
-            uuid.UUID(invocation_id),
-            number,
-            attempt.get("outcome") or result.get("outcome"),
-            bool(attempt.get("launched", result.get("launched"))),
-            attempt.get("refusal_reason"),
-            attempt.get("retry_at_ms"),
-            hashlib.sha256(
-                json.dumps(
-                    {**record, "result": result}, sort_keys=True, separators=(",", ":")
-                ).encode()
-            ).hexdigest(),
-            attempt.get("ended_at_ms") or result.get("ended_at_ms"),
-        ),
-    )
+    for entry in attempts:
+        entry_number = entry.get("attempt")
+        if not isinstance(entry_number, int) or entry_number < 1:
+            continue
+        is_latest = entry_number == number
+        # only settled attempts are evidence (§5.6): the entry carries the
+        # settlement for earlier attempts; the latest attempt is evidenced by
+        # THIS settlement's result when the entry predates it
+        effective = dict(entry)
+        if is_latest:
+            # fill ONLY from fields a later record of the same attempt carries
+            # identically, so the evidence hash never depends on which
+            # settlement first persisted the row
+            effective.setdefault("outcome", result.get("outcome"))
+            if "launched" not in effective and result.get("launched") is not None:
+                effective["launched"] = result["launched"]
+        if not effective.get("outcome"):
+            continue  # an unsettled attempt has nothing to record yet
+        evidence = _attempt_evidence_sha(effective)
+        existing = tx.fetchone(
+            "SELECT result_sha256 FROM llm_invocation_attempts "
+            "WHERE invocation_id = %s AND attempt = %s",
+            (uuid.UUID(invocation_id), entry_number),
+        )
+        if existing is not None:
+            if existing["result_sha256"] != evidence:
+                raise Conflict(
+                    "conflicting gateway evidence replayed for the same attempt",
+                    summary=f"{invocation_id}#{entry_number}",
+                )
+            continue  # identical evidence: a no-op
+        tx.execute(
+            "INSERT INTO llm_invocation_attempts (invocation_id, attempt, outcome, "
+            "launched, refusal_reason, retry_at_ms, result_sha256, ended_at_ms) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+            (
+                uuid.UUID(invocation_id),
+                entry_number,
+                effective["outcome"],
+                bool(effective.get("launched", False)),
+                effective.get("refusal_reason"),
+                effective.get("retry_at_ms"),
+                evidence,
+                effective.get("ended_at_ms"),
+            ),
+        )
+    quota_values = _quota_observation_values(result)
+    if quota_values is not None:
+        tx.execute(
+            "INSERT INTO quota_observations (invocation_id, attempt, five_hour_before_bp, "
+            "five_hour_after_bp, five_hour_reset_at_ms, week_before_bp, week_after_bp, "
+            "week_reset_at_ms, unreadable, concurrent_jobs_ms, uncertainty) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+            "ON CONFLICT (invocation_id, attempt) DO NOTHING",
+            (uuid.UUID(invocation_id), number, *quota_values),
+        )
 
 
 def require_llm_route(
@@ -307,13 +403,12 @@ class LlmStep:
     # -- public entry ----------------------------------------------------------------------
 
     def ensure(self, ctx: JobContext, call: FrozenLlmCall) -> LlmDone:
-        """Drive the step from the operation's current state (the §5.1 table)."""
-        if self._gate:
-            require_llm_route(
-                self._settings,
-                self._client,
-                expected_policy_identity=self._expected_policy_identity,
-            )
+        """Drive the step from the operation's current state (the §5.1 table).
+
+        The §5.7 composition gate is an ADMISSION check: it runs wherever new
+        external work would be created (the PENDING_SUBMIT submit path), while
+        existing operations stay pollable and settleable through explicit
+        recovery handling when the gateway is red or unreachable (AD-6)."""
         invocation_id = call.invocation_id
         op = self._begin_under_lease(ctx, call)
         state = op.state
@@ -440,8 +535,38 @@ class LlmStep:
 
     # -- §5.1: PENDING_SUBMIT ---------------------------------------------------------------
 
+    def _gate_for_admission(self) -> None:
+        """The §5.7 gate at every dispatch that would CREATE external work
+        (AD-6): the paid effect, the subscription route, and gateway health
+        with the expected policy identity. A health probe that cannot be
+        answered (transport) is NOT admission evidence — the POST's own
+        transport split decides, so the documented connect-level deferral path
+        still runs during an outage."""
+        if not self._gate:
+            return
+        self._settings.require_effect(EffectKind.PAID_REQUEST, what="the llm subscription route")
+        if self._settings.llm_route != "subscription":
+            raise LlmRouteDisabled(
+                f"MICRODRAMA_LLM_ROUTE is {self._settings.llm_route!r}, not 'subscription'"
+            )
+        try:
+            health = self._client.health()
+        except (GatewayTransportError, GatewayApiError):
+            return  # the POST decides: connect-level → NOT_FOUND + deferral
+        if not health.get("ok"):
+            raise GatewayUnhealthy(f"gateway health is not ok: {health}")
+        identity = (health.get("policy_identity") or {}).get("expected")
+        if (
+            self._expected_policy_identity is not None
+            and identity != self._expected_policy_identity
+        ):
+            raise GatewayUnhealthy(
+                f"gateway policy identity {identity!r} != expected {self._expected_policy_identity!r}"
+            )
+
     def _submit(self, ctx: JobContext, call: FrozenLlmCall, op) -> LlmDone:
         invocation_id = call.invocation_id
+        self._gate_for_admission()
         try:
             accepted = self._client.accept(invocation_id, call.request_text)
         except GatewayTransportError as exc:
@@ -548,6 +673,7 @@ class LlmStep:
                     refusal_reason=reason,
                     retry_after_ms=self._clamp_retry(retry_at_ms),
                 ),
+                invocation=(invocation_id, record, result, None),  # AD-10: the attempt is evidence
             )
             raise LlmDeferred(
                 _REFUSAL_TO_DEFER.get(reason, DeferReason.QUOTA_UNREADABLE),
@@ -558,6 +684,7 @@ class LlmStep:
                 ctx,
                 op,
                 self._result(op, ProviderOperationState.CANCELLED),
+                invocation=(invocation_id, record, result, None),  # AD-10: keep the attempt
             )
             raise LlmCancelled(invocation_id)
         if state == "UNKNOWN":
@@ -572,19 +699,25 @@ class LlmStep:
         invocation_id = call.invocation_id
         mirror = (invocation_id, record, result, result.get("structured_output_text"))
         if outcome == "SUCCEEDED":
-            text = result.get("structured_output_text")
-            try:
-                parsed = json.loads(text) if isinstance(text, str) else None
-                if not isinstance(parsed, dict):
-                    raise ValueError("the structured output is not an object")
-            except ValueError as exc:
+            # AD-9: the shared envelope + integrity + frozen-schema validation
+            # ({} against a schema requiring "line" never adopts)
+            latest = self._latest_attempt(record)
+            violation = validate_gateway_result(
+                result,
+                invocation_id=invocation_id,
+                attempt=int(latest.get("attempt") or 1) if latest else 1,
+                schema_text=call.schema_text or None,
+                expected_policy_identity=self._expected_policy_identity,
+            )
+            if violation is not None:
                 self._record_under_lease(
                     ctx,
                     op,
                     self._result(op, ProviderOperationState.FAILED, error_code="INVALID_OUTPUT"),
                     invocation=(invocation_id, record, result, None),
                 )
-                raise LlmCallFailed("INVALID_OUTPUT") from exc
+                raise LlmCallFailed("INVALID_OUTPUT")
+            parsed = json.loads(result["structured_output_text"])
             self._record_under_lease(
                 ctx,
                 op,
@@ -594,7 +727,7 @@ class LlmStep:
             return LlmDone(
                 invocation_id=call.invocation_id,
                 structured_output=parsed,
-                structured_output_text=text,
+                structured_output_text=result["structured_output_text"],
                 model_usage=result.get("model_usage") or {},
                 cost_estimate_microusd=result.get("cost_estimate_microusd"),
                 usage_unavailable=bool(result.get("usage_unavailable")),

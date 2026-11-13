@@ -779,8 +779,13 @@ class LlmGateway:
         deterministic unit name before anything is settled — the unit may
         already exist. Only an authoritative absence settles the attempt as
         never launched; an uninspectable launch stays blocking (LAUNCH_INTENT,
-        queue slot held) until systemd answers."""
+        queue slot held) until systemd answers.
+
+        AD-7: while the isolation latch is set, queued work is never launched —
+        requalification is the only way back."""
         with self.lock:
+            if self.last_isolation_violation is not None:
+                return False  # quarantined until requalified (AD-7)
             if self._running() is not None:
                 return False
             queue = self._queued()
@@ -962,18 +967,84 @@ class LlmGateway:
             else:
                 ledger.update(state="DONE", final_outcome=outcome)
             if outcome == "ISOLATION_VIOLATION":
-                self.last_isolation_violation = {
-                    "invocation_id": invocation_id,
-                    "attempt": attempt,
-                    "ended_at_ms": result.get("ended_at_ms"),
-                }
+                self._latch_isolation(invocation_id, attempt, result)
             self.finished.add(invocation_id)
             self._systemctl("reset-failed", unit, timeout=5)
 
-    # -- restart recovery (§4.3) --------------------------------------------------------------
+    # -- restart recovery (§4.3) + the isolation latch (AD-7) ---------------------------------
+
+    @property
+    def isolation_latch_path(self) -> Path:
+        return self.store / "isolation_latch.json"
+
+    def _latch_isolation(self, invocation_id: str, attempt: int, result: dict[str, Any]) -> None:
+        """AD-7: a real ISOLATION_VIOLATION latches health red DURABLY, bound
+        to the frozen request's qualification identity, until the role is
+        requalified (POST /v1/requalify with the configured expected identity)."""
+        try:
+            request = self.ledger(invocation_id).read_request()["request"]
+        except (ValueError, OSError, KeyError):
+            request = {}
+        self.last_isolation_violation = {
+            "invocation_id": invocation_id,
+            "attempt": attempt,
+            "ended_at_ms": result.get("ended_at_ms"),
+            "policy_identity": (request or {}).get("policy_identity"),
+            "latched_at_ms": now_ms(),
+        }
+        try:
+            atomic_write(
+                self.isolation_latch_path, canonical_json_bytes(self.last_isolation_violation)
+            )
+        except OSError:
+            pass  # the in-memory latch still holds for this process
+
+    def _restore_isolation_latch(self) -> None:
+        """Restore the persisted quarantine BEFORE serving (AD-7): a restart
+        must not clear red health without requalification. Settled DONE records
+        that carry an ISOLATION_VIOLATION latch too (the pre-latch crash case)."""
+        latch = self.isolation_latch_path
+        if latch.is_file():
+            try:
+                record = json.loads(latch.read_bytes())
+                if isinstance(record, dict) and record.get("invocation_id"):
+                    self.last_isolation_violation = record
+                    return
+            except (ValueError, OSError):
+                pass
+        for invocation_id in self._all_invocations():
+            state = self.ledger(invocation_id).read()
+            for attempt in reversed(state.get("attempts", [])):
+                if attempt.get("outcome") == "ISOLATION_VIOLATION":
+                    self.last_isolation_violation = {
+                        "invocation_id": invocation_id,
+                        "attempt": attempt.get("attempt"),
+                        "ended_at_ms": attempt.get("ended_at_ms"),
+                        "policy_identity": None,
+                        "latched_at_ms": now_ms(),
+                        "recovered_from_ledger": True,
+                    }
+                    return
+
+    def requalify(self, policy_identity: str) -> dict[str, Any]:
+        """Clear the isolation latch, but only for the configured expected
+        policy identity — requalification is bound to the qualification record
+        the operator updated in the service configuration (AD-7)."""
+        expected = self.config.get("expected_policy_identity")
+        if not expected or policy_identity != expected:
+            raise GatewayError(
+                409,
+                "REQUALIFICATION_REFUSED",
+                "requalification requires the service's expected policy identity",
+            )
+        with self.lock:
+            self.last_isolation_violation = None
+            self.isolation_latch_path.unlink(missing_ok=True)
+        return {"status": 202, "requalified": True}
 
     def recover(self) -> None:
         with self.lock:
+            self._restore_isolation_latch()
             for invocation_id in self._all_invocations():
                 self._recover_one(invocation_id)
 
@@ -1058,6 +1129,8 @@ class LlmGateway:
                 ledger.update(state="REFUSED", final_outcome="REFUSED")
             else:
                 ledger.update(state="DONE", final_outcome=outcome)
+            if outcome == "ISOLATION_VIOLATION":
+                self._latch_isolation(invocation_id, attempt, result)
             self.finished.add(invocation_id)
             self._systemctl("reset-failed", unit, timeout=5)
             return
@@ -1249,6 +1322,14 @@ def _make_handler(gateway: LlmGateway) -> type[BaseHTTPRequestHandler]:
                     return
                 if len(parts) == 4 and parts[0] == "v1" and parts[3] == "cancel":
                     self._guard(lambda: gateway.cancel(parts[2]))
+                    return
+                if self.path == "/v1/requalify":
+                    body = json.loads(self._body() or b"{}")
+                    identity = body.get("policy_identity")
+                    if not isinstance(identity, str) or not identity:
+                        self._reply(400, {"error": "BAD_IDENTITY", "detail": "policy_identity is required"})
+                        return
+                    self._guard(lambda: gateway.requalify(identity))
                     return
             except (ValueError, TypeError) as exc:
                 self._reply(400, {"error": "BAD_JSON", "detail": str(exc)[:200]})

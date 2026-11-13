@@ -253,7 +253,7 @@ def test_refusal_defer_rearm_readmit_success_round_trip(llm_world):
     assert world.op_row(job_id)["state"] == "SUBMITTED"
 
     # the readmitted attempt is refused too: the poll observes REFUSED → defers
-    record.attempts.append({"attempt": 2, "launched": False, "refusal_reason": "QUOTA_5H"})
+    record.attempts[-1] = {"attempt": 2, "launched": False, "refusal_reason": "QUOTA_5H"}
     record.state = "REFUSED"
     world.clock.advance(ms=5_000)
     runtime.run_cycle()  # poll → REFUSED_PRELAUNCH + LlmDeferred(QUOTA_5H)
@@ -274,8 +274,7 @@ def test_refusal_defer_rearm_readmit_success_round_trip(llm_world):
     # the quota resets: the refused operation rearms, the gateway readmits, and
     # the third gateway attempt succeeds
     world.clock.advance(ms=600_000)
-    record.state = "ACCEPTED"
-    record.attempts.append({"attempt": 3, "launched": True})
+    record.state = "REFUSED"  # the rearm readmits through the refused record
     runtime.run_cycle()  # rearm → accept(REFUSED record) → readmit(2) → SUBMITTED
     assert world.op_row(job_id)["state"] == "SUBMITTED"
     assert world.op_row(job_id)["attempt"] == 2  # two rearms: 1 → 2
@@ -395,3 +394,201 @@ def test_gateway_unknown_leaves_reconciliation(llm_world):
     runtime.run_cycle()
     assert world.job_row(job_id)["status"] == "NEEDS_RECONCILIATION"
     assert world.op_row(job_id)["state"] == "UNKNOWN"
+
+
+# --- A0-D fix1: AD-6 / AD-9 / AD-10 ----------------------------------------------------------
+
+
+def test_ad9_an_empty_object_against_a_required_schema_is_invalid_output(llm_world):
+    world = llm_world
+    job_id = world.enqueue_llm_job()
+    call = world.call_for(job_id)
+    runtime = world.runtime(make_llm_handler(world))
+    world.client.script_invocation(call.invocation_id, state="RUNNING")
+    runtime.run_cycle()  # SUBMITTED
+    world.clock.advance(ms=5_000)
+    record = world.client.script[call.invocation_id]
+    record.state = "DONE"
+    # {} against the frozen schema, which requires "line" (§5.1: schema-valid
+    # output; the review's probe) — and a sha that honestly covers the {}
+    record.result = FakeLlmGatewayClient.succeeded_result(call.invocation_id, {})
+    runtime.run_cycle()
+    assert world.job_row(job_id)["error_code"] == "INVALID_OUTPUT"
+    assert world.op_row(job_id)["state"] == "FAILED"
+    assert world.op_row(job_id)["last_result"]["error_code"] == "INVALID_OUTPUT"
+
+
+def test_ad9_a_tampered_output_sha_is_invalid_output(llm_world):
+    import hashlib
+
+    world = llm_world
+    job_id = world.enqueue_llm_job()
+    call = world.call_for(job_id)
+    runtime = world.runtime(make_llm_handler(world))
+    world.client.script_invocation(call.invocation_id, state="RUNNING")
+    runtime.run_cycle()
+    world.clock.advance(ms=5_000)
+    record = world.client.script[call.invocation_id]
+    record.state = "DONE"
+    result = FakeLlmGatewayClient.succeeded_result(call.invocation_id, _output(call))
+    result["structured_output_sha256"] = hashlib.sha256(b"tampered").hexdigest()
+    record.result = result
+    runtime.run_cycle()
+    assert world.job_row(job_id)["error_code"] == "INVALID_OUTPUT"
+
+
+def test_ad6_red_health_still_settles_the_isolation_failure(llm_world):
+    """AD-6: after a real ISOLATION_VIOLATION the gateway health is red — the
+    existing operation must still be polled and settled (FAILED first, then
+    LlmBlocked), not refused at the gate."""
+    world = llm_world
+    job_id = world.enqueue_llm_job()
+    call = world.call_for(job_id)
+    runtime = world.runtime(make_llm_handler(world))  # the gate is ON
+    world.client.script_invocation(call.invocation_id, state="RUNNING")
+    runtime.run_cycle()  # SUBMITTED → WAITING_EXTERNAL
+    world.clock.advance(ms=5_000)
+    record = world.client.script[call.invocation_id]
+    record.state = "DONE"
+    record.result = {"outcome": "ISOLATION_VIOLATION", "launched": True}
+    world.client.health_ok = False  # the real gateway turned red
+    runtime.run_cycle()  # the poll must proceed: settle FAILED, then LlmBlocked
+    job = world.job_row(job_id)
+    assert job["status"] == "FAILED" and job["error_code"] == "LLM_BLOCKED"
+    op = world.op_row(job_id)
+    assert op["state"] == "FAILED" and op["last_result"]["error_code"] == "ISOLATION_VIOLATION"
+
+
+def test_ad6_a_gateway_outage_defers_instead_of_failing_the_job(llm_world):
+    """AD-6: an unreachable gateway at submission follows the documented
+    transport-deferral path (connect-level → NOT_FOUND + GATEWAY_UNAVAILABLE
+    deferral), gate ON — the health probe being unreachable is not admission
+    evidence."""
+    world = llm_world
+    job_id = world.enqueue_llm_job()
+    world.client.down = "connect"
+    runtime = world.runtime(make_llm_handler(world))  # the gate is ON
+    runtime.run_cycle()
+    job = world.job_row(job_id)
+    assert job["status"] == "RETRY_WAIT"
+    assert job["defer_reason"] == "GATEWAY_UNAVAILABLE"
+    assert world.op_row(job_id)["state"] == "NOT_FOUND"
+
+
+def test_ad10_every_settled_attempt_and_its_quota_observation_are_persisted(llm_world):
+    """AD-10: a refusal followed by a success keeps EVERY settled attempt row
+    and a quota observation per attempt that carried readings."""
+    world = llm_world
+    job_id = world.enqueue_llm_job()
+    call = world.call_for(job_id)
+    runtime = world.runtime(make_llm_handler(world))
+
+    quota = {
+        "five_hour_bp": 1000,
+        "five_hour_reset_at_ms": 1_800_000_000_000,
+        "week_bp": 2500,
+        "week_reset_at_ms": 1_900_000_000_000,
+    }
+    refused = FakeLlmGatewayClient.succeeded_result(call.invocation_id, _output(call))
+    refused.update(
+        {
+            "outcome": "REFUSED",
+            "launched": False,
+            "refusal_reason": "QUOTA_5H",
+            "retry_at_ms": 1,
+            "quota_before": quota,
+            "quota_after": quota,
+            "concurrent_jobs": 0,
+        }
+    )
+    record = world.client.script_invocation(call.invocation_id, state="REFUSED", result=refused)
+    record.attempts = [
+        {"attempt": 1, "launched": False, "outcome": "REFUSED", "refusal_reason": "QUOTA_5H"}
+    ]
+    runtime.run_cycle()  # submit → readmit(1) → SUBMITTED
+    # the readmitted attempt is refused too, with its own readings
+    record.attempts[-1] = {  # the fake's readmit created entry 2; it now settles
+        "attempt": 2,
+        "launched": False,
+        "outcome": "REFUSED",
+        "refusal_reason": "QUOTA_5H",
+    }
+    record.state = "REFUSED"  # the fake's readmit reset it to ACCEPTED
+    world.clock.advance(ms=5_000)
+    runtime.run_cycle()  # poll → REFUSED_PRELAUNCH + deferral (both attempts kept)
+
+    # the quota resets; the rearm readmits to gateway attempt 3, which succeeds
+    world.clock.advance(ms=60_000)
+    runtime.run_cycle()  # rearm → accept(REFUSED) → readmit(2) → SUBMITTED
+    record.attempts[-1] = {  # the fake's readmit created entry 3; it now settles
+        "attempt": 3,
+        "launched": True,
+        "outcome": "SUCCEEDED",
+    }
+    record.state = "DONE"
+    succeeded = FakeLlmGatewayClient.succeeded_result(call.invocation_id, _output(call))
+    succeeded["attempt"] = 3
+    succeeded["quota_before"] = {**quota, "five_hour_bp": 1100}
+    succeeded["quota_after"] = {**quota, "five_hour_bp": 1200}
+    record.result = succeeded
+    world.clock.advance(ms=5_000)
+    runtime.run_cycle()
+    assert world.job_row(job_id)["status"] == "SUCCEEDED"
+    with world.db.transaction(readonly=True) as tx:
+        attempts = tx.fetchall(
+            "SELECT attempt, outcome, launched, refusal_reason FROM llm_invocation_attempts "
+            "WHERE invocation_id = %s ORDER BY attempt",
+            (uuid.UUID(call.invocation_id),),
+        )
+        quotas = tx.fetchall(
+            "SELECT attempt, five_hour_before_bp, five_hour_after_bp, unreadable, "
+            "concurrent_jobs_ms, uncertainty FROM quota_observations "
+            "WHERE invocation_id = %s ORDER BY attempt",
+            (uuid.UUID(call.invocation_id),),
+        )
+    assert [(a["attempt"], a["outcome"]) for a in attempts] == [
+        (1, "REFUSED"),  # no settled attempt is lost
+        (2, "REFUSED"),
+        (3, "SUCCEEDED"),
+    ]
+    assert attempts[0]["refusal_reason"] == "QUOTA_5H" and attempts[0]["launched"] is False
+    # one quota observation per attempt whose settlement carried readings
+    # (attempts 2 and 3: the initial submit readmitted before any observation)
+    assert [q["attempt"] for q in quotas] == [2, 3]
+    assert quotas[0]["five_hour_before_bp"] == 1000
+    assert quotas[1]["five_hour_after_bp"] == 1200
+    assert all(q["unreadable"] is False and q["uncertainty"] == [] for q in quotas)
+
+
+def test_ad10_a_conflicting_attempt_replay_is_rejected(llm_world):
+    """AD-10: replaying different evidence for the same (invocation, attempt)
+    is a Conflict, never a silent ignore."""
+    from microdrama.contracts.errors import Conflict as ContractConflict
+    from microdrama.llm.step import mirror_invocation_result
+
+    world = llm_world
+    job_id = world.enqueue_llm_job()
+    call = world.call_for(job_id)
+    runtime = world.runtime(make_llm_handler(world))
+    record = world.client.script_invocation(call.invocation_id, state="RUNNING")
+    runtime.run_cycle()  # SUBMITTED
+    record.state = "DONE"
+    record.result = FakeLlmGatewayClient.succeeded_result(call.invocation_id, _output(call))
+    record.attempts = [{"attempt": 1, "launched": True, "outcome": "SUCCEEDED"}]
+    world.clock.advance(ms=5_000)
+    runtime.run_cycle()  # adopts + mirrors attempt 1
+    tampered_record = {
+        "state": record.state,
+        "attempts": [
+            {**record.attempts[0], "launched": False, "outcome": "REFUSED"}  # different evidence
+        ],
+    }
+    with pytest.raises(ContractConflict):
+        with world.db.transaction() as tx:
+            mirror_invocation_result(
+                tx,
+                call.invocation_id,
+                tampered_record,
+                record.result,
+                record.result["structured_output_text"],
+            )

@@ -34,6 +34,7 @@ Row by row (operation state × gateway answer):
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from dataclasses import dataclass
 from typing import Any
@@ -58,6 +59,7 @@ from microdrama.llm.gateway_client import (
     GatewayTransportError,
     LlmGatewayClient,
 )
+from microdrama.llm.result_validation import validate_gateway_result
 from microdrama.llm.step import (
     _REFUSAL_TO_DEFER,
     POLL_AFTER_MS,
@@ -294,16 +296,33 @@ class LlmReconciler:
                 if outcome == "SUCCEEDED"
                 else ProviderOperationState.FAILED
             )
+            error_code = (
+                None if target is ProviderOperationState.SUCCEEDED else (outcome or "LLM_FAILED")
+            )
+            structured_text = result.get("structured_output_text")
+            # AD-9: recovery validates through the SAME envelope + integrity +
+            # frozen-schema rules as normal adoption — an invalid SUCCEEDED is
+            # a failed attempt (INVALID_OUTPUT), never an adopted result
+            attempts = record.get("attempts") or []
+            latest = attempts[-1] if attempts else {}
+            violation = validate_gateway_result(
+                result,
+                invocation_id=invocation_id,
+                attempt=int(latest.get("attempt") or 1),
+                schema_text=self._frozen_schema_text(invocation_id),
+            )
+            if violation is not None:
+                target = ProviderOperationState.FAILED
+                error_code = "INVALID_OUTPUT"
+                structured_text = None
             self._fenced(
                 op,
                 target,
                 WaitExternal(external_id=invocation_id, poll_after_ms=POLL_AFTER_MS),
                 external_id=invocation_id,
-                error_code=None
-                if target is ProviderOperationState.SUCCEEDED
-                else (outcome or "LLM_FAILED"),
+                error_code=error_code,
                 mirror=lambda tx: mirror_invocation_result(
-                    tx, invocation_id, record, result, result.get("structured_output_text")
+                    tx, invocation_id, record, result, structured_text
                 ),
             )
             return ReconcileAction(
@@ -312,6 +331,24 @@ class LlmReconciler:
         return ReconcileAction(op["job_id"], invocation_id, state.value, gateway_state, "NO_CHANGE")
 
     # -- helpers ---------------------------------------------------------------------------------
+
+    def _frozen_schema_text(self, invocation_id: str) -> str | None:
+        """The frozen call's schema text for this invocation (§5.6: it is
+        persisted as canonical text inside frozen_call_text)."""
+        try:
+            with self._db.transaction(readonly=True) as tx:
+                row = tx.fetchone(
+                    "SELECT frozen_call_text FROM llm_invocations WHERE invocation_id = %s",
+                    (UUID(invocation_id),),
+                )
+        except ValueError:
+            return None
+        if row is None:
+            return None
+        try:
+            return json.loads(row["frozen_call_text"]).get("schema_text") or None
+        except (ValueError, TypeError):
+            return None
 
     def _fenced(
         self,

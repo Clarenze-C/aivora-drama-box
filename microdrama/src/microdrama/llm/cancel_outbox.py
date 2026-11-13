@@ -31,6 +31,7 @@ from microdrama.llm.gateway_client import (
     GatewayTransportError,
     LlmGatewayClient,
 )
+from microdrama.llm.step import mirror_invocation_result
 from microdrama.persistence import Database
 
 CANCEL_EVENT_TYPE = "llm.cancel_requested"
@@ -71,10 +72,16 @@ def adopt_confirmed_cancels(
     clock: Clock,
     provenance: Provenance = Provenance.LIVE_PROVIDER,
 ) -> int:
-    """Record ``CANCELLED`` on in-flight operations whose cancellation the gateway
-    has confirmed (§5.4: CANCELLED is recorded only after the gateway confirms).
+    """Settle in-flight operations whose cancellation the gateway has answered
+    (§5.4: CANCELLED is recorded only after the gateway confirms).
+
+    A0-D fix1 AD-11 — the completion race: the gateway may answer the cancel
+    with an already-terminal state (it completed just before the cancel
+    arrived). Every authoritative terminal answer is reconciled: the job stays
+    cancelled, the operation settles to what actually happened (content output
+    discarded — metering only), and nothing is left in flight forever.
     Returns how many operations were adopted; unreachable gateways and
-    not-yet-cancelled invocations are retried on the next pass."""
+    not-yet-terminal invocations are retried on the next pass."""
     with db.transaction(readonly=True) as tx:
         rows = tx.fetchall(
             "SELECT po.id AS operation_id, po.state AS state, "
@@ -91,25 +98,75 @@ def adopt_confirmed_cancels(
             record = client.get_status(invocation_id)
         except (GatewayTransportError, GatewayApiError):
             continue  # the gateway is unreachable: retried on the next pass
-        if record is None or record.get("state") != "CANCELLED":
-            continue
+        gateway_state = (record or {}).get("state")
+        result = (record or {}).get("result") or {}
         pending_submit = row["state"] == ProviderOperationState.PENDING_SUBMIT.value
-        if pending_submit and any(bool(a.get("launched")) for a in record.get("attempts") or []):
-            # §5.5(4): PENDING_SUBMIT -> CANCELLED needs gateway evidence that no
-            # attempt launched; a launched attempt belongs to reconciliation
-            continue
-        result = ProviderOperationResult(
-            operation_id=row["operation_id"],
-            state=ProviderOperationState.CANCELLED,
-            external_id=invocation_id,
-            launched=False if pending_submit else None,
-            provenance=provenance,
-        )
+        if gateway_state == "CANCELLED":
+            if pending_submit and any(
+                bool(a.get("launched")) for a in record.get("attempts") or []
+            ):
+                # §5.5(4): PENDING_SUBMIT -> CANCELLED needs gateway evidence
+                # that no attempt launched; a launched attempt belongs to
+                # reconciliation
+                continue
+            operation_result = ProviderOperationResult(
+                operation_id=row["operation_id"],
+                state=ProviderOperationState.CANCELLED,
+                external_id=invocation_id,
+                launched=False if pending_submit else None,
+                provenance=provenance,
+            )
+            mirror = None
+        elif gateway_state == "DONE" and not pending_submit:
+            # the completion race: settle to what actually happened; the job is
+            # terminal (CANCELLED), so the content output is discarded and only
+            # the metering evidence is kept
+            outcome = str(result.get("outcome") or "")
+            target = (
+                ProviderOperationState.SUCCEEDED
+                if outcome == "SUCCEEDED"
+                else ProviderOperationState.FAILED
+            )
+            operation_result = ProviderOperationResult(
+                operation_id=row["operation_id"],
+                state=target,
+                external_id=invocation_id,
+                error_code=None
+                if target is ProviderOperationState.SUCCEEDED
+                else (outcome or "LLM_FAILED"),
+                provenance=provenance,
+            )
+
+            def mirror(
+                tx,
+                *,
+                _invocation_id=invocation_id,
+                _record=record,
+                _result=result,  # noqa: ANN001, ANN003
+            ) -> None:
+                mirror_invocation_result(tx, _invocation_id, _record, _result, None)
+
+        elif gateway_state == "REFUSED" and not pending_submit:
+            operation_result = ProviderOperationResult(
+                operation_id=row["operation_id"],
+                state=ProviderOperationState.REFUSED_PRELAUNCH,
+                external_id=invocation_id,
+                launched=False,
+                refusal_reason=str(result.get("refusal_reason") or "QUOTA_UNREADABLE"),
+                provenance=provenance,
+            )
+            mirror = None
+        else:
+            continue  # no authoritative terminal answer yet
         with db.transaction() as tx:
             try:
-                provider_ops.record_result(tx, row["operation_id"], result, now=clock.now())
+                provider_ops.record_result(
+                    tx, row["operation_id"], operation_result, now=clock.now()
+                )
             except InvalidTransition:
                 continue  # another writer settled it first
+            if mirror is not None:
+                mirror(tx)
         adopted += 1
     return adopted
 

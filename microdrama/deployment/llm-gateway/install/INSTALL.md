@@ -43,6 +43,23 @@ systemctl enable --now dramabox-llm-gateway.service
 Check: `curl --unix-socket /run/dramabox-llm/gw.sock http://localhost/v1/health`
 (or the equivalent http-over-unix client) must answer `"ok": true`.
 
+**Isolation quarantine and requalification (A0-D fix1 AD-7).** A real
+`ISOLATION_VIOLATION` latches health red DURABLY: the latch lives at
+`/var/lib/dramabox-llm/isolation_latch.json`, is restored on every restart
+before the socket is served, and while it is set the gateway refuses to launch
+ANY new attempt (queued work waits). The only way back is requalification:
+run the §7 live qualification against the new CLI/policy/profile, set the new
+expected policy identity on the service
+(`--expected-policy-identity <identity>`), restart, then clear the latch:
+
+```bash
+curl --unix-socket /run/dramabox-llm/gw.sock \
+  -X POST http://localhost/v1/requalify \
+  -d '{"policy_identity": "<the configured expected identity>"}'
+```
+
+Any other identity is refused (409) and the quarantine stays.
+
 ## 4. The container side (staging compose)
 
 The worker service needs exactly two additions — nothing else from the host is
