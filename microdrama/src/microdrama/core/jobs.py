@@ -659,33 +659,43 @@ class JobService:
             row = self._lock(tx, job_id)
             if not self._holds_lease(row, worker, instant):
                 raise Conflict("lease lost", job_id=str(job_id), status=row["status"])
-            in_flight = _linked_ops(tx, job_id, in_flight_only=True)
-            if in_flight:
-                updated = self._quarantine(tx, row, ops=in_flight, now=instant, attempted="defer")
-                return _job(updated)
-            refund = bool(row["consumed_attempt"])
-            changes: dict[str, Any] = {
-                "error_code": "RATE_LIMITED",
-                "run_after": instant + timedelta(milliseconds=delay),
+            return _job(self._apply_defer(tx, row, delay, reason, instant))
+
+    def _apply_defer(
+        self,
+        tx: Tx,
+        row: Mapping[str, Any],
+        delay: int,
+        reason: DeferReason,
+        instant: datetime,
+    ) -> dict[str, Any]:
+        """The deferral plan on an already-locked, lease-verified job row."""
+        job_id = row["id"]
+        in_flight = _linked_ops(tx, job_id, in_flight_only=True)
+        if in_flight:
+            return self._quarantine(tx, row, ops=in_flight, now=instant, attempted="defer")
+        refund = bool(row["consumed_attempt"])
+        changes: dict[str, Any] = {
+            "error_code": "RATE_LIMITED",
+            "run_after": instant + timedelta(milliseconds=delay),
+            "defer_reason": reason.value,
+            "consumed_attempt": False,
+            "outcome": {"kind": "RATE_DEFERRED", "retry_after_ms": delay},
+        }
+        if refund:
+            changes["attempt"] = max(0, int(row["attempt"]) - 1)
+        return self._move(
+            tx,
+            row,
+            JobStatus.RETRY_WAIT,
+            now=instant,
+            changes=changes,
+            event={
+                "rate_deferred": True,
+                "attempt_refunded": refund,
                 "defer_reason": reason.value,
-                "consumed_attempt": False,
-                "outcome": {"kind": "RATE_DEFERRED", "retry_after_ms": delay},
-            }
-            if refund:
-                changes["attempt"] = max(0, int(row["attempt"]) - 1)
-            updated = self._move(
-                tx,
-                row,
-                JobStatus.RETRY_WAIT,
-                now=instant,
-                changes=changes,
-                event={
-                    "rate_deferred": True,
-                    "attempt_refunded": refund,
-                    "defer_reason": reason.value,
-                },
-            )
-        return _job(updated)
+            },
+        )
 
     def heartbeat(
         self,
@@ -786,28 +796,81 @@ class JobService:
             row = self._lock(tx, job_id)
             if not self._holds_lease(row, worker, instant):
                 raise Conflict("lease lost", job_id=str(job_id), status=row["status"])
-            target, changes = _finish_plan(row, outcome, instant)
-            in_flight = _linked_ops(tx, job_id, in_flight_only=True)
-            if isinstance(outcome, NeedsReconciliation):
-                blocking: list[dict[str, Any]] = []
-            elif isinstance(outcome, WaitExternal):
-                blocking = [
-                    op
-                    for op in in_flight
-                    if op["state"]
-                    in (
-                        ProviderOperationState.PENDING_SUBMIT.value,
-                        ProviderOperationState.UNKNOWN.value,
-                    )
-                ]
-            else:
-                blocking = in_flight
-            if blocking:
-                updated = self._quarantine(
-                    tx, row, ops=blocking, now=instant, attempted=type(outcome).__name__
+            return _job(self._apply_finish(tx, row, outcome, instant))
+
+    def _apply_finish(
+        self,
+        tx: Tx,
+        row: Mapping[str, Any],
+        outcome: JobOutcome,
+        instant: datetime,
+    ) -> dict[str, Any]:
+        """The finish plan on an already-locked, lease-verified job row. The
+        in-flight rules are evaluated AFTER any operation settlement the caller
+        made in the same transaction (A0-D fix1 AD-5)."""
+        job_id = row["id"]
+        target, changes = _finish_plan(row, outcome, instant)
+        in_flight = _linked_ops(tx, job_id, in_flight_only=True)
+        if isinstance(outcome, NeedsReconciliation):
+            blocking: list[dict[str, Any]] = []
+        elif isinstance(outcome, WaitExternal):
+            blocking = [
+                op
+                for op in in_flight
+                if op["state"]
+                in (
+                    ProviderOperationState.PENDING_SUBMIT.value,
+                    ProviderOperationState.UNKNOWN.value,
+                )
+            ]
+        else:
+            blocking = in_flight
+        if blocking:
+            return self._quarantine(
+                tx, row, ops=blocking, now=instant, attempted=type(outcome).__name__
+            )
+        return self._move(tx, row, target, now=instant, changes=changes)
+
+    def finish_with_operation(
+        self,
+        job_id: UUID,
+        *,
+        worker_id: str,
+        outcome: JobOutcome,
+        operation_result: Any | None = None,
+        mirror: Any = None,
+        now: datetime | None = None,
+    ) -> Job:
+        """Settle a provider operation AND record the job outcome in ONE
+        transaction (A0 §5.3, A0-D fix1 AD-5): the job row is locked and the
+        caller's lease re-verified BEFORE the operation row is touched, so a
+        janitor that expires the lease mid-settlement can never observe a job
+        whose operation was already settled — either the whole settlement lands
+        under a valid lease, or nothing is written and Conflict is raised.
+        ``operation_result`` (a ProviderOperationResult) is recorded first;
+        ``mirror(tx)`` may persist invocation records in the same transaction;
+        then the outcome is applied exactly as ``finish``/``defer`` would
+        (with the in-flight rules evaluated against the settled state)."""
+        from microdrama.core import provider_ops as _provider_ops
+
+        worker = _worker(worker_id)
+        instant = self._now(now)
+        with self._db.transaction() as tx:
+            row = self._lock(tx, job_id)  # job lock BEFORE the operation lock
+            if not self._holds_lease(row, worker, instant):
+                raise Conflict("lease lost", job_id=str(job_id), status=row["status"])
+            if operation_result is not None:
+                _provider_ops.record_result(
+                    tx, operation_result.operation_id, operation_result, now=instant
+                )
+            if mirror is not None:
+                mirror(tx)
+            if isinstance(outcome, Deferred):
+                updated = self._apply_defer(
+                    tx, row, outcome.retry_after_ms, outcome.reason, instant
                 )
             else:
-                updated = self._move(tx, row, target, now=instant, changes=changes)
+                updated = self._apply_finish(tx, row, outcome, instant)
             return _job(updated)
 
     # -- recovery ---------------------------------------------------------------------
@@ -914,6 +977,10 @@ class JobService:
                         "lease_owner": worker,
                         "lease_expires_at": instant + timedelta(milliseconds=lease),
                         "heartbeat_at": instant,
+                        # A0-D fix1 AD-4/AD-5: a resume is not a claim — nothing
+                        # was consumed, so a later deferral under this lease must
+                        # not refund an attempt that a real claim never burned
+                        "consumed_attempt": False,
                     },
                     event=event,
                 )
@@ -991,22 +1058,27 @@ class JobService:
         with self._db.transaction() as tx:
             row = self._lock(tx, job_id)
             llm_ops = tx.fetchall(
-                "SELECT po.id, po.external_id FROM provider_operations po "
+                # A0-D fix1 AD-3: a pending-submit crash never wrote external_id;
+                # the invocation id is recovered through llm_invocations.operation_id
+                # (written in the same transaction as the operation's begin)
+                "SELECT po.id, COALESCE(po.external_id, li.invocation_id::text) AS invocation_id "
+                "FROM provider_operations po "
+                "LEFT JOIN llm_invocations li ON li.operation_id = po.id "
                 "WHERE po.job_id = %s AND po.operation_kind = 'llm.subscription' "
                 "AND po.state IN ('PENDING_SUBMIT','SUBMITTED','RUNNING','UNKNOWN')",
                 (job_id,),
             )
             forwarded = []
             for op in llm_ops:
-                if op["external_id"] is None:
+                if op["invocation_id"] is None:
                     continue
                 tx.execute(
                     "UPDATE llm_invocations SET cancel_requested_at_ms = %s "
                     "WHERE invocation_id = %s AND cancel_requested_at_ms IS NULL",
-                    (int(instant.timestamp() * 1000), UUID(op["external_id"])),
+                    (int(instant.timestamp() * 1000), UUID(op["invocation_id"])),
                 )
                 forwarded.append(
-                    {"invocation_id": op["external_id"], "operation_id": str(op["id"])}
+                    {"invocation_id": op["invocation_id"], "operation_id": str(op["id"])}
                 )
             updated = self._move(
                 tx,

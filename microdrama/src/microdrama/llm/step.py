@@ -23,7 +23,7 @@ import hashlib
 import json
 import uuid
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from psycopg.types.json import Jsonb
@@ -176,6 +176,16 @@ class FrozenLlmCall:
     @property
     def frozen_call_sha256(self) -> str:
         return hashlib.sha256(self.frozen_call_text.encode("utf-8")).hexdigest()
+
+
+def clamp_retry_ms(retry_at_ms: Any, now: datetime) -> int:
+    """clamp(retry_at − now, 60 s, 6 h) as a duration (§5.1). Shared by the
+    step and the auto-reconciler so refusal recovery keeps the gateway's quota
+    deferral timing (A0-D fix1 AD-4)."""
+    if not isinstance(retry_at_ms, int) or isinstance(retry_at_ms, bool):
+        return GATEWAY_UNAVAILABLE_RETRY_MS
+    delta = retry_at_ms - int(now.timestamp() * 1000)
+    return max(60_000, min(delta, 6 * 3_600_000))
 
 
 def mirror_invocation_result(
@@ -657,11 +667,7 @@ class LlmStep:
 
     def _clamp_retry(self, retry_at_ms: Any) -> int:
         """clamp(retry_at − now, 60 s, 6 h) as a duration (§5.1)."""
-        now = self._clock.now()
-        if not isinstance(retry_at_ms, int):
-            return GATEWAY_UNAVAILABLE_RETRY_MS
-        delta = retry_at_ms - int(now.timestamp() * 1000)
-        return max(60_000, min(delta, 6 * 3_600_000))
+        return clamp_retry_ms(retry_at_ms, self._clock.now())
 
     def _failed_code(self, op) -> str:
         with self._db.transaction(readonly=True) as tx:

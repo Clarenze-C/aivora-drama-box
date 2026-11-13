@@ -98,3 +98,62 @@ def test_a_delivery_failure_stays_pending_and_retries_after_the_outage(llm_world
     world.client.down = None  # the outage ends
     assert dispatcher.dispatch_pending() == 1
     assert world.client.cancels == [call.invocation_id]
+
+
+def test_ad3_cancellation_forwards_without_a_recorded_external_id(llm_world):
+    """AD-3: a pending-submit crash leaves ``external_id`` NULL — the cancel
+    transaction still forwards the intent by recovering the invocation id from
+    ``llm_invocations.operation_id``."""
+    from microdrama.llm.gateway_client import GatewayTransportError
+
+    world = llm_world
+    job_id = world.enqueue_llm_job()
+    call = world.call_for(job_id)
+    world.client.script_invocation(call.invocation_id, state="ACCEPTED")
+    inner = world.client
+
+    class LostAck:
+        def accept(self, invocation_id, request_text):
+            inner.accept(invocation_id, request_text)
+            raise GatewayTransportError("the acknowledgement was lost", not_sent=False)
+
+        def get_status(self, invocation_id):
+            raise GatewayTransportError("the bounded GET is unreachable", not_sent=False)
+
+        def __getattr__(self, name):
+            return getattr(inner, name)
+
+    world.step._client = LostAck()
+    world.runtime(make_llm_handler(world)).run_cycle()
+    assert world.op_row(job_id)["state"] == "PENDING_SUBMIT"
+    assert world.op_row(job_id)["external_id"] is None
+    # the operator cancels while the mid-step worker still holds the job (the
+    # window before the janitor quarantines the expired lease)
+    with world.db.transaction() as tx:
+        tx.execute(
+            "UPDATE jobs SET status = 'RUNNING', lease_owner = 'worker-1', "
+            "lease_expires_at = now() + interval '5 minutes' WHERE id = %s",
+            (job_id,),
+        )
+    world.jobs.cancel(job_id, reason="operator stopped the run")
+    invocation = world.invocation_row(call.logical_call_id)
+    assert invocation["cancel_requested_at_ms"] is not None  # forwarded anyway
+    with world.db.transaction(readonly=True) as tx:
+        events = tx.fetchall(
+            "SELECT payload FROM domain_events WHERE event_type = 'llm.cancel_requested' "
+            "AND aggregate_id = %s",
+            (job_id,),
+        )
+    assert len(events) == 1
+    assert events[0]["payload"]["invocation_id"] == call.invocation_id
+    # the outbox delivers it and the consumer adopts the confirmation (no
+    # attempt ever launched: the PENDING_SUBMIT -> CANCELLED evidence holds)
+    dispatcher = OutboxDispatcher(
+        world.db,
+        transport="llm_gateway_cancel",
+        publish=route_llm_cancel(world.client, lambda event: None),
+    )
+    assert dispatcher.dispatch_pending() >= 1
+    world.client.script[call.invocation_id].state = "CANCELLED"
+    assert adopt_confirmed_cancels(world.db, world.client, clock=world.clock) == 1
+    assert world.op_row(job_id)["state"] == "CANCELLED"

@@ -40,17 +40,30 @@ from typing import Any
 from uuid import UUID
 
 from microdrama.contracts.cost import ProviderOperationResult, ProviderOperationState
-from microdrama.contracts.enums import PrincipalKind, Provenance
+from microdrama.contracts.enums import DeferReason, PrincipalKind, Provenance
+from microdrama.contracts.errors import Conflict
 from microdrama.contracts.infra import Clock
 from microdrama.contracts.principals import Principal
 from microdrama.core import provider_ops
-from microdrama.core.jobs import JobService, NeedsReconciliation, WaitExternal
+from microdrama.core.jobs import (
+    Deferred,
+    Failed,
+    JobOutcome,
+    JobService,
+    NeedsReconciliation,
+    WaitExternal,
+)
 from microdrama.llm.gateway_client import (
     GatewayApiError,
     GatewayTransportError,
     LlmGatewayClient,
 )
-from microdrama.llm.step import POLL_AFTER_MS, mirror_invocation_result
+from microdrama.llm.step import (
+    _REFUSAL_TO_DEFER,
+    POLL_AFTER_MS,
+    clamp_retry_ms,
+    mirror_invocation_result,
+)
 from microdrama.persistence import Database
 
 RECONCILER_WORKER_ID = "llm-reconciler"
@@ -98,12 +111,16 @@ class LlmReconciler:
     def _candidates(self) -> list[dict[str, Any]]:
         """In-flight llm.subscription operations of NEEDS_RECONCILIATION jobs whose
         in-flight operations are all llm.subscription and none is UNKNOWN (the
-        UNKNOWN row is the operator's, so those jobs are never touched)."""
+        UNKNOWN row is the operator's, so those jobs are never touched). The
+        invocation id is recovered through ``llm_invocations.operation_id`` when
+        ``external_id`` is still null (AD-3: the real pending-submit crash)."""
         with self._db.transaction(readonly=True) as tx:
             rows = tx.fetchall(
                 "SELECT j.id AS job_id, po.id AS operation_id, po.state AS state, "
-                "po.external_id AS external_id, po.operation_kind AS operation_kind "
+                "po.external_id AS external_id, po.operation_kind AS operation_kind, "
+                "li.invocation_id::text AS invocation_id "
                 "FROM jobs j JOIN provider_operations po ON po.job_id = j.id "
+                "LEFT JOIN llm_invocations li ON li.operation_id = po.id "
                 "WHERE j.status = 'NEEDS_RECONCILIATION' "
                 "AND po.state IN ('PENDING_SUBMIT','SUBMITTED','RUNNING','UNKNOWN') "
                 "ORDER BY j.created_at, po.created_at"
@@ -129,9 +146,11 @@ class LlmReconciler:
         ]
 
     def _reconcile_one(self, op: dict[str, Any]) -> ReconcileAction | None:
-        invocation_id = op["external_id"]
+        invocation_id = op.get("external_id") or op.get("invocation_id")
         if invocation_id is None:
-            # the operation never recorded its invocation id: the operator resolves
+            # neither the operation nor llm_invocations knows the id: the
+            # operator resolves (unreachable for llm.subscription — the
+            # invocation row is written in the same transaction as begin)
             return ReconcileAction(
                 op["job_id"], "<unrecorded>", op["state"], None, "SKIPPED_NO_EXTERNAL_ID"
             )
@@ -157,55 +176,116 @@ class LlmReconciler:
             lease_ms=self._lease_ms,
             now=self._clock.now(),
         )
+        # AD-5: every mutation below is fenced — the job row is locked and the
+        # reconciler's lease re-verified in the SAME transaction as the
+        # operation write (job lock before operation lock), and the job outcome
+        # is applied there too. A janitor that expires the lease mid-pass makes
+        # the whole settlement raise Conflict BEFORE anything is written.
+        try:
+            return self._settle(op, invocation_id, gateway_state, record, result)
+        except Conflict:
+            return ReconcileAction(
+                op["job_id"], invocation_id, op["state"], gateway_state, "LEASE_LOST"
+            )
+
+    def _settle(
+        self,
+        op: dict[str, Any],
+        invocation_id: str,
+        gateway_state: str | None,
+        record: dict[str, Any] | None,
+        result: dict[str, Any],
+    ) -> ReconcileAction:
         state = ProviderOperationState(op["state"])
+        # AD-13: a gateway UNKNOWN answer has precedence over every "the record
+        # exists" row — straight to the operator, whatever the operation state
+        if gateway_state == "UNKNOWN":
+            self._fenced(
+                op,
+                ProviderOperationState.UNKNOWN,
+                NeedsReconciliation(
+                    detail="the gateway reports UNKNOWN", external_id=invocation_id
+                ),
+            )
+            return ReconcileAction(
+                op["job_id"], invocation_id, state.value, gateway_state, "UNKNOWN_OPERATOR"
+            )
         if state is ProviderOperationState.PENDING_SUBMIT:
             if record is not None:
-                self._record(op, ProviderOperationState.SUBMITTED, external_id=invocation_id)
-                self._finish_wait(op, invocation_id)
+                self._fenced(
+                    op,
+                    ProviderOperationState.SUBMITTED,
+                    WaitExternal(external_id=invocation_id, poll_after_ms=POLL_AFTER_MS),
+                    external_id=invocation_id,
+                )
                 return ReconcileAction(
                     op["job_id"], invocation_id, "PENDING_SUBMIT", gateway_state, "SUBMITTED_WAIT"
                 )
-            self._record(op, ProviderOperationState.NOT_FOUND, error_code="RECONCILED_NOT_FOUND")
+            # AD-4: settled NOT_FOUND resumes the handler under the reconciler's
+            # lease (WAITING_EXTERNAL, no attempt burn): the next claim rearms
+            # or defers per §5.1 — never a janitor LEASE_EXPIRED
+            self._fenced(
+                op,
+                ProviderOperationState.NOT_FOUND,
+                WaitExternal(external_id=invocation_id, poll_after_ms=POLL_AFTER_MS),
+                error_code="RECONCILED_NOT_FOUND",
+            )
             return ReconcileAction(
                 op["job_id"], invocation_id, "PENDING_SUBMIT", None, "NOT_FOUND_SETTLED"
             )
         # SUBMITTED / RUNNING
         if record is None:
             # previously accepted work has vanished: UNKNOWN, never NOT_FOUND (A0S-2)
-            self._record(op, ProviderOperationState.UNKNOWN)
-            self._leave_for_operator(
-                op, invocation_id, "the gateway no longer knows this invocation"
+            self._fenced(
+                op,
+                ProviderOperationState.UNKNOWN,
+                NeedsReconciliation(
+                    detail="the gateway no longer knows this invocation",
+                    external_id=invocation_id,
+                ),
             )
             return ReconcileAction(
                 op["job_id"], invocation_id, state.value, None, "VANISHED_UNKNOWN"
             )
         if gateway_state in ("ACCEPTED", "LAUNCH_INTENT", "RUNNING", "CANCEL_REQUESTED"):
             if state is ProviderOperationState.SUBMITTED:  # no-op if already RUNNING
-                self._record(op, ProviderOperationState.RUNNING, external_id=invocation_id)
-            self._finish_wait(op, invocation_id)
+                self._fenced(
+                    op,
+                    ProviderOperationState.RUNNING,
+                    WaitExternal(external_id=invocation_id, poll_after_ms=POLL_AFTER_MS),
+                    external_id=invocation_id,
+                )
+            else:
+                self._fenced(
+                    op,
+                    None,
+                    WaitExternal(external_id=invocation_id, poll_after_ms=POLL_AFTER_MS),
+                )
             return ReconcileAction(
                 op["job_id"], invocation_id, state.value, gateway_state, "RUNNING_WAIT"
             )
         if gateway_state == "REFUSED":
-            self._record(
+            reason = str(result.get("refusal_reason") or "QUOTA_UNREADABLE")
+            retry_ms = clamp_retry_ms(result.get("retry_at_ms"), self._clock.now())
+            # AD-4: the deferral keeps the gateway's quota timing (clamped),
+            # applied under the reconciler's lease with attempt accounting intact
+            self._fenced(
                 op,
                 ProviderOperationState.REFUSED_PRELAUNCH,
+                Deferred(_REFUSAL_TO_DEFER.get(reason, DeferReason.QUOTA_UNREADABLE), retry_ms),
                 launched=False,
-                refusal_reason=str(result.get("refusal_reason") or "QUOTA_UNREADABLE"),
+                refusal_reason=reason,
+                retry_after_ms=retry_ms,
             )
             return ReconcileAction(
                 op["job_id"], invocation_id, state.value, gateway_state, "REFUSED_PRELAUNCH_SETTLED"
             )
         if gateway_state == "CANCELLED":
-            self._record(op, ProviderOperationState.CANCELLED)
+            # the handler's §5.1 replay raises Failed("CANCELLED"); the
+            # reconciler applies the same outcome under its own lease (AD-4)
+            self._fenced(op, ProviderOperationState.CANCELLED, Failed(error_code="CANCELLED"))
             return ReconcileAction(
                 op["job_id"], invocation_id, state.value, gateway_state, "CANCELLED_SETTLED"
-            )
-        if gateway_state == "UNKNOWN":
-            self._record(op, ProviderOperationState.UNKNOWN)
-            self._leave_for_operator(op, invocation_id, "the gateway reports UNKNOWN")
-            return ReconcileAction(
-                op["job_id"], invocation_id, state.value, gateway_state, "UNKNOWN_OPERATOR"
             )
         if gateway_state == "DONE":
             outcome = str(result.get("outcome") or "")
@@ -214,29 +294,18 @@ class LlmReconciler:
                 if outcome == "SUCCEEDED"
                 else ProviderOperationState.FAILED
             )
-            with self._db.transaction() as tx:
-                provider_ops.record_result(
-                    tx,
-                    op["operation_id"],
-                    ProviderOperationResult(
-                        operation_id=op["operation_id"],
-                        state=target,
-                        external_id=invocation_id,
-                        error_code=None
-                        if target is ProviderOperationState.SUCCEEDED
-                        else (outcome or "LLM_FAILED"),
-                        provenance=self._provenance,
-                    ),
-                    now=self._clock.now(),
-                )
-                if record is not None:
-                    mirror_invocation_result(
-                        tx,
-                        invocation_id,
-                        record,
-                        result,
-                        result.get("structured_output_text"),
-                    )
+            self._fenced(
+                op,
+                target,
+                WaitExternal(external_id=invocation_id, poll_after_ms=POLL_AFTER_MS),
+                external_id=invocation_id,
+                error_code=None
+                if target is ProviderOperationState.SUCCEEDED
+                else (outcome or "LLM_FAILED"),
+                mirror=lambda tx: mirror_invocation_result(
+                    tx, invocation_id, record, result, result.get("structured_output_text")
+                ),
+            )
             return ReconcileAction(
                 op["job_id"], invocation_id, state.value, gateway_state, "DONE_SETTLED"
             )
@@ -244,29 +313,41 @@ class LlmReconciler:
 
     # -- helpers ---------------------------------------------------------------------------------
 
-    def _record(self, op: dict[str, Any], target: ProviderOperationState, **extra: Any) -> None:
-        result = ProviderOperationResult(
-            operation_id=op["operation_id"],
-            state=target,
-            provenance=self._provenance,
-            **extra,
-        )
-        with self._db.transaction() as tx:
-            provider_ops.record_result(tx, op["operation_id"], result, now=self._clock.now())
-
-    def _finish_wait(self, op: dict[str, Any], invocation_id: str) -> None:
-        self._jobs.finish(
+    def _fenced(
+        self,
+        op: dict[str, Any],
+        target: ProviderOperationState | None,
+        outcome: JobOutcome | Deferred,
+        *,
+        external_id: str | None = None,
+        error_code: str | None = None,
+        launched: bool | None = None,
+        refusal_reason: str | None = None,
+        retry_after_ms: int | None = None,
+        mirror: Any = None,
+    ) -> None:
+        """One fenced settlement (AD-5): lock the job, re-verify the reconciler's
+        lease, record the operation result (and mirror the invocation records),
+        then apply the job outcome — all in a single transaction. ``target`` None
+        means the operation is not moved (an identical observation is a no-op)."""
+        operation_result = None
+        if target is not None:
+            operation_result = ProviderOperationResult(
+                operation_id=op["operation_id"],
+                state=target,
+                external_id=external_id,
+                error_code=error_code,
+                launched=launched,
+                refusal_reason=refusal_reason,
+                retry_after_ms=retry_after_ms,
+                provenance=self._provenance,
+            )
+        self._jobs.finish_with_operation(
             op["job_id"],
             worker_id=self._worker_id,
-            outcome=WaitExternal(external_id=invocation_id, poll_after_ms=POLL_AFTER_MS),
-            now=self._clock.now(),
-        )
-
-    def _leave_for_operator(self, op: dict[str, Any], invocation_id: str, detail: str) -> None:
-        self._jobs.finish(
-            op["job_id"],
-            worker_id=self._worker_id,
-            outcome=NeedsReconciliation(detail=detail, external_id=invocation_id),
+            outcome=outcome,
+            operation_result=operation_result,
+            mirror=mirror,
             now=self._clock.now(),
         )
 
@@ -288,11 +369,13 @@ def main(argv: list[str] | None = None) -> int:  # pragma: no cover - CLI entry
             file=sys.stderr,
         )
         return 2
-    db: LiveDatabase = LiveDatabase(database_url)
-    jobs = JobService(db, SystemClock(), UuidIds())
-    reconciler = LlmReconciler(jobs, db, LlmGatewayClient(args.socket), SystemClock())
-    for action in reconciler.reconcile_due():
-        print(f"{action.job_id} {action.operation_state} -> {action.action}")
+    # AD-12: the pool must be OPENED before any query — the Database context
+    # manager opens and closes it around the pass
+    with LiveDatabase(database_url) as db:
+        jobs = JobService(db, SystemClock(), UuidIds())
+        reconciler = LlmReconciler(jobs, db, LlmGatewayClient(args.socket), SystemClock())
+        for action in reconciler.reconcile_due():
+            print(f"{action.job_id} {action.operation_state} -> {action.action}")
     return 0
 
 

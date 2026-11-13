@@ -90,14 +90,12 @@ def test_reconciler_settles_a_done_result_and_the_handler_adopts_it(llm_world):
     assert world.op_row(job_id)["state"] == "SUCCEEDED"
     invocation = world.invocation_row(call.logical_call_id)
     assert invocation["structured_output_text"] == record.result["structured_output_text"]
-    # settled: the reconciler's short lease expires and the janitor requeues the
-    # job; the ordinary worker then replays the terminal operation (the requeue
-    # keeps the job's earlier run_after — the next poll boundary — so claim
-    # happens once time passes it)
-    world.clock.advance(ms=3_000)
-    world.jobs.requeue_expired()
-    assert world.job_row(job_id)["status"] == "QUEUED"
-    world.clock.advance(ms=5_000)  # past the stale run_after from the last WaitExternal
+    # A0-D fix1 AD-4: settled work is resumed under the reconciler's own lease —
+    # WAITING_EXTERNAL, no janitor requeue, no attempt burn — and the ordinary
+    # worker replays the terminal operation on the next claim
+    assert world.job_row(job_id)["status"] == "WAITING_EXTERNAL"
+    world.jobs.requeue_expired()  # a janitor pass changes nothing
+    world.clock.advance(ms=5_000)
     runtime = world.runtime(make_llm_handler(world))
     runtime.run_cycle()
     assert world.job_row(job_id)["status"] == "SUCCEEDED"
@@ -140,11 +138,8 @@ def test_reconciler_takes_cancelled_and_requeues_for_the_handler(llm_world):
     )
     assert [a.action for a in reconciler.reconcile_due()] == ["CANCELLED_SETTLED"]
     assert world.op_row(job_id)["state"] == "CANCELLED"
-    world.clock.advance(ms=3_000)
-    world.jobs.requeue_expired()
-    assert world.job_row(job_id)["status"] == "QUEUED"
-    world.clock.advance(ms=5_000)  # past the stale run_after from the last WaitExternal
-    world.runtime(make_llm_handler(world)).run_cycle()  # replay → Failed("CANCELLED")
+    # A0-D fix1 AD-4: the reconciler applies the handler's replay outcome under
+    # its own lease — Failed("CANCELLED") directly, no janitor, no requeue
     job = world.job_row(job_id)
     assert job["status"] == "FAILED" and job["error_code"] == "CANCELLED"
 
@@ -215,9 +210,14 @@ def test_pending_submit_with_a_404_settles_not_found(llm_world):
     )
     assert [a.action for a in reconciler.reconcile_due()] == ["NOT_FOUND_SETTLED"]
     assert world.op_row(job_id)["state"] == "NOT_FOUND"
-    world.clock.advance(ms=3_000)
-    world.jobs.requeue_expired()  # settled → the ordinary requeue path
-    assert world.job_row(job_id)["status"] == "QUEUED"
+    # A0-D fix1 AD-4: the handler resumes under the reconciler's lease — the
+    # next claim rearms the operation and resubmits (§5.1/§5.3)
+    assert world.job_row(job_id)["status"] == "WAITING_EXTERNAL"
+    world.clock.advance(ms=5_000)
+    world.client.script_invocation(call.invocation_id, state="ACCEPTED")
+    world.runtime(make_llm_handler(world)).run_cycle()  # rearm → submit → SUBMITTED
+    assert world.op_row(job_id)["state"] == "SUBMITTED"
+    assert world.op_row(job_id)["attempt"] == 2
 
 
 def test_an_unreachable_gateway_changes_nothing_and_never_resumes(llm_world):
@@ -317,3 +317,177 @@ def test_forced_lease_loss_mid_step_writes_nothing_and_finishes_nothing(llm_worl
     )
     assert [a.action for a in reconciler.reconcile_due()] == ["RUNNING_WAIT"]
     assert world.job_row(job_id)["status"] == "WAITING_EXTERNAL"
+
+
+# --- A0-D fix1: AD-3 / AD-4 / AD-5 / AD-13 ------------------------------------------------
+
+
+def _lost_ack_job(world):
+    """The REAL pending-submit crash condition (AD-3): the operation never
+    recorded its SUBMITTED write, so ``external_id`` is NULL — the POST was
+    accepted by the gateway but the acknowledgement was lost, and the bounded
+    GET was unreachable. The invocation id exists only on llm_invocations."""
+    from microdrama.llm.gateway_client import GatewayTransportError
+
+    job_id = world.enqueue_llm_job()
+    call = world.call_for(job_id)
+    world.client.script_invocation(call.invocation_id, state="ACCEPTED")
+    inner = world.client
+
+    class LostAck:
+        def accept(self, invocation_id, request_text):
+            inner.accept(invocation_id, request_text)  # the POST made it
+            raise GatewayTransportError("the acknowledgement was lost", not_sent=False)
+
+        def get_status(self, invocation_id):
+            raise GatewayTransportError("the bounded GET is unreachable", not_sent=False)
+
+        def __getattr__(self, name):
+            return getattr(inner, name)
+
+    world.step._client = LostAck()
+    world.runtime(make_llm_handler(world)).run_cycle()
+    assert world.job_row(job_id)["status"] == "NEEDS_RECONCILIATION"
+    assert world.op_row(job_id)["state"] == "PENDING_SUBMIT"
+    assert world.op_row(job_id)["external_id"] is None  # the real crash shape
+    return job_id, call
+
+
+def _reconciler(world):
+    from microdrama.contracts.enums import Provenance
+
+    return LlmReconciler(
+        world.jobs,
+        world.db,
+        world.client,
+        world.clock,
+        provenance=Provenance.FAKE_SYNTHETIC,
+    )
+
+
+def test_ad3_a_pending_submit_crash_is_recovered_from_llm_invocations(llm_world):
+    world = llm_world
+    job_id, call = _lost_ack_job(world)
+    assert [a.action for a in _reconciler(world).reconcile_due()] == ["SUBMITTED_WAIT"]
+    op = world.op_row(job_id)
+    assert op["state"] == "SUBMITTED"
+    assert op["external_id"] == call.invocation_id  # recovered and persisted
+    assert world.job_row(job_id)["status"] == "WAITING_EXTERNAL"
+
+
+def test_ad4_completed_work_at_max_attempts_is_adopted_not_lease_expired(llm_world):
+    world = llm_world
+    job_id, call = _quarantined_job(world)
+    with world.db.transaction() as tx:
+        tx.execute("UPDATE jobs SET attempt = max_attempts WHERE id = %s", (job_id,))
+    record = world.client.script[call.invocation_id]
+    record.state = "DONE"
+    record.result = FakeLlmGatewayClient.succeeded_result(
+        call.invocation_id, {"line": "จบที่ห้า", "confidence": 0.5}
+    )
+    assert [a.action for a in _reconciler(world).reconcile_due()] == ["DONE_SETTLED"]
+    # settled under the reconciler's own lease: the handler resumes on the
+    # next claim — the janitor never sees an expired RUNNING lease, so work at
+    # max_attempts is adopted instead of FAILED/LEASE_EXPIRED
+    job = world.job_row(job_id)
+    assert job["status"] == "WAITING_EXTERNAL"
+    world.jobs.requeue_expired()  # a janitor pass changes nothing
+    assert world.job_row(job_id)["status"] == "WAITING_EXTERNAL"
+    world.clock.advance(ms=5_000)
+    world.runtime(make_llm_handler(world)).run_cycle()
+    job = world.job_row(job_id)
+    assert job["status"] == "SUCCEEDED" and job["error_code"] is None
+    assert world.op_row(job_id)["state"] == "SUCCEEDED"
+
+
+def test_ad4_refusal_recovery_keeps_the_quota_deferral_timing(llm_world):
+    world = llm_world
+    job_id, call = _quarantined_job(world)
+    now_ms = int(world.clock.now().timestamp() * 1000)
+    record = world.client.script[call.invocation_id]
+    record.state = "REFUSED"
+    record.result = {
+        "outcome": "REFUSED",
+        "launched": False,
+        "refusal_reason": "QUOTA_5H",
+        "retry_at_ms": now_ms + 600_000,
+    }
+    record.attempts = [{"attempt": 1, "launched": False, "refusal_reason": "QUOTA_5H"}]
+    calls_before = list(world.client.calls)
+    assert [a.action for a in _reconciler(world).reconcile_due()] == ["REFUSED_PRELAUNCH_SETTLED"]
+    op = world.op_row(job_id)
+    assert op["state"] == "REFUSED_PRELAUNCH"
+    assert op["last_result"]["launched"] is False
+    job = world.job_row(job_id)
+    # the deferral keeps the gateway's quota timing instead of an immediate rearm
+    assert job["status"] == "RETRY_WAIT"
+    assert job["defer_reason"] == "QUOTA_5H"
+    waited_ms = (job["run_after"] - world.clock.now()).total_seconds() * 1000
+    assert 590_000 <= waited_ms <= 600_000
+    # no resubmission happened before the deferral (the reconciler only probed)
+    new_calls = world.client.calls[len(calls_before) :]
+    assert not [c for c in new_calls if c[0] in ("accept", "readmit")]
+    assert job["attempt"] == 1  # attempt accounting preserved
+
+
+def test_ad5_a_lease_lost_pass_writes_nothing_and_the_next_pass_resolves(llm_world):
+    world = llm_world
+    job_id, call = _quarantined_job(world)
+    record = world.client.script[call.invocation_id]
+    record.state = "DONE"
+    record.result = FakeLlmGatewayClient.succeeded_result(
+        call.invocation_id, {"line": "รออีกนิด", "confidence": 0.5}
+    )
+
+    class ResumeBomb:
+        """The janitor wins the instant the lease is taken: by the time the
+        reconciler settles, its lease is long gone (the AD-5 fence)."""
+
+        def __init__(self, jobs, clock):
+            self.jobs = jobs
+            self.clock = clock
+
+        def resolve_reconciliation(self, *args, **kwargs):
+            job = self.jobs.resolve_reconciliation(*args, **kwargs)
+            self.clock.advance(seconds=10)  # past the reconciler's 2 s lease
+            return job
+
+        def __getattr__(self, name):
+            return getattr(self.jobs, name)
+
+    from microdrama.contracts.enums import Provenance
+
+    fenced = LlmReconciler(
+        ResumeBomb(world.jobs, world.clock),
+        world.db,
+        world.client,
+        world.clock,
+        provenance=Provenance.FAKE_SYNTHETIC,
+    )
+    actions = [a.action for a in fenced.reconcile_due()]
+    assert actions == ["LEASE_LOST"]
+    # nothing was written: the operation stays in flight, the job stays RUNNING
+    assert world.op_row(job_id)["state"] == "SUBMITTED"
+    assert world.job_row(job_id)["status"] == "RUNNING"
+    # the janitor quarantines the expired lease; a healthy pass resolves it
+    world.clock.advance(seconds=1)
+    world.jobs.requeue_expired()
+    assert world.job_row(job_id)["status"] == "NEEDS_RECONCILIATION"
+    assert [a.action for a in _reconciler(world).reconcile_due()] == ["DONE_SETTLED"]
+    assert world.op_row(job_id)["state"] == "SUCCEEDED"
+    assert world.job_row(job_id)["status"] == "WAITING_EXTERNAL"
+
+
+def test_ad13_pending_submit_with_gateway_unknown_goes_to_the_operator(llm_world):
+    world = llm_world
+    job_id, call = _quarantined_job(world, gateway_state="ACCEPTED")
+    with world.db.transaction() as tx:
+        tx.execute(
+            "UPDATE provider_operations SET state = 'PENDING_SUBMIT' "
+            "WHERE job_id = %s AND state = 'SUBMITTED'",
+            (job_id,),
+        )
+    world.client.script[call.invocation_id].state = "UNKNOWN"
+    assert [a.action for a in _reconciler(world).reconcile_due()] == ["UNKNOWN_OPERATOR"]
+    assert world.op_row(job_id)["state"] == "UNKNOWN"
+    assert world.job_row(job_id)["status"] == "NEEDS_RECONCILIATION"  # the operator's row
