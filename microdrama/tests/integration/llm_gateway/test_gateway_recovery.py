@@ -277,7 +277,11 @@ def test_persistent_deactivating_at_the_bound_is_unresolved_and_red(gateway_fact
     config["unit_prefix"] = "dramabox-llm-test"
     config["timeout_stop_sec"] = 0  # bound = 5 s, poll interval 2 s
     instance = gateway_module.LlmGateway(config)
-    monkeypatch.setattr(gateway_module, "unit_active_state", lambda unit: "deactivating")
+    monkeypatch.setattr(
+        gateway_module,
+        "unit_active_state",
+        lambda unit, systemctl_bin="/usr/bin/systemctl": "deactivating",
+    )
     instance.recover()
     health = instance.health()
     assert ledger.name in health["recovery_unresolved"]

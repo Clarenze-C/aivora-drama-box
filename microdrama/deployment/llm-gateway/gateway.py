@@ -68,6 +68,7 @@ import socket
 import subprocess
 import threading
 import time
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -75,6 +76,23 @@ from typing import Any
 RESULT_SCHEMA = "ai-route.result/3"
 MAX_REQUEST_BYTES = 1 << 20  # 1 MiB of canonical request text
 TERMINAL_STATES = ("DONE", "REFUSED", "CANCELLED", "UNKNOWN")
+#: the §3.5 outcome vocabulary: anything else in a result is an invalid envelope
+RESULT_OUTCOMES = frozenset(
+    {
+        "SUCCEEDED",
+        "CLI_ERROR",
+        "REFUSED",
+        "DEADLINE",
+        "CANCELLED",
+        "CAP_EXCEEDED",
+        "PARSE_ERROR",
+        "ISOLATION_UNAVAILABLE",
+        "ISOLATION_VIOLATION",
+        "IN_PROGRESS",
+    }
+)
+#: §3.1 budget bounds (the role's own maximum; the CLI re-validates)
+MAX_BUDGET_MICROUSD = 3_000_000
  #: reasons recorded on an invocation-level cancellation (evidence for the consumer)
 DEFAULT_READWRITE_PATHS = (
     "/root/.claude",
@@ -146,6 +164,187 @@ class GatewayError(Exception):
         self.detail = detail
 
 
+# --- invocation identity (AD-2) ---------------------------------------------------------------
+
+
+def canonical_invocation_id(invocation_id: str) -> str:
+    """Only a canonical (lower-case, dashed) UUID names an invocation. Anything
+    else — ``/etc``, ``../x``, a malformed or non-canonical UUID — is refused
+    BEFORE any ledger lookup, so a client-supplied ID can never move the ledger
+    directory outside the root-owned store."""
+    try:
+        parsed = uuid.UUID(str(invocation_id))
+    except (ValueError, AttributeError, TypeError):
+        raise GatewayError(400, "BAD_INVOCATION_ID", "the invocation id must be a UUID") from None
+    if str(parsed) != str(invocation_id):
+        raise GatewayError(
+            400, "BAD_INVOCATION_ID", "the invocation id must be canonical (lower case, dashed)"
+        )
+    return str(parsed)
+
+
+# --- systemd inspection (AD-8) -----------------------------------------------------------------
+
+
+class SystemdInspectionError(Exception):
+    """systemd could not be asked about a unit. Never mistakable for absence."""
+
+
+def _systemd_run_spawn(
+    argv: list[str], *, timeout_s: float
+) -> subprocess.CompletedProcess[str]:
+    """Run ``systemd-run``. A completed process (any exit code) answered; a
+    timeout/OSError is AMBIGUOUS — the unit may already have been created."""
+    return subprocess.run(argv, capture_output=True, text=True, timeout=timeout_s)
+
+
+def unit_active_state(unit: str, *, systemctl_bin: str = "/usr/bin/systemctl") -> str | None:
+    """ActiveState via ``systemctl show``; None when the unit is authoritatively
+    not loaded. A failed or timed-out query raises SystemdInspectionError: an
+    inspection failure is never proof of absence (AD-8)."""
+    try:
+        proc = subprocess.run(
+            [systemctl_bin, "show", unit, "--property=ActiveState", "--value"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise SystemdInspectionError(f"systemctl show {unit}: {exc}") from exc
+    if proc.returncode != 0:
+        raise SystemdInspectionError(
+            f"systemctl show {unit} exited {proc.returncode}: {(proc.stderr or '').strip()[:200]}"
+        )
+    value = proc.stdout.strip()
+    if not value or value in ("unknown",):
+        return None
+    return value
+
+
+def systemctl(
+    *args: str, timeout: float = 15.0, systemctl_bin: str = "/usr/bin/systemctl"
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [systemctl_bin, *args], capture_output=True, text=True, timeout=timeout, check=False
+    )
+
+
+# --- frozen-result validation (AD-1 binding + the gateway half of AD-9) ------------------------
+#
+# The Drama Box side (step/reconciler) validates the same rules through
+# ``microdrama.llm.result_validation``; this stdlib twin exists because the
+# gateway runs under the pinned system interpreter with no package imports
+# (§4.1). A corpus test cross-checks the two implementations agree.
+
+
+def subset_schema_violation(value: Any, schema: dict[str, Any]) -> str | None:
+    """Validate the structural subset the gateway freezes (``type``,
+    ``required``, ``properties``). Unsupported keywords are ignored — the CLI's
+    full JSON Schema enforcement stays authoritative at execution time; this is
+    the belt-and-braces check that ``{}`` never passes a schema requiring
+    ``line`` (AD-9)."""
+    if not isinstance(schema, dict):
+        return None
+    expected = schema.get("type")
+    if isinstance(expected, str):
+        ok = {
+            "object": isinstance(value, dict),
+            "array": isinstance(value, list),
+            "string": isinstance(value, str),
+            "boolean": isinstance(value, bool),
+            "null": value is None,
+            "integer": isinstance(value, int) and not isinstance(value, bool),
+            "number": isinstance(value, (int, float)) and not isinstance(value, bool),
+        }.get(expected, True)
+        if not ok:
+            return f"type {expected} expected"
+    for key in schema.get("required") or []:
+        if not isinstance(value, dict) or key not in value:
+            return f"required property {key!r} missing"
+    properties = schema.get("properties")
+    if isinstance(properties, dict) and isinstance(value, dict):
+        for key, subschema in properties.items():
+            if key in value:
+                reason = subset_schema_violation(value[key], subschema)
+                if reason is not None:
+                    return f"{key}: {reason}"
+    return None
+
+
+def result_envelope_violation(
+    result: dict[str, Any],
+    *,
+    invocation_id: str,
+    attempt: int,
+    request: dict[str, Any] | None = None,
+) -> str | None:
+    """The shared result-envelope, integrity, identity and frozen-schema rules
+    (AD-1/AD-9). None = valid; a string = the violation. Envelope: schema
+    marker, ids, a known outcome. Integrity: the structured output's SHA-256.
+    Identity (AD-1): a result that claims a policy identity must be bound to
+    the frozen request's expected identity."""
+    if result.get("schema") != RESULT_SCHEMA:
+        return "not an ai-route.result/3 envelope"
+    if result.get("invocation_id") != invocation_id or result.get("attempt") != attempt:
+        return "the envelope names a different invocation or attempt"
+    outcome = result.get("outcome")
+    if not isinstance(outcome, str) or outcome not in RESULT_OUTCOMES:
+        return f"unknown outcome {outcome!r}"
+    if outcome != "SUCCEEDED":
+        return None  # non-success outcomes carry no output to validate
+    text = result.get("structured_output_text")
+    if not isinstance(text, str) or not text:
+        return "SUCCEEDED without structured_output_text"
+    digest = result.get("structured_output_sha256")
+    if not isinstance(digest, str) or hashlib.sha256(text.encode("utf-8")).hexdigest() != digest:
+        return "structured_output_sha256 does not match structured_output_text"
+    import json as _json
+
+    try:
+        parsed = _json.loads(text)
+    except ValueError:
+        return "structured_output_text is not JSON"
+    if not isinstance(parsed, dict):
+        return "the structured output is not an object"
+    claimed_identity = result.get("policy_identity")
+    if isinstance(claimed_identity, str) and claimed_identity:
+        expected = (request or {}).get("policy_identity")
+        if isinstance(expected, str) and expected and claimed_identity != expected:
+            return "the result's policy identity is not the frozen request's identity"
+    schema = (request or {}).get("schema")
+    if isinstance(schema, dict) and schema:
+        reason = subset_schema_violation(parsed, schema)
+        if reason is not None:
+            return f"the structured output violates the frozen schema: {reason}"
+    return None
+
+
+def _validate_frozen_request(request: dict[str, Any]) -> None:
+    """AD-1: the frozen request must carry the complete call — model, profile,
+    prompt, budget, deadline and the expected policy identity (schema optional)
+    — because every one of them rides the A0-R1 interface at launch. Refusing
+    an incomplete request at accept is far cheaper than a launch that the CLI
+    must refuse (exit 2, no result, UNKNOWN)."""
+    for key in ("model", "profile", "prompt", "policy_identity"):
+        value = request.get(key)
+        if not isinstance(value, str) or not value:
+            raise GatewayError(400, "BAD_REQUEST_TEXT", f"the request needs a non-empty {key}")
+    budget = request.get("max_budget_microusd")
+    if not isinstance(budget, int) or isinstance(budget, bool) or not 0 < budget <= MAX_BUDGET_MICROUSD:
+        raise GatewayError(
+            400,
+            "BAD_REQUEST_TEXT",
+            f"max_budget_microusd must be an integer in 1..{MAX_BUDGET_MICROUSD}",
+        )
+    deadline = request.get("deadline_s")
+    if not isinstance(deadline, int) or isinstance(deadline, bool) or deadline <= 0:
+        raise GatewayError(400, "BAD_REQUEST_TEXT", "deadline_s must be a positive integer")
+    schema = request.get("schema")
+    if schema is not None and not isinstance(schema, dict):
+        raise GatewayError(400, "BAD_REQUEST_TEXT", "schema must be a JSON object when present")
+
+
 # --- the durable ledger ---------------------------------------------------------------------
 
 
@@ -156,6 +355,19 @@ class Ledger:
         self.root = root
         self.dir = root / "invocations" / invocation_id
         self.id = invocation_id
+        # path containment (AD-2): whatever the caller passed, the ledger
+        # directory must stay inside <root>/invocations — an absolute or
+        # traversal ID can never move writes outside the root-owned store
+        invocations_root = os.path.realpath(root / "invocations")
+        ledger_real = os.path.realpath(self.dir)
+        if ledger_real != invocations_root and not ledger_real.startswith(
+            invocations_root + os.sep
+        ):
+            raise GatewayError(
+                400,
+                "BAD_INVOCATION_ID",
+                f"invocation id {invocation_id!r} escapes the store",
+            )
 
     # -- paths -------------------------------------------------------------------------------
 
@@ -166,6 +378,14 @@ class Ledger:
     @property
     def request_path(self) -> Path:
         return self.dir / "request.json"
+
+    @property
+    def prompt_path(self) -> Path:
+        return self.dir / "prompt.txt"
+
+    @property
+    def schema_path(self) -> Path:
+        return self.dir / "schema.json"
 
     def result_path(self, attempt: int) -> Path:
         return self.dir / f"result-{attempt}.json"
@@ -198,10 +418,48 @@ class Ledger:
             return None
         return result
 
+    def read_valid_result(
+        self, attempt: int, request: dict[str, Any] | None = None
+    ) -> dict[str, Any] | None:
+        """The settlement reader (AD-1/AD-9): the envelope, integrity, policy
+        identity binding and the frozen-schema subset must all hold. An invalid
+        result is indistinguishable from an absent one — the invocation becomes
+        UNKNOWN, never DONE on incomplete evidence."""
+        result = self.read_result(attempt)
+        if result is None:
+            return None
+        frozen = request if request is not None else self._frozen_request()
+        violation = result_envelope_violation(
+            result, invocation_id=self.id, attempt=attempt, request=frozen
+        )
+        if violation is not None:
+            return None
+        return result
+
+    def _frozen_request(self) -> dict[str, Any] | None:
+        try:
+            return (self.read_request() or {}).get("request")
+        except (ValueError, OSError):
+            return None
+
     # -- writes -----------------------------------------------------------------------------
 
     def write_request(self, request_text: str, request_hash: str, record: dict) -> None:
         atomic_write(self.request_path, canonical_json_bytes(record))
+        request = record.get("request") or {}
+        # AD-1: the prompt and the schema ride the interface as files, frozen
+        # at acceptance with the request (immutable on the first attempt)
+        prompt = request.get("prompt")
+        if isinstance(prompt, str):
+            atomic_write(self.prompt_path, prompt.encode("utf-8"))
+        schema = request.get("schema")
+        if isinstance(schema, dict):
+            atomic_write(
+                self.schema_path,
+                json.dumps(schema, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+                .encode("utf-8")
+                + b"\n",
+            )
         state = {
             "state": "ACCEPTED",
             "invocation_id": self.id,
@@ -245,33 +503,6 @@ class Ledger:
         return state
 
 
-# --- systemd -------------------------------------------------------------------------------
-
-
-def unit_active_state(unit: str) -> str | None:
-    """ActiveState via systemctl show; None when the unit is not loaded at all."""
-    try:
-        proc = subprocess.run(
-            ["/usr/bin/systemctl", "show", unit, "--property=ActiveState", "--value"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    value = proc.stdout.strip()
-    if not value or value in ("unknown",):
-        return None
-    return value
-
-
-def systemctl(*args: str, timeout: float = 15.0) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["/usr/bin/systemctl", *args], capture_output=True, text=True, timeout=timeout, check=False
-    )
-
-
 # --- the gateway ---------------------------------------------------------------------------
 
 
@@ -296,8 +527,17 @@ class LlmGateway:
     def unit_name(self, invocation_id: str, attempt: int) -> str:
         return f"{self.prefix}-{invocation_id}-{attempt}.service"
 
+    def _unit_active_state(self, unit: str) -> str | None:
+        return unit_active_state(unit, systemctl_bin=self.config["systemctl_command"])
+
+    def _systemctl(self, *args: str, timeout: float = 15.0):
+        return systemctl(*args, timeout=timeout, systemctl_bin=self.config["systemctl_command"])
+
     def ledger(self, invocation_id: str) -> Ledger:
-        return Ledger(self.store, invocation_id)
+        # AD-2: every ledger lookup goes through canonical UUID validation and
+        # the containment check inside Ledger — no client-supplied ID can name
+        # a directory outside the root-owned store
+        return Ledger(self.store, canonical_invocation_id(invocation_id))
 
     def _load_ledger(self, invocation_id: str) -> dict[str, Any]:
         ledger = self.ledger(invocation_id)
@@ -308,8 +548,7 @@ class LlmGateway:
     # -- API operations (each holds the gateway lock) ---------------------------------------
 
     def accept(self, invocation_id: str, request_text: str) -> dict[str, Any]:
-        if not invocation_id or len(invocation_id) > 100:
-            raise GatewayError(400, "BAD_INVOCATION_ID")
+        canonical_invocation_id(invocation_id)
         request_hash = sha256_hex(request_text.encode("utf-8"))
         try:
             request = json.loads(request_text)
@@ -317,6 +556,7 @@ class LlmGateway:
                 raise ValueError("not an object")
         except ValueError as exc:
             raise GatewayError(400, "BAD_REQUEST_TEXT", str(exc)) from exc
+        _validate_frozen_request(request)
         with self.lock:
             ledger = self.ledger(invocation_id)
             if ledger.tombstone_path().is_file():
@@ -431,9 +671,22 @@ class LlmGateway:
             if unit and not unit.endswith(".service"):
                 unit = unit + ".service"
             if unit:
-                active = unit_active_state(unit)
+                # AD-8: an inspection failure is never proof the unit is gone —
+                # the intent stays CANCEL_REQUESTED and supervision retries
+                try:
+                    active = self._unit_active_state(unit)
+                except SystemdInspectionError:
+                    return {
+                        "status": 202,
+                        "state": "CANCEL_REQUESTED",
+                        "already": already,
+                        "inspection": "unavailable",
+                    }
                 if active in ("activating", "active", "reloading"):
-                    systemctl("stop", unit)  # async; the watcher confirms the exit
+                    try:
+                        self._systemctl("stop", unit)  # async; the watcher confirms
+                    except (OSError, subprocess.TimeoutExpired):
+                        pass  # the stop is retried by supervision (intent durable)
                 elif active in ("deactivating",):
                     pass  # the watcher is already waiting on it
                 else:
@@ -520,7 +773,13 @@ class LlmGateway:
         return None
 
     def pump(self) -> bool:
-        """Launch the next queued attempt if nothing is in flight. FIFO, max 1."""
+        """Launch the next queued attempt if nothing is in flight. FIFO, max 1.
+
+        AD-8: a timed-out or failed ``systemd-run`` is reconciled by the
+        deterministic unit name before anything is settled — the unit may
+        already exist. Only an authoritative absence settles the attempt as
+        never launched; an uninspectable launch stays blocking (LAUNCH_INTENT,
+        queue slot held) until systemd answers."""
         with self.lock:
             if self._running() is not None:
                 return False
@@ -536,44 +795,65 @@ class LlmGateway:
             # 2. durable launch intent before the spawn (step 1, request.json, exists)
             ledger.update(state="LAUNCH_INTENT", unit=unit)
             _maybe_crash(self.config, "intent")
+            argv = self._launch_argv(invocation_id, attempt)
+            detail = ""
             try:
-                argv = self._launch_argv(invocation_id, attempt)
-                proc = subprocess.run(argv, capture_output=True, text=True, timeout=30)
+                proc = _systemd_run_spawn(argv, timeout_s=self.config["systemd_run_timeout_s"])
                 if proc.returncode != 0:
-                    # systemd-run itself failed: nothing launched, the attempt is settled
-                    ledger.patch_attempt(
-                        attempt,
-                        outcome="ISOLATION_UNAVAILABLE",
-                        launched=False,
-                        ended_at_ms=now_ms(),
-                        detail=(proc.stderr or proc.stdout or "")[:500],
-                    )
-                    ledger.update(state="DONE", final_outcome="ISOLATION_UNAVAILABLE")
-                    self.finished.add(invocation_id)
-                    return True
+                    # systemd-run itself reported failure: still reconcile by
+                    # unit name — a completed refusal is authoritative only if
+                    # the unit is provably not running
+                    detail = (proc.stderr or proc.stdout or "")[:500]
+                    launch = self._reconcile_ambiguous_launch(unit)
+                else:
+                    launch = "launched"
             except (OSError, subprocess.TimeoutExpired) as exc:
+                # ambiguous: the spawn may already have created its unit
+                detail = str(exc)[:500]
+                launch = self._reconcile_ambiguous_launch(unit)
+            if launch == "inspection":
+                # unresolved: keep LAUNCH_INTENT, never settle, never release
+                # the queue slot; supervision retries the inspection
+                return True
+            if launch == "refused":
                 ledger.patch_attempt(
-                    attempt, outcome="ISOLATION_UNAVAILABLE", launched=False,
-                    ended_at_ms=now_ms(), detail=str(exc)[:500],
+                    attempt,
+                    outcome="ISOLATION_UNAVAILABLE",
+                    launched=False,
+                    ended_at_ms=now_ms(),
+                    detail=detail,
                 )
                 ledger.update(state="DONE", final_outcome="ISOLATION_UNAVAILABLE")
                 self.finished.add(invocation_id)
                 return True
             _maybe_crash(self.config, "spawn")
-            # 4. RUNNING only after systemd-run accepted the unit
+            # 4. RUNNING only after the unit is provably launched
             ledger.update(state="RUNNING")
             return True
 
+    def _reconcile_ambiguous_launch(self, unit: str) -> str:
+        """Classify a failed/timed-out systemd-run by its deterministic unit
+        name: 'launched', 'refused' (authoritative absence) or 'inspection'
+        (systemd could not be asked — stay blocking)."""
+        try:
+            active = self._unit_active_state(unit)
+        except SystemdInspectionError:
+            return "inspection"
+        if active in ("activating", "active", "reloading", "deactivating"):
+            return "launched"
+        return "refused"
+
     def _launch_argv(self, invocation_id: str, attempt: int) -> list[str]:
-        request = self.ledger(invocation_id).read_request()["request"]
-        deadline_s = int(request.get("deadline_s", 600))
+        ledger = self.ledger(invocation_id)
+        request = ledger.read_request()["request"]
+        deadline_s = int(request["deadline_s"])
         runtime_max_sec = self.config.get("runtime_max_sec") or (deadline_s + 60)
-        result_path = str(self.ledger(invocation_id).result_path(attempt).absolute())
+        result_path = str(ledger.result_path(attempt).absolute())
         readwrite = list(dict.fromkeys(
             [*self.config["readwrite_paths"], str(self.store.absolute())]
         ))
         argv = [
-            "/usr/bin/systemd-run",
+            self.config["systemd_run_command"],
             f"--unit={self.unit_name(invocation_id, attempt)}",
             "--quiet",
             "--property=KillMode=control-group",
@@ -587,9 +867,19 @@ class LlmGateway:
         ]
         for entry in self.config["setenv"]:
             argv.append(f"--setenv={entry}")
+        # the pinned interpreter + ai_route.py dramabox-llm, then the complete
+        # frozen request through the machine-result interface (AD-1): the
+        # positional prompt file and every flag the real CLI validates
         argv.extend(self.config["ai_route_command"])
+        argv.append(str(ledger.prompt_path.absolute()))
         argv.extend(
             [
+                "--model",
+                str(request["model"]),
+                "--max-budget-microusd",
+                str(int(request["max_budget_microusd"])),
+                "--deadline-s",
+                str(deadline_s),
                 "--invocation-id",
                 invocation_id,
                 "--attempt",
@@ -598,10 +888,16 @@ class LlmGateway:
                 result_path,
             ]
         )
+        if isinstance(request.get("schema"), dict):
+            argv.extend(["--schema-file", str(ledger.schema_path.absolute())])
         return argv
 
     def supervise_once(self) -> None:
-        """One supervision pass: settle the in-flight attempt when its unit exited."""
+        """One supervision pass: settle the in-flight attempt when its unit exited.
+
+        AD-8: a failed unit inspection skips the pass (an inspection failure is
+        never proof the unit is gone); AD-9: only a fully valid result settles
+        DONE — an invalid envelope is indistinguishable from an absent one."""
         with self.lock:
             running = self._running()
             if running is None:
@@ -611,14 +907,21 @@ class LlmGateway:
             state = ledger.read()
             attempt = state["attempts"][-1]["attempt"]
             unit = state.get("unit") or self.unit_name(invocation_id, attempt)
-            active = unit_active_state(unit)
+            try:
+                active = self._unit_active_state(unit)
+            except SystemdInspectionError:
+                return  # unresolved: retry the next pass, settle nothing
             if active in ("activating", "active", "reloading", "deactivating"):
                 if state["state"] == "CANCEL_REQUESTED" and active != "deactivating":
                     # recovery rule: re-issue the stop and verify (idempotent)
-                    systemctl("stop", unit)
+                    self._systemctl("stop", unit)
                 return
             # absent / inactive / failed: the unit is gone — the result file decides
-            result = ledger.read_result(attempt)
+            try:
+                request = ledger.read_request()["request"]
+            except (ValueError, OSError, KeyError):
+                request = None
+            result = ledger.read_valid_result(attempt, request)
             _maybe_crash(self.config, "result")
             if state["state"] == "CANCEL_REQUESTED":
                 if result is not None:
@@ -634,14 +937,14 @@ class LlmGateway:
                         ),
                     )
                 self._settle_cancelled(ledger, state)
-                systemctl("reset-failed", unit, timeout=5)
+                self._systemctl("reset-failed", unit, timeout=5)
                 return
             if result is None:
                 # no valid durable result: the launch outcome is ambiguous, never relaunch
                 ledger.update(state="UNKNOWN", final_outcome="UNKNOWN")
                 ledger.patch_attempt(attempt, outcome="UNKNOWN", ended_at_ms=now_ms())
                 self.finished.add(invocation_id)
-                systemctl("reset-failed", unit, timeout=5)
+                self._systemctl("reset-failed", unit, timeout=5)
                 return
             outcome = result.get("outcome")
             launched = result.get("launched")
@@ -665,7 +968,7 @@ class LlmGateway:
                     "ended_at_ms": result.get("ended_at_ms"),
                 }
             self.finished.add(invocation_id)
-            systemctl("reset-failed", unit, timeout=5)
+            self._systemctl("reset-failed", unit, timeout=5)
 
     # -- restart recovery (§4.3) --------------------------------------------------------------
 
@@ -695,14 +998,23 @@ class LlmGateway:
             return
         attempt = attempts[-1]["attempt"]
         unit = state.get("unit") or self.unit_name(invocation_id, attempt)
-        active = unit_active_state(unit)
+        try:
+            active = self._unit_active_state(unit)
+        except SystemdInspectionError:
+            # AD-8: unresolved — health red, never relaunch, retry next scan
+            self.recovery_unresolved.add(invocation_id)
+            return
         if active == "deactivating":
             # bounded wait, then the rows below; still stopping at the bound is
             # unresolved (health red) and never relaunches (A0S-5)
             deadline = time.monotonic() + (self.config["timeout_stop_sec"] + 5)
             while time.monotonic() < deadline:
                 time.sleep(2)
-                active = unit_active_state(unit)
+                try:
+                    active = self._unit_active_state(unit)
+                except SystemdInspectionError:
+                    self.recovery_unresolved.add(invocation_id)
+                    return
                 if active != "deactivating":
                     break
             if active == "deactivating":
@@ -710,13 +1022,17 @@ class LlmGateway:
                 return
         if active in ("activating", "active", "reloading"):
             if current == "CANCEL_REQUESTED":
-                systemctl("stop", unit)  # re-issue the stop and verify (watcher confirms)
+                self._systemctl("stop", unit)  # re-issue; the watcher confirms
             elif current != "RUNNING":
                 # re-attach; an identical observation is a no-op (never regress RUNNING)
                 ledger.update(state="RUNNING")
             return
         # absent / inactive / failed
-        result = ledger.read_result(attempt)
+        try:
+            request = ledger.read_request()["request"]
+        except (ValueError, OSError, KeyError):
+            request = None
+        result = ledger.read_valid_result(attempt, request)
         if current == "CANCEL_REQUESTED":
             if result is not None:
                 ledger.patch_attempt(
@@ -726,7 +1042,7 @@ class LlmGateway:
                     ended_at_ms=result.get("ended_at_ms"),
                 )
             self._settle_cancelled(ledger, state)
-            systemctl("reset-failed", unit, timeout=5)
+            self._systemctl("reset-failed", unit, timeout=5)
             return
         if result is not None:
             outcome = result.get("outcome")
@@ -743,12 +1059,12 @@ class LlmGateway:
             else:
                 ledger.update(state="DONE", final_outcome=outcome)
             self.finished.add(invocation_id)
-            systemctl("reset-failed", unit, timeout=5)
+            self._systemctl("reset-failed", unit, timeout=5)
             return
         ledger.update(state="UNKNOWN", final_outcome="UNKNOWN")
         ledger.patch_attempt(attempt, outcome="UNKNOWN", ended_at_ms=now_ms())
         self.finished.add(invocation_id)
-        systemctl("reset-failed", unit, timeout=5)
+        self._systemctl("reset-failed", unit, timeout=5)
 
     # -- retention ---------------------------------------------------------------------------
 
@@ -988,6 +1304,22 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--socket-dir-gid", type=int, default=64010)
     parser.add_argument("--socket-mode", default="0660")
     parser.add_argument(
+        "--systemd-run-command",
+        default="/usr/bin/systemd-run",
+        help="the systemd-run binary (test seam: a wrapper may slow or fail it; AD-8)",
+    )
+    parser.add_argument(
+        "--systemctl-command",
+        default="/usr/bin/systemctl",
+        help="the systemctl binary (test seam: a wrapper may fail inspections; AD-8)",
+    )
+    parser.add_argument(
+        "--systemd-run-timeout-s",
+        type=float,
+        default=30.0,
+        help="how long to wait for systemd-run before treating the launch as ambiguous (AD-8)",
+    )
+    parser.add_argument(
         "--crash-after", choices=CRASH_AFTER_CHOICES, default=None,
         help="die hard at a §4.3 ledger boundary (A0-8 crash proofs; tests only)",
     )
@@ -1020,6 +1352,9 @@ def build_config(args: argparse.Namespace) -> dict[str, Any]:
         "socket_dir_gid": args.socket_dir_gid,
         "socket_mode": args.socket_mode,
         "crash_after": args.crash_after,
+        "systemd_run_command": args.systemd_run_command,
+        "systemctl_command": args.systemctl_command,
+        "systemd_run_timeout_s": args.systemd_run_timeout_s,
     }
 
 

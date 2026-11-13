@@ -27,10 +27,26 @@ def _post(client, invocation_id: str, payload: dict, path: str = "/v1/invocation
     )
 
 
+def complete_request(**extra: object) -> dict:
+    """The complete frozen request (AD-1): model, profile, prompt, budget,
+    deadline and the expected policy identity — the gateway refuses anything
+    less because every field rides the A0-R1 interface at launch."""
+    base = {
+        "model": "sonnet",
+        "profile": "dramabox-llm",
+        "prompt": "p",
+        "schema": {"type": "object"},
+        "max_budget_microusd": 1_000_000,
+        "deadline_s": 60,
+        "policy_identity": "test-identity",
+    }
+    return {**base, **extra}
+
+
 def test_same_id_same_hash_returns_the_current_record_and_one_attempt(gateway_factory):
     gateway = gateway_factory()
     invocation_id = str(uuid.uuid4())
-    payload = {"model": "sonnet", "prompt": "p", "scenario": "slow_ok", "deadline_s": 60}
+    payload = complete_request(scenario="slow_ok")
     status, body = _post(gateway.client, invocation_id, payload)
     assert status == 202 and body["state"] == "ACCEPTED"
     status, replay = _post(gateway.client, invocation_id, payload)
@@ -43,7 +59,7 @@ def test_same_id_same_hash_returns_the_current_record_and_one_attempt(gateway_fa
 def test_concurrent_duplicate_posts_create_exactly_one_attempt(gateway_factory):
     gateway = gateway_factory()
     invocation_id = str(uuid.uuid4())
-    payload = {"model": "sonnet", "prompt": "p", "scenario": "slow_ok", "deadline_s": 60}
+    payload = complete_request(scenario="slow_ok")
     results: list[tuple[int, dict]] = []
     lock = threading.Lock()
 
@@ -66,7 +82,7 @@ def test_concurrent_duplicate_posts_create_exactly_one_attempt(gateway_factory):
 def test_a_different_hash_for_the_same_id_is_a_409(gateway_factory):
     gateway = gateway_factory()
     invocation_id = str(uuid.uuid4())
-    first = {"model": "sonnet", "prompt": "p1", "scenario": "slow_ok", "deadline_s": 60}
+    first = complete_request(prompt="p1", scenario="slow_ok")
     status, _ = _post(gateway.client, invocation_id, first)
     assert status == 202
     status, body = _post(gateway.client, invocation_id, {**first, "prompt": "different"})
@@ -76,7 +92,7 @@ def test_a_different_hash_for_the_same_id_is_a_409(gateway_factory):
 def test_the_request_hash_is_sha256_of_the_exact_request_text(gateway_factory):
     gateway = gateway_factory()
     invocation_id = str(uuid.uuid4())
-    text = canonical_request({"model": "sonnet", "prompt": "hash proof", "scenario": "ok"})
+    text = canonical_request(complete_request(prompt="hash proof", scenario="ok"))
     status, _ = gateway.client.post(
         "/v1/invocations", {"invocation_id": invocation_id, "request_text": text}
     )
@@ -223,6 +239,6 @@ def test_tombstones_block_a_rerun_after_pruning(gateway_factory):
     status, body = _post(
         gateway.client,
         invocation_id,
-        {"model": "sonnet", "prompt": "p", "scenario": "ok", "deadline_s": 60},
+        complete_request(scenario="ok"),
     )
     assert status == 409 and body["error"] == "PRUNED_TOMBSTONE"
