@@ -372,3 +372,112 @@ def test_ad5_8_c_a_pending_submit_refusal_settles(llm_world):
     op = world.op_row(job_id)
     assert op["state"] == "REFUSED_PRELAUNCH"
     assert op["last_result"]["refusal_reason"] == "QUOTA_5H"
+
+
+# --- A0-D fix3 AD6-4: recovery binds to the invocation's OWN frozen identity ------------------
+
+
+def test_ad6_4_a_adoption_binds_done_validation_to_the_frozen_identity(llm_world):
+    """AD6-4: the DONE validation's identity came from the caller's CURRENT
+    configuration — with the call frozen under identity A and the adoption run
+    configured for identity B, a result claiming B was adopted SUCCEEDED
+    (round 2). The binding is the invocation's OWN persisted frozen identity:
+    a foreign claim settles FAILED/INVALID_OUTPUT whatever the configuration
+    says."""
+    world = llm_world
+    job_id, call = _submitted_job(world)  # frozen identity: fake-identity (A)
+    record = world.client.script[call.invocation_id]
+    hijacked = FakeLlmGatewayClient.succeeded_result(call.invocation_id, {"line": "x"})
+    hijacked["policy_identity"] = "sha256:someone-else"  # claims B
+    record.state = "DONE"
+    record.result = hijacked
+    record.attempts = [{"attempt": 1, "launched": True}]
+    _cancel_and_deliver(world, job_id)
+    assert (
+        adopt_confirmed_cancels(
+            world.db,
+            world.client,
+            clock=world.clock,
+            expected_policy_identity="sha256:someone-else",  # the moved-on config
+        )
+        == 1
+    )
+    op = world.op_row(job_id)
+    assert op["state"] == "FAILED" and op["last_result"]["error_code"] == "INVALID_OUTPUT"
+    assert world.invocation_row(call.logical_call_id)["structured_output_text"] is None
+
+
+def test_ad6_4_b_adoption_with_no_configured_identity_still_binds(llm_world):
+    """AD6-4: omitting the configuration entirely must not accept foreign
+    identities either — the frozen identity binds (round 2 fell back to None
+    and validated nothing)."""
+    world = llm_world
+    job_id, call = _submitted_job(world)  # frozen identity: fake-identity
+    record = world.client.script[call.invocation_id]
+    hijacked = FakeLlmGatewayClient.succeeded_result(call.invocation_id, {"line": "x"})
+    hijacked["policy_identity"] = "sha256:someone-else"
+    record.state = "DONE"
+    record.result = hijacked
+    record.attempts = [{"attempt": 1, "launched": True}]
+    _cancel_and_deliver(world, job_id)
+    assert adopt_confirmed_cancels(world.db, world.client, clock=world.clock) == 1
+    op = world.op_row(job_id)
+    assert op["state"] == "FAILED" and op["last_result"]["error_code"] == "INVALID_OUTPUT"
+
+
+# --- A0-D fix3 AD6-7: a gateway 404 never aborts the cancellation sweep -----------------------
+
+
+def test_ad6_7_a_gateway_404_is_skipped_and_the_sweep_continues(llm_world):
+    """AD6-7: a 404 status (``get_status`` → None) hit the unconditional
+    ``record.get`` and raised AttributeError, aborting the whole sweep
+    (round 2). A record the gateway never had is skipped explicitly; the
+    OTHER operations in the same pass still settle."""
+
+    world = llm_world
+    job_a, call_a = _submitted_job(world)
+    job_b, call_b = _submitted_job(world)
+    # A cancels first (the sweep visits it first), then B
+    world.jobs.cancel(job_a, reason="stop a")
+    world.jobs.cancel(job_b, reason="stop b")
+
+    class _StatusMissingClient:
+        """The gateway answers A's cancel but no longer knows A on STATUS
+        (a lost accept): get_status 404 → None, everything else proxies."""
+
+        def __init__(self, inner, missing):
+            self._inner = inner
+            self._missing = missing
+
+        def get_status(self, invocation_id):
+            if invocation_id in self._missing:
+                self._inner.calls.append(("get", invocation_id))
+                return None
+            return self._inner.get_status(invocation_id)
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+    record_b = world.client.script[call_b.invocation_id]
+    cancelled = FakeLlmGatewayClient.succeeded_result(call_b.invocation_id, {"line": "x"})
+    cancelled.update({"outcome": "CANCELLED", "launched": False})
+    record_b.state = "CANCELLED"
+    record_b.result = cancelled
+    record_b.attempts = [{"attempt": 1, "launched": False, "outcome": "CANCELLED"}]
+    dispatcher = OutboxDispatcher(
+        world.db,
+        transport="llm_gateway_cancel",
+        publish=route_llm_cancel(world.client, lambda event: None),
+    )
+    assert dispatcher.dispatch_pending() >= 2
+    # the sweep neither raises nor stops at the 404: B is adopted in the same pass
+    client = _StatusMissingClient(world.client, {call_a.invocation_id})
+    assert adopt_confirmed_cancels(world.db, client, clock=world.clock) == 1
+    assert world.op_row(job_b)["state"] == "CANCELLED"
+    with world.db.transaction(readonly=True) as tx:
+        rows = tx.fetchall(
+            "SELECT po.id, po.state FROM provider_operations po "
+            "JOIN jobs j ON j.id = po.job_id WHERE j.id IN (%s, %s)",
+            (job_a, job_b),
+        )
+    assert {r["state"] for r in rows} == {"SUBMITTED", "CANCELLED"}

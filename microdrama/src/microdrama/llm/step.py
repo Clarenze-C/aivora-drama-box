@@ -525,17 +525,26 @@ def frozen_schema_text(db, invocation_id: str) -> str | None:
         return None
 
 
-def persisted_policy_identity(db, logical_call_id: str) -> str | None:
-    """The policy identity frozen into the persisted call (AD6-1): the
-    authority for an EXISTING invocation. The identity is populated ONCE at
-    the first freeze and reloaded from ``frozen_call_text`` on every later
-    claim — never refilled from current configuration, so a configuration
-    change (A→B) can never move the request hash of an invocation already
-    frozen under A."""
+def frozen_policy_identity(db, invocation_id: str) -> str | None:
+    """The policy identity frozen into the persisted call (AD6-1/AD6-4): the
+    authority for an EXISTING invocation, keyed by invocation id like
+    ``frozen_schema_text``. The identity is populated ONCE at the first freeze
+    and reloaded from ``frozen_call_text`` on every later claim — never
+    refilled from current configuration, so a configuration change (A→B) can
+    never move the request hash of an invocation already frozen under A, and
+    recovery (the reconciler, the cancellation adoption) always binds DONE
+    validation to the invocation's OWN identity, not the caller's current
+    configuration."""
+    try:
+        key = uuid.UUID(invocation_id)
+        column = "invocation_id"
+    except ValueError:
+        key = invocation_id
+        column = "logical_call_id"
     with db.transaction(readonly=True) as tx:
         row = tx.fetchone(
-            "SELECT frozen_call_text FROM llm_invocations WHERE logical_call_id = %s",
-            (logical_call_id,),
+            f"SELECT frozen_call_text FROM llm_invocations WHERE {column} = %s",
+            (key,),
         )
     if row is None:
         return None
@@ -665,7 +674,7 @@ class LlmStep:
         error surfaced immediately; a frozen identity other than the bound one
         is an admission refusal."""
         if call.policy_identity is None:
-            persisted = persisted_policy_identity(self._db, call.logical_call_id)
+            persisted = frozen_policy_identity(self._db, call.invocation_id)
             if persisted is not None:
                 return dataclass_replace(call, policy_identity=persisted), persisted
             if self._expected_policy_identity is None:
@@ -678,7 +687,7 @@ class LlmStep:
                 dataclass_replace(call, policy_identity=self._expected_policy_identity),
                 None,
             )
-        persisted = persisted_policy_identity(self._db, call.logical_call_id)
+        persisted = frozen_policy_identity(self._db, call.invocation_id)
         return call, persisted
 
     def _existing_operation_state(self, call: FrozenLlmCall) -> ProviderOperationState | None:

@@ -63,6 +63,7 @@ from microdrama.llm.step import (
     _REFUSAL_TO_DEFER,
     POLL_AFTER_MS,
     clamp_retry_ms,
+    frozen_policy_identity,
     frozen_schema_text,
     mirror_invocation_result,
 )
@@ -313,7 +314,10 @@ class LlmReconciler:
             structured_text = result.get("structured_output_text")
             # AD-9: recovery validates through the SAME envelope + integrity +
             # frozen-schema rules as normal adoption — an invalid SUCCEEDED is
-            # a failed attempt (INVALID_OUTPUT), never an adopted result
+            # a failed attempt (INVALID_OUTPUT), never an adopted result.
+            # AD6-4: the identity binding is the invocation's OWN persisted
+            # frozen identity; the configured identity is only the fallback
+            # for a call whose frozen identity never persisted
             attempts = record.get("attempts") or []
             latest = attempts[-1] if attempts else {}
             violation = validate_gateway_result(
@@ -321,7 +325,8 @@ class LlmReconciler:
                 invocation_id=invocation_id,
                 attempt=int(latest.get("attempt") or 1),
                 schema_text=frozen_schema_text(self._db, invocation_id),
-                expected_policy_identity=self._expected_policy_identity,
+                expected_policy_identity=frozen_policy_identity(self._db, invocation_id)
+                or self._expected_policy_identity,
             )
             if violation is not None:
                 target = ProviderOperationState.FAILED

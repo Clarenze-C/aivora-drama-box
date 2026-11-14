@@ -32,7 +32,11 @@ from microdrama.llm.gateway_client import (
     LlmGatewayClient,
 )
 from microdrama.llm.result_validation import validate_gateway_result
-from microdrama.llm.step import frozen_schema_text, mirror_invocation_result
+from microdrama.llm.step import (
+    frozen_policy_identity,
+    frozen_schema_text,
+    mirror_invocation_result,
+)
 from microdrama.persistence import Database
 
 CANCEL_EVENT_TYPE = "llm.cancel_requested"
@@ -77,15 +81,20 @@ def _validated_adoption_result(
     """AD5-4: an adopted DONE answer is validated against the SAME envelope,
     integrity, frozen-schema and identity rules as normal adoption — a bare
     ``{"outcome": "SUCCEEDED"}`` probe settles FAILED/INVALID_OUTPUT, never an
-    adopted success. Returns (target, error_code, mirror_result)."""
+    adopted success. AD6-4: the identity binding is the invocation's OWN
+    persisted frozen identity — never the caller's current configuration
+    (with frozen identity A and configured identity B, a result claiming B is
+    foreign and settles INVALID_OUTPUT; omitted configuration still binds).
+    Returns (target, error_code, mirror_result)."""
     attempts = record.get("attempts") or []
     latest = attempts[-1] if attempts else {}
+    binding = frozen_policy_identity(db, invocation_id) or expected_policy_identity
     violation = validate_gateway_result(
         result,
         invocation_id=invocation_id,
         attempt=int(latest.get("attempt") or 1),
         schema_text=frozen_schema_text(db, invocation_id),
-        expected_policy_identity=expected_policy_identity,
+        expected_policy_identity=binding,
     )
     if violation is not None:
         # nothing of an invalid result is adoptable evidence
@@ -137,7 +146,13 @@ def adopt_confirmed_cancels(
             record = client.get_status(invocation_id)
         except (GatewayTransportError, GatewayApiError):
             continue  # the gateway is unreachable: retried on the next pass
-        gateway_state = (record or {}).get("state")
+        if record is None:
+            # AD6-7: a 404 is not an answer — the gateway never knew this
+            # invocation (a lost accept), so there is nothing to adopt here;
+            # the sweep CONTINUES with the other operations instead of
+            # aborting on a None record (round 2 raised AttributeError)
+            continue
+        gateway_state = record.get("state")
         result = (record or {}).get("result") or {}
         attempts = record.get("attempts") or []
         pending_submit = row["state"] == ProviderOperationState.PENDING_SUBMIT.value

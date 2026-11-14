@@ -604,3 +604,36 @@ def test_ad5_4_recovery_binds_the_expected_identity(llm_world):
     assert op["last_result"]["error_code"] == "INVALID_OUTPUT"
     invocation = world.invocation_row(call.logical_call_id)
     assert invocation["structured_output_text"] is None
+
+
+def test_ad6_4_recovery_binds_the_frozen_identity_over_the_changed_configuration(llm_world):
+    """AD6-4: the reconciler's DONE validation took its identity from the
+    CURRENT configuration — with the call frozen under identity A and the
+    reconciler reconfigured for identity B, a result claiming B was adopted
+    SUCCEEDED (round 2). The binding is the invocation's OWN persisted frozen
+    identity."""
+    world = llm_world
+    job_id, call = _quarantined_job(world)
+    record = world.client.script[call.invocation_id]
+    moved_on = FakeLlmGatewayClient.succeeded_result(
+        call.invocation_id, {"line": "mine", "confidence": 0.5}
+    )
+    moved_on["policy_identity"] = "sha256:identity-b"  # claims the NEW config
+    record.state = "DONE"
+    record.result = moved_on
+    record.attempts = [{"attempt": 1, "launched": True, "outcome": "SUCCEEDED"}]
+    from microdrama.contracts.enums import Provenance
+
+    reconciler = LlmReconciler(
+        world.jobs,
+        world.db,
+        world.client,
+        world.clock,
+        provenance=Provenance.FAKE_SYNTHETIC,
+        expected_policy_identity="sha256:identity-b",  # the moved-on configuration
+    )
+    assert [a.action for a in reconciler.reconcile_due()] == ["DONE_SETTLED"]
+    op = world.op_row(job_id)
+    assert op["state"] == "FAILED"
+    assert op["last_result"]["error_code"] == "INVALID_OUTPUT"
+    assert world.invocation_row(call.logical_call_id)["structured_output_text"] is None
