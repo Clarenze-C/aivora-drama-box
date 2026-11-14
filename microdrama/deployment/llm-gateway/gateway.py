@@ -1342,21 +1342,30 @@ class LlmGateway:
         }
 
     def _is_authorized_probe(self, invocation_id: str) -> bool:
-        """AD6-8: the quarantine exception is granted ONLY to the probe the
-        gateway itself created: the internal ``requalify_probe`` marker AND the
-        exact frozen probe request hash (the current ``_probe_request()``,
-        re-frozen on every re-arm). A ledger that merely squats the predictable
-        uuid5 id — however it got there — authorizes nothing."""
+        """AD6-8/AD7-4: the quarantine exception is granted ONLY to the probe
+        the gateway itself created: the internal ``requalify_probe`` marker AND
+        the state-bound frozen request hash (``probe_request_hash``, a key only
+        ``_ensure_requalify_probe`` writes at freeze/re-freeze) AND the request
+        record hashing its own content. Authorization binds to the FROZEN
+        request, never the current configuration — a ``--requalify-model``
+        change while a genuine probe is queued leaves it launchable (AD7-4:
+        round 3 compared against the current ``_probe_request()`` and stranded
+        the queued probe ACCEPTED); the next re-arm re-freezes under the new
+        configuration. A ledger that merely squats the predictable uuid5 id —
+        or doctors its marker, or rewrites the request files — authorizes
+        nothing."""
         try:
             ledger = self.ledger(invocation_id)
             state = ledger.read()
             if state.get("requalify_probe") is not True:
                 return False
+            if state.get("probe_request_hash") is None:
+                return False
             record = ledger.read_request()
-            request_text = json.dumps(
-                self._probe_request(), ensure_ascii=False, sort_keys=True, separators=(",", ":")
-            )
-            return record.get("request_hash") == sha256_hex(request_text.encode("utf-8"))
+            request_hash = record.get("request_hash")
+            if request_hash != state["probe_request_hash"]:
+                return False
+            return request_hash == sha256_hex(canonical_json_bytes(record.get("request")))
         except (ValueError, OSError, KeyError):
             return False
 
@@ -1365,7 +1374,11 @@ class LlmGateway:
         on first use, a new attempt when the previous probe attempt settled.
         AD6-8: a re-arm RE-FREEZES the probe request when it changed (a
         ``--requalify-model``/``--requalify-scenario`` change between runs), so
-        the hash-bound launch authorization always matches what would run."""
+        the hash-bound launch authorization always matches what would run.
+        AD7-4: every freeze/re-freeze also binds the state's
+        ``probe_request_hash`` (a key ONLY this internal path writes), so
+        authorization survives a configuration change while the probe is
+        queued — it binds to the frozen bytes, not the current configuration."""
         invocation_id = self._requalify_probe_id()
         ledger = self.ledger(invocation_id)
         probe_request = self._probe_request()
@@ -1381,7 +1394,7 @@ class LlmGateway:
                 "accepted_at_ms": now_ms(),
             }
             ledger.write_request(request_text, request_hash, record)
-            ledger.update(requalify_probe=True)
+            ledger.update(requalify_probe=True, probe_request_hash=request_hash)
             return {"invocation_id": invocation_id, "state": "ACCEPTED", "attempt": 1}
         state = ledger.read()
         if state["state"] in TERMINAL_STATES:
@@ -1409,11 +1422,24 @@ class LlmGateway:
                         ).encode("utf-8")
                         + b"\n",
                     )
-                ledger.update(request_hash=request_hash, requalify_probe=True)
+                ledger.update(
+                    request_hash=request_hash,
+                    requalify_probe=True,
+                    probe_request_hash=request_hash,
+                )
                 state = ledger.read()
             number = (state.get("attempts") or [{"attempt": 1}])[-1]["attempt"] + 1
             ledger.append_attempt({"attempt": number, "created_at_ms": now_ms()})
-            ledger.update(state="ACCEPTED", cancel_requested_at_ms=None, requalify_probe=True)
+            # AD7-4: (re)bind the state hash at every re-arm — identical when
+            # the configuration never changed, the new freeze's hash after a
+            # re-freeze, and a self-heal for a ledger frozen before the binding
+            # existed (an in-flight probe is never touched here)
+            ledger.update(
+                state="ACCEPTED",
+                cancel_requested_at_ms=None,
+                requalify_probe=True,
+                probe_request_hash=request_hash,
+            )
             self.finished.discard(invocation_id)
             return {"invocation_id": invocation_id, "state": "ACCEPTED", "attempt": number}
         return {

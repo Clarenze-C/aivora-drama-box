@@ -447,3 +447,103 @@ def test_ad7_3_recovery_of_an_ordinary_running_ledger_at_the_probe_id_writes_no_
     assert not gateway.qualification_receipt_path.exists(), "a squatter's pass qualifies nothing"
     assert gateway.last_isolation_violation is not None, "the quarantine survives recovery"
     assert gateway.isolation_latch_path.is_file()
+
+
+# --- A0-D fix4 AD7-4: authorization binds to the probe's FROZEN request -------------------------
+
+
+def test_ad7_4_a_a_config_change_does_not_strand_the_queued_probe(tmp_path, monkeypatch):
+    """AD7-4 (a regression fix3 introduced): changing ``--requalify-model``
+    while a genuine probe is queued invalidated its authorization —
+    ``_is_authorized_probe`` compared the frozen request against the CURRENT
+    configuration, so requalification left the probe ACCEPTED while every pump
+    returned false. Authorization is now preserved for the probe's frozen
+    request: the STATE binds the hash the gateway itself froze (a key only the
+    internal freeze path writes), so the queued probe still launches, and the
+    next re-arm re-freezes under the new configuration."""
+    store_root = tmp_path / "shared"
+    first = _process_gateway(store_root)
+    _latch(first)
+    probe_state = first._ensure_requalify_probe()
+    probe_id = probe_state["invocation_id"]
+    assert probe_state["state"] == "ACCEPTED", "the genuine probe is queued, never launched"
+
+    # the gateway comes back on the same store with a DIFFERENT probe model
+    restarted = _process_gateway(store_root, "--requalify-model", "opus")
+    assert restarted._requalify_probe_id() == probe_id
+    restarted._restore_isolation_latch()  # still quarantined: only the probe may run
+    monkeypatch.setattr(
+        gateway_module,
+        "_systemd_run_spawn",
+        lambda argv, **kwargs: types.SimpleNamespace(returncode=0, stdout="", stderr=""),
+    )
+    monkeypatch.setattr(
+        gateway_module,
+        "unit_active_state",
+        lambda unit, systemctl_bin="/usr/bin/systemctl": "active",
+    )
+    assert restarted._is_authorized_probe(probe_id) is True, (
+        "the frozen request stays authorized across the configuration change"
+    )
+    assert restarted.pump() is True, "the queued probe must not be stranded ACCEPTED"
+    assert restarted.ledger(probe_id).read()["state"] == "RUNNING"
+
+
+def test_ad7_4_b_a_settled_probe_rearms_with_the_new_configuration(tmp_path):
+    """AD7-4 companion: once the queued probe settles, the next requalify
+    re-arms under the CURRENT configuration — the re-freeze fix3 built keeps
+    working with the state-bound authorization (the new freeze rebinds the
+    state hash to the new request)."""
+    store_root = tmp_path / "shared"
+    first = _process_gateway(store_root)
+    _latch(first)
+    first._ensure_requalify_probe()
+    probe_id = _probe_id(first)
+    ledger = first.ledger(probe_id)
+    # the probe attempt settles (terminal) — then the configuration changes
+    ledger.patch_attempt(1, outcome="SUCCEEDED", launched=True, ended_at_ms=1)
+    ledger.update(state="DONE", final_outcome="SUCCEEDED")
+
+    restarted = _process_gateway(store_root, "--requalify-model", "opus")
+    rearmed = restarted._ensure_requalify_probe()
+    assert rearmed["attempt"] == 2, "a re-arm opens the next attempt"
+    probe_request = restarted._probe_request()
+    request_text = json.dumps(
+        probe_request, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    )
+    state = restarted.ledger(probe_id).read()
+    assert state["request_hash"] == gateway_module.sha256_hex(request_text.encode("utf-8"))
+    record = restarted.ledger(probe_id).read_request()
+    assert record["request"]["model"] == "opus", "the re-arm re-froze the NEW request"
+    assert restarted._is_authorized_probe(probe_id) is True, "the new freeze rebinds authorization"
+
+
+def test_ad7_4_c_a_tampered_probe_request_file_stays_unauthorized(tmp_path):
+    """AD7-4 hardening (AD6-8c must stay shut): the state-bound hash authorizes
+    the FROZEN bytes, not whatever the request files currently say — rewriting
+    the request content with a self-consistent hash (a foreign model under the
+    probe's name) invalidates authorization until the next internal re-freeze."""
+    gateway = _process_gateway(tmp_path)
+    _latch(gateway)
+    gateway._ensure_requalify_probe()
+    probe_id = _probe_id(gateway)
+    assert gateway._is_authorized_probe(probe_id) is True
+    ledger = gateway.ledger(probe_id)
+    record = ledger.read_request()
+    doctored_request = {**record["request"], "model": "opus-cur"}
+    doctored_text = json.dumps(
+        doctored_request, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    )
+    gateway_module.atomic_write(
+        ledger.request_path,
+        gateway_module.canonical_json_bytes(
+            {
+                **record,
+                "request": doctored_request,
+                "request_hash": gateway_module.sha256_hex(doctored_text.encode("utf-8")),
+            }
+        ),
+    )
+    assert gateway._is_authorized_probe(probe_id) is False, (
+        "the state binding must refuse content the gateway never froze"
+    )
