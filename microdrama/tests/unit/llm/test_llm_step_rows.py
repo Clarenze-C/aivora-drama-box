@@ -1353,6 +1353,191 @@ def test_ad7_2_c_an_identical_historical_replay_still_passes(llm_world):
     ]
 
 
+# --- A0-D fix5 AD8-1: raw quota/concurrency evidence in the per-attempt hash ------------------
+
+
+def _ad8_1_two_settled_attempts(world, *, first_attempt_quota: bool) -> tuple:
+    """AD8-1 fixture: attempts 1 (a pre-launch refusal) and 2 (a success with
+    quota) settle through the real step. ``first_attempt_quota`` picks the
+    shape the replay attacks: a quota-LESS attempt-1 payload (readings added
+    later) or a quota-carrying one (readings doctored later)."""
+    quota = {
+        "5h_bp": 1500,
+        "5h_reset_ms": 1_800_000_000_000,
+        "week_bp": 2500,
+        "week_reset_ms": 1_900_000_000_000,
+    }
+    job_id = world.enqueue_llm_job()
+    call = world.call_for(job_id)
+    refused = FakeLlmGatewayClient.succeeded_result(call.invocation_id, _output(call))
+    refused.update(
+        {
+            "outcome": "REFUSED",
+            "launched": False,
+            "refusal_reason": "QUOTA_5H",
+            "retry_at_ms": 1,
+        }
+    )
+    if first_attempt_quota:
+        refused.update({"quota_before": dict(quota), "quota_after": dict(quota)})
+    record = world.client.script_invocation(call.invocation_id, state="REFUSED", result=refused)
+    record.attempts = [
+        {"attempt": 1, "launched": False, "outcome": "REFUSED", "refusal_reason": "QUOTA_5H"}
+    ]
+    runtime = world.runtime(make_llm_handler(world))
+    runtime.run_cycle()  # accept replays the refusal → mirrored → readmit 2 → SUBMITTED
+    assert world.op_row(job_id)["state"] == "SUBMITTED"
+
+    success = FakeLlmGatewayClient.succeeded_result(call.invocation_id, _output(call), attempt=2)
+    success["quota_before"] = dict(quota)
+    success["quota_after"] = {**quota, "5h_bp": 1510}
+    record.state = "DONE"
+    record.result = success
+    record.attempts = [
+        dict(record.attempts[0]),
+        {"attempt": 2, "launched": True, "outcome": "SUCCEEDED"},
+    ]
+    world.clock.advance(ms=5_000)
+    runtime.run_cycle()  # poll → DONE → SUCCEEDED
+    assert world.job_row(job_id)["status"] == "SUCCEEDED"
+    return job_id, call, record, refused, success
+
+
+def _ad8_1_quota_attempts(world, invocation_id) -> set[int]:
+    """The attempts that have a quota_observations row."""
+    with world.db.transaction(readonly=True) as tx:
+        rows = tx.fetchall(
+            "SELECT attempt FROM quota_observations WHERE invocation_id = %s",
+            (uuid.UUID(invocation_id),),
+        )
+    return {row["attempt"] for row in rows}
+
+
+@pytest.mark.parametrize(
+    "addition",
+    [
+        pytest.param(
+            {
+                "quota_before": {
+                    "5h_bp": 1500,
+                    "5h_reset_ms": 1_800_000_000_000,
+                    "week_bp": 2500,
+                    "week_reset_ms": 1_900_000_000_000,
+                },
+                "quota_after": {
+                    "5h_bp": 1505,
+                    "5h_reset_ms": 1_800_000_000_000,
+                    "week_bp": 2500,
+                    "week_reset_ms": 1_900_000_000_000,
+                },
+            },
+            id="quota-readings-added",
+        ),
+        pytest.param({"concurrent_jobs": 7}, id="concurrent-jobs-added"),
+        pytest.param({"concurrent_jobs_ms": 7}, id="concurrent-jobs-ms-added"),
+    ],
+)
+def test_ad8_1_a_a_historical_replay_adding_raw_evidence_raises(llm_world, addition):
+    """AD8-1: the round-4 evidence hash covered the normalized quota columns'
+    source fields but not the RAW quota/concurrency payloads — after attempts 1
+    (quota-less) and 2 settle, a replay that ADDS quota readings to attempt 1's
+    exposed payload raised no Conflict and inserted a fabricated quota
+    observation. Field presence is evidence: the raw payload joins the hash."""
+    from microdrama.contracts.errors import Conflict as ContractConflict
+    from microdrama.llm.step import mirror_invocation_result
+
+    world = llm_world
+    _job_id, call, record, refused, success = _ad8_1_two_settled_attempts(
+        world, first_attempt_quota=False
+    )
+    assert _ad8_1_quota_attempts(world, call.invocation_id) == {2}, (
+        "attempt 1 settled without readings: no quota row of its own"
+    )
+    doctored = {**refused, **addition}
+    replay = {
+        "state": "DONE",
+        "attempts": [dict(entry) for entry in record.attempts],
+        "results": {"1": doctored, "2": success},
+        # the settling result replays byte-identically; only the historical
+        # payload gains evidence the settlement never saw
+        "result": success,
+    }
+    with pytest.raises(ContractConflict):
+        with world.db.transaction() as tx:
+            mirror_invocation_result(
+                tx, call.invocation_id, replay, success, success["structured_output_text"]
+            )
+    assert _ad8_1_quota_attempts(world, call.invocation_id) == {2}, (
+        "the fabricated attempt-1 observation was never inserted"
+    )
+
+
+def test_ad8_1_b_a_historical_replay_changing_quota_reset_timing_raises(llm_world):
+    """AD8-1: changing ONLY ``quota_after``'s reset timing passed silently —
+    the evidence hash ignored the raw payloads, and the quota row's
+    normalization (``reset(before) or reset(after)``) selected the unchanged
+    ``quota_before`` value, so no comparison ever saw the change. The raw
+    payload joins the hash: any reset-timing change is a Conflict."""
+    from microdrama.contracts.errors import Conflict as ContractConflict
+    from microdrama.llm.step import mirror_invocation_result
+
+    world = llm_world
+    _job_id, call, record, refused, success = _ad8_1_two_settled_attempts(
+        world, first_attempt_quota=True
+    )
+    assert _ad8_1_quota_attempts(world, call.invocation_id) == {1, 2}
+    doctored = {
+        **refused,
+        "quota_after": {
+            **refused["quota_after"],
+            "5h_reset_ms": 1_800_000_000_000 + 3_600_000,
+            "week_reset_ms": 1_900_000_000_000 + 3_600_000,
+        },
+    }
+    replay = {
+        "state": "DONE",
+        "attempts": [dict(entry) for entry in record.attempts],
+        "results": {"1": doctored, "2": success},
+        "result": success,
+    }
+    with pytest.raises(ContractConflict):
+        with world.db.transaction() as tx:
+            mirror_invocation_result(
+                tx, call.invocation_id, replay, success, success["structured_output_text"]
+            )
+    with world.db.transaction(readonly=True) as tx:
+        row = tx.fetchone(
+            "SELECT five_hour_reset_at_ms, week_reset_at_ms FROM quota_observations "
+            "WHERE invocation_id = %s AND attempt = 1",
+            (uuid.UUID(call.invocation_id),),
+        )
+    assert row["five_hour_reset_at_ms"] == 1_800_000_000_000, "the stored reading is untouched"
+    assert row["week_reset_at_ms"] == 1_900_000_000_000
+
+
+def test_ad8_1_c_an_identical_replay_with_raw_evidence_still_passes(llm_world):
+    """AD8-1 control: a byte-identical replay — both attempt payloads exposed
+    exactly as they settled, raw quota readings included — stays a no-op; the
+    pinning must not break legitimate replays."""
+    from microdrama.llm.step import mirror_invocation_result
+
+    world = llm_world
+    _job_id, call, record, refused, success = _ad8_1_two_settled_attempts(
+        world, first_attempt_quota=True
+    )
+    replay = {
+        "state": "DONE",
+        "attempts": [dict(entry) for entry in record.attempts],
+        "results": {"1": refused, "2": success},
+        "result": success,
+    }
+    with world.db.transaction() as tx:
+        mirror_invocation_result(
+            tx, call.invocation_id, replay, success, success["structured_output_text"]
+        )
+    assert world.invocation_row(call.logical_call_id)["outcome"] == "SUCCEEDED"
+
+
 # --- A0-D fix2 AD5-7: readmission preserves the refused attempt's quota ---------------------
 
 

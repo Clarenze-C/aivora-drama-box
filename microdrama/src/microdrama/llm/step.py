@@ -203,6 +203,11 @@ def clamp_retry_ms(retry_at_ms: Any, now: datetime) -> int:
 #: is evidence: the hash covers exactly the fields the payload carries, so a
 #: replay that changes — or removes — any of them conflicts, and a payload the
 #: record no longer exposes at all hashes differently from any payload.
+#: AD8-1: the RAW quota/concurrency payloads join the vocabulary — the round-4
+#: vocabulary stopped at their normalized derivatives' siblings, so adding
+#: readings to a previously quota-less payload (a fabricated observation) or
+#: changing ``quota_after``'s reset timing (normalized away by
+#: ``reset(before) or reset(after)``) replayed without a Conflict.
 _RESULT_EVIDENCE_FIELDS = (
     "outcome",
     "launched",
@@ -217,6 +222,10 @@ _RESULT_EVIDENCE_FIELDS = (
     "cost_estimate_microusd",
     "structured_output_text",
     "structured_output_sha256",
+    "quota_before",
+    "quota_after",
+    "concurrent_jobs",
+    "concurrent_jobs_ms",
 )
 
 
@@ -227,7 +236,9 @@ def _attempt_result_evidence(record: dict[str, Any], attempt: int) -> dict[str, 
     body — restricted to the evidence vocabulary. ``None`` when the record
     exposes no payload for the attempt; absence is evidence, so ``None`` hashes
     differently from any payload (an empty payload still differs: every field
-    absent)."""
+    absent). AD8-1: the vocabulary includes the raw quota/concurrency payloads,
+    so readings gained, changed or lost between settlements conflict — the
+    quota_observations normalization never sees the raw evidence alone."""
     exposed = record.get("results")
     payload = exposed.get(str(attempt)) if isinstance(exposed, dict) else None
     if not isinstance(payload, dict):
@@ -243,7 +254,8 @@ def _attempt_evidence_sha(entry: dict[str, Any], result_evidence: dict[str, Any]
     evidence, so a later settlement of another attempt replays identically,
     while any changed field (outcome, launched, refusal, timing — or, per
     AD7-2, the payload's identity, CLI version, usage availability, timing,
-    usage, cost or output, or the removal of any of them) is a conflict."""
+    usage, cost or output, or the removal of any of them; or, per AD8-1, the
+    raw quota/concurrency payloads, including their presence) is a conflict."""
     return hashlib.sha256(
         json.dumps(
             {"attempt": entry, "result": result_evidence},
@@ -385,7 +397,12 @@ def mirror_invocation_result(
     plus the payload the record exposes for that attempt (identity, CLI
     version, usage availability, timing, usage, cost, output) — so a
     historical replay below prior_max with a changed or removed payload field
-    is a Conflict too, never a silent pass through the quota-only path."""
+    is a Conflict too, never a silent pass through the quota-only path.
+    AD8-1: the pinned payload includes the RAW quota/concurrency evidence
+    (``quota_before``/``quota_after``/``concurrent_jobs``/``concurrent_jobs_ms``,
+    presence included), so readings a settlement never saw — or reset timing
+    normalized away by the quota-row reader — conflict before any quota
+    observation is written."""
     attempts = record.get("attempts") or []
     latest = attempts[-1] if attempts else {}
     number = int(latest.get("attempt") or 1)
