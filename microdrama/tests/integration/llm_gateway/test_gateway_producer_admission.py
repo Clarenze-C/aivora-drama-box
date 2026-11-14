@@ -157,3 +157,26 @@ def test_ad5_5_the_shim_emits_the_a0_r1_quota_field_names(gateway_factory):
             reading,
             result[reading],
         )
+
+
+@requires_systemd
+def test_ad5_7_status_exposes_every_attempts_result(gateway_factory):
+    """AD5-7: the status body must expose EVERY attempt's result — a later
+    settlement needs the historical evidence to recover quota observations a
+    missed poll never saw (round 1 exposed only the latest result)."""
+    gateway = gateway_factory()
+    invocation_id = accept_invocation(gateway.client, scenario="refused_quota_5h")
+    final = wait_for_state(gateway.client, invocation_id, ("REFUSED",), timeout=60)
+    assert final["state"] == "REFUSED"
+    # readmit to a second attempt that succeeds
+    status, body = gateway.client.post(
+        f"/v1/invocations/{invocation_id}/readmit", {"expected_prior_attempt": 1}
+    )
+    assert status == 202, body
+    final = wait_for_state(gateway.client, invocation_id, ("DONE",), timeout=60)
+    assert final["state"] == "DONE"
+    results = final.get("results") or {}
+    assert set(results) == {"1", "2"}, results
+    assert results["1"]["outcome"] == "REFUSED"
+    assert results["1"]["refusal_reason"] == "quota_5h"  # the scenario suffix
+    assert results["2"]["outcome"] == "SUCCEEDED"

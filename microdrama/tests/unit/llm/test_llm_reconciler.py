@@ -491,3 +491,116 @@ def test_ad13_pending_submit_with_gateway_unknown_goes_to_the_operator(llm_world
     assert [a.action for a in _reconciler(world).reconcile_due()] == ["UNKNOWN_OPERATOR"]
     assert world.op_row(job_id)["state"] == "UNKNOWN"
     assert world.job_row(job_id)["status"] == "NEEDS_RECONCILIATION"  # the operator's row
+
+
+# --- A0-D fix2 AD5-7: every settlement mirrors; AD5-4: recovery binds the identity ----------
+
+
+def test_ad5_7_a_refusal_settlement_mirrors_the_refusal_and_its_quota(llm_world):
+    """AD5-7: the reconciler's REFUSED branch settled the operation without a
+    mirror — the refusal evidence (and its quota readings) never reached the
+    invocation records."""
+    import uuid as uuid_mod
+
+    world = llm_world
+    job_id, call = _quarantined_job(world)
+    record = world.client.script[call.invocation_id]
+    refused = FakeLlmGatewayClient.succeeded_result(call.invocation_id, {"line": "x"})
+    refused.update(
+        {
+            "outcome": "REFUSED",
+            "launched": False,
+            "refusal_reason": "QUOTA_5H",
+            "retry_at_ms": 1,
+            "quota_before": {
+                "5h_bp": 4000,
+                "5h_reset_ms": 1_800_000_000_000,
+                "week_bp": 2500,
+                "week_reset_ms": 1_900_000_000_000,
+            },
+            "quota_after": {
+                "5h_bp": 4000,
+                "5h_reset_ms": 1_800_000_000_000,
+                "week_bp": 2500,
+                "week_reset_ms": 1_900_000_000_000,
+            },
+        }
+    )
+    record.state = "REFUSED"
+    record.result = refused
+    record.attempts = [
+        {"attempt": 1, "launched": False, "outcome": "REFUSED", "refusal_reason": "QUOTA_5H"}
+    ]
+    from microdrama.contracts.enums import Provenance
+
+    reconciler = LlmReconciler(
+        world.jobs, world.db, world.client, world.clock, provenance=Provenance.FAKE_SYNTHETIC
+    )
+    assert [a.action for a in reconciler.reconcile_due()] == ["REFUSED_PRELAUNCH_SETTLED"]
+    with world.db.transaction(readonly=True) as tx:
+        attempts = tx.fetchall(
+            "SELECT attempt, outcome, refusal_reason FROM llm_invocation_attempts "
+            "WHERE invocation_id = %s",
+            (uuid_mod.UUID(call.invocation_id),),
+        )
+        quotas = tx.fetchall(
+            "SELECT attempt, five_hour_before_bp FROM quota_observations WHERE invocation_id = %s",
+            (uuid_mod.UUID(call.invocation_id),),
+        )
+    assert [(a["attempt"], a["outcome"]) for a in attempts] == [(1, "REFUSED")]
+    assert [(q["attempt"], q["five_hour_before_bp"]) for q in quotas] == [(1, 4000)]
+
+
+def test_ad5_7_a_cancellation_settlement_mirrors_the_attempt(llm_world):
+    """AD5-7: the reconciler's CANCELLED branch settled without a mirror."""
+    import uuid as uuid_mod
+
+    world = llm_world
+    job_id, call = _quarantined_job(world)
+    record = world.client.script[call.invocation_id]
+    record.state = "CANCELLED"
+    record.result = {}
+    record.attempts = [{"attempt": 1, "launched": True, "outcome": "CANCELLED"}]
+    from microdrama.contracts.enums import Provenance
+
+    reconciler = LlmReconciler(
+        world.jobs, world.db, world.client, world.clock, provenance=Provenance.FAKE_SYNTHETIC
+    )
+    assert [a.action for a in reconciler.reconcile_due()] == ["CANCELLED_SETTLED"]
+    with world.db.transaction(readonly=True) as tx:
+        attempts = tx.fetchall(
+            "SELECT attempt, outcome FROM llm_invocation_attempts WHERE invocation_id = %s",
+            (uuid_mod.UUID(call.invocation_id),),
+        )
+    assert [(a["attempt"], a["outcome"]) for a in attempts] == [(1, "CANCELLED")]
+
+
+def test_ad5_4_recovery_binds_the_expected_identity(llm_world):
+    """AD5-4: the reconciler's DONE validation omitted the expected identity —
+    a result claiming someone else's identity was adopted as SUCCEEDED."""
+    world = llm_world
+    job_id, call = _quarantined_job(world)
+    record = world.client.script[call.invocation_id]
+    record.state = "DONE"
+    hijacked = FakeLlmGatewayClient.succeeded_result(
+        call.invocation_id, {"line": "mine", "confidence": 0.5}
+    )
+    hijacked["policy_identity"] = "sha256:someone-else"
+    record.result = hijacked
+    record.attempts = [{"attempt": 1, "launched": True, "outcome": "SUCCEEDED"}]
+    from microdrama.contracts.enums import Provenance
+
+    reconciler = LlmReconciler(
+        world.jobs,
+        world.db,
+        world.client,
+        world.clock,
+        provenance=Provenance.FAKE_SYNTHETIC,
+        expected_policy_identity="fake-identity",
+    )
+    assert [a.action for a in reconciler.reconcile_due()] == ["DONE_SETTLED"]
+    op = world.op_row(job_id)
+    assert op["state"] == "FAILED"
+    assert op["last_result"]["error_code"] == "INVALID_OUTPUT"
+    invocation = world.invocation_row(call.logical_call_id)
+    assert invocation["structured_output_text"] is None

@@ -14,7 +14,11 @@ from microdrama.llm.gateway_client import GatewayApiError, GatewayTransportError
 
 @dataclass
 class FakeGatewayRecord:
-    """One scripted invocation: its current state and result payload."""
+    """One scripted invocation: its current state and result payload.
+
+    AD5-7: ``results`` mirrors the gateway's per-attempt result exposure (keyed
+    by attempt number as strings); the mirror harvests quota observations from
+    every entry a settlement did not itself carry."""
 
     invocation_id: str
     state: str = "ACCEPTED"
@@ -23,6 +27,7 @@ class FakeGatewayRecord:
         default_factory=lambda: [{"attempt": 1, "launched": False}]
     )
     request_text: str | None = None
+    results: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
 class FakeLlmGatewayClient:
@@ -94,11 +99,18 @@ class FakeLlmGatewayClient:
             record.request_text = request_text
         elif record.request_text != request_text:
             raise GatewayApiError(409, "REQUEST_HASH_CONFLICT")
-        return {
+        # the real gateway's accept returns the full current record on a
+        # replay (state/attempts/result/results) — the readmit path mirrors
+        # the refusal settlement from it (AD5-7)
+        body: dict[str, Any] = {
             "status": 202,
             "state": record.state,
             "attempts": list(record.attempts),
+            "results": dict(record.results),
         }
+        if record.result:
+            body["result"] = dict(record.result)
+        return body
 
     def readmit(self, invocation_id: str, expected_prior_attempt: int) -> dict[str, Any]:
         self.calls.append(("readmit", invocation_id))
@@ -125,6 +137,7 @@ class FakeLlmGatewayClient:
         body: dict[str, Any] = {
             "state": record.state,
             "attempts": list(record.attempts),
+            "results": dict(record.results),
         }
         if record.result:
             body["result"] = dict(record.result)

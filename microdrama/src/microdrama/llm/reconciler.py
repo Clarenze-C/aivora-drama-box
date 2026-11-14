@@ -34,7 +34,6 @@ Row by row (operation state × gateway answer):
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 from dataclasses import dataclass
 from typing import Any
@@ -64,6 +63,7 @@ from microdrama.llm.step import (
     _REFUSAL_TO_DEFER,
     POLL_AFTER_MS,
     clamp_retry_ms,
+    frozen_schema_text,
     mirror_invocation_result,
 )
 from microdrama.persistence import Database
@@ -99,6 +99,7 @@ class LlmReconciler:
         worker_id: str = RECONCILER_WORKER_ID,
         lease_ms: int = RECONCILER_LEASE_MS,
         provenance: Provenance = Provenance.LIVE_PROVIDER,
+        expected_policy_identity: str | None = None,
     ) -> None:
         self._jobs = jobs
         self._db = db
@@ -107,6 +108,7 @@ class LlmReconciler:
         self._worker_id = worker_id
         self._lease_ms = lease_ms
         self._provenance = provenance
+        self._expected_policy_identity = expected_policy_identity
 
     # -- discovery ---------------------------------------------------------------------------
 
@@ -270,7 +272,9 @@ class LlmReconciler:
             reason = str(result.get("refusal_reason") or "QUOTA_UNREADABLE")
             retry_ms = clamp_retry_ms(result.get("retry_at_ms"), self._clock.now())
             # AD-4: the deferral keeps the gateway's quota timing (clamped),
-            # applied under the reconciler's lease with attempt accounting intact
+            # applied under the reconciler's lease with attempt accounting intact.
+            # AD5-7: the refusal settlement is MIRRORED — the attempt row and
+            # its quota readings reach the invocation records
             self._fenced(
                 op,
                 ProviderOperationState.REFUSED_PRELAUNCH,
@@ -278,14 +282,21 @@ class LlmReconciler:
                 launched=False,
                 refusal_reason=reason,
                 retry_after_ms=retry_ms,
+                mirror=lambda tx: mirror_invocation_result(tx, invocation_id, record, result, None),
             )
             return ReconcileAction(
                 op["job_id"], invocation_id, state.value, gateway_state, "REFUSED_PRELAUNCH_SETTLED"
             )
         if gateway_state == "CANCELLED":
             # the handler's §5.1 replay raises Failed("CANCELLED"); the
-            # reconciler applies the same outcome under its own lease (AD-4)
-            self._fenced(op, ProviderOperationState.CANCELLED, Failed(error_code="CANCELLED"))
+            # reconciler applies the same outcome under its own lease (AD-4).
+            # AD5-7: the cancellation settlement is mirrored too
+            self._fenced(
+                op,
+                ProviderOperationState.CANCELLED,
+                Failed(error_code="CANCELLED"),
+                mirror=lambda tx: mirror_invocation_result(tx, invocation_id, record, result, None),
+            )
             return ReconcileAction(
                 op["job_id"], invocation_id, state.value, gateway_state, "CANCELLED_SETTLED"
             )
@@ -309,7 +320,8 @@ class LlmReconciler:
                 result,
                 invocation_id=invocation_id,
                 attempt=int(latest.get("attempt") or 1),
-                schema_text=self._frozen_schema_text(invocation_id),
+                schema_text=frozen_schema_text(self._db, invocation_id),
+                expected_policy_identity=self._expected_policy_identity,
             )
             if violation is not None:
                 target = ProviderOperationState.FAILED
@@ -331,24 +343,6 @@ class LlmReconciler:
         return ReconcileAction(op["job_id"], invocation_id, state.value, gateway_state, "NO_CHANGE")
 
     # -- helpers ---------------------------------------------------------------------------------
-
-    def _frozen_schema_text(self, invocation_id: str) -> str | None:
-        """The frozen call's schema text for this invocation (§5.6: it is
-        persisted as canonical text inside frozen_call_text)."""
-        try:
-            with self._db.transaction(readonly=True) as tx:
-                row = tx.fetchone(
-                    "SELECT frozen_call_text FROM llm_invocations WHERE invocation_id = %s",
-                    (UUID(invocation_id),),
-                )
-        except ValueError:
-            return None
-        if row is None:
-            return None
-        try:
-            return json.loads(row["frozen_call_text"]).get("schema_text") or None
-        except (ValueError, TypeError):
-            return None
 
     def _fenced(
         self,

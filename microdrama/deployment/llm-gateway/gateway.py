@@ -758,20 +758,36 @@ class LlmGateway:
         if not ledger.exists():
             if ledger.tombstone_path().is_file():
                 tomb = json.loads(ledger.tombstone_path().read_bytes())
-                return {"state": tomb["final_state"], "attempts": tomb["attempts"], "pruned": True}
+                return {
+                    "state": tomb["final_state"],
+                    "attempts": tomb["attempts"],
+                    "results": tomb.get("results", {}),
+                    "pruned": True,
+                }
             raise GatewayError(404, "NOT_FOUND", f"invocation {invocation_id} was never accepted")
         state = ledger.read()
         attempts = list(state.get("attempts", []))
         result = None
+        results: dict[str, Any] = {}
         for attempt in reversed(attempts):
-            result = ledger.read_result(attempt["attempt"])
-            if result is not None:
-                break
+            number = attempt.get("attempt")
+            if not isinstance(number, int):
+                continue
+            payload = ledger.read_result(number)
+            if payload is None:
+                continue
+            # AD5-7: expose EVERY attempt's result — a later settlement needs
+            # the historical evidence to recover observations a missed poll
+            # never saw
+            results[str(number)] = payload
+            if result is None:
+                result = payload
         body: dict[str, Any] = {
             "state": state["state"],
             "attempts": [
                 {k: v for k, v in attempt.items() if k != "result"} for attempt in attempts
             ],
+            "results": results,
         }
         if result is not None:
             body["result"] = result
@@ -1296,6 +1312,15 @@ class LlmGateway:
                     "request_hash": state["request_hash"],
                     "final_state": state["state"],
                     "attempts": state.get("attempts", []),
+                    # AD5-7: the historical results survive pruning (status
+                    # exposes them from the tombstone)
+                    "results": {
+                        str(a.get("attempt")): payload
+                        for a in reversed(state.get("attempts", []))
+                        if isinstance(a.get("attempt"), int)
+                        and (payload := self.ledger(state["invocation_id"]).read_result(a["attempt"]))
+                        is not None
+                    },
                     "pruned_at_ms": now,
                 }
                 atomic_write(

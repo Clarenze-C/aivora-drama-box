@@ -189,3 +189,186 @@ def test_ad11_a_completion_race_settles_the_operation_and_discards_content(llm_w
     assert invocation["structured_output_text"] is None
     assert invocation["cost_estimate_microusd"] == 1250
     assert adopt_confirmed_cancels(world.db, world.client, clock=world.clock) == 0
+
+
+# --- A0-D fix2 AD5-4/AD5-7/AD5-8: validated, mirrored, unstranded adoption ------------------
+
+
+def _cancel_and_deliver(world, job_id):
+    world.jobs.cancel(job_id, reason="operator stopped the run")
+    dispatcher = OutboxDispatcher(
+        world.db,
+        transport="llm_gateway_cancel",
+        publish=route_llm_cancel(world.client, lambda event: None),
+    )
+    assert dispatcher.dispatch_pending() >= 1
+
+
+def test_ad5_4_adoption_validates_before_adopting_a_bare_success(llm_world):
+    """AD5-4: the adoption chose success solely from ``outcome`` — a probe
+    adopting ``{"outcome": "SUCCEEDED"}`` (no envelope, output or hash) settled
+    SUCCEEDED without ever calling the shared validator."""
+    world = llm_world
+    job_id, call = _submitted_job(world)
+    record = world.client.script[call.invocation_id]
+    record.state = "DONE"
+    record.result = {"outcome": "SUCCEEDED"}  # a bare success: no envelope at all
+    record.attempts = [{"attempt": 1, "launched": True}]
+    _cancel_and_deliver(world, job_id)
+    assert (
+        adopt_confirmed_cancels(
+            world.db, world.client, clock=world.clock, expected_policy_identity="fake-identity"
+        )
+        == 1
+    )
+    op = world.op_row(job_id)
+    assert op["state"] == "FAILED" and op["last_result"]["error_code"] == "INVALID_OUTPUT"
+    invocation = world.invocation_row(call.logical_call_id)
+    assert invocation["structured_output_text"] is None  # nothing was adopted
+
+
+def test_ad5_7_cancellation_adoption_mirrors_the_attempt_and_its_quota(llm_world):
+    """AD5-7: the CANCELLED adoption set ``mirror=None`` — the settled attempt
+    (and the metering its result carried) never reached the records."""
+    import uuid as uuid_mod
+
+    world = llm_world
+    job_id, call = _submitted_job(world)
+    record = world.client.script[call.invocation_id]
+    cancelled_result = FakeLlmGatewayClient.succeeded_result(call.invocation_id, {"line": "x"})
+    cancelled_result.update(
+        {
+            "outcome": "CANCELLED",
+            "quota_before": {
+                "5h_bp": 500,
+                "5h_reset_ms": 1_800_000_000_000,
+                "week_bp": 100,
+                "week_reset_ms": 1_900_000_000_000,
+            },
+            "quota_after": {
+                "5h_bp": 510,
+                "5h_reset_ms": 1_800_000_000_000,
+                "week_bp": 110,
+                "week_reset_ms": 1_900_000_000_000,
+            },
+        }
+    )
+    record.state = "CANCELLED"
+    record.result = cancelled_result
+    record.attempts = [{"attempt": 1, "launched": True, "outcome": "CANCELLED"}]
+    _cancel_and_deliver(world, job_id)
+    assert (
+        adopt_confirmed_cancels(
+            world.db, world.client, clock=world.clock, expected_policy_identity="fake-identity"
+        )
+        == 1
+    )
+    assert world.op_row(job_id)["state"] == "CANCELLED"
+    with world.db.transaction(readonly=True) as tx:
+        attempts = tx.fetchall(
+            "SELECT attempt, outcome FROM llm_invocation_attempts WHERE invocation_id = %s",
+            (uuid_mod.UUID(call.invocation_id),),
+        )
+        quotas = tx.fetchall(
+            "SELECT attempt, five_hour_before_bp FROM quota_observations WHERE invocation_id = %s",
+            (uuid_mod.UUID(call.invocation_id),),
+        )
+    assert [(a["attempt"], a["outcome"]) for a in attempts] == [(1, "CANCELLED")]
+    assert [(q["attempt"], q["five_hour_before_bp"]) for q in quotas] == [(1, 500)]
+
+
+# --- A0-D fix2 AD5-8: pending-submit cancellation races are never stranded -------------------
+
+
+def _pending_submit_job(world):
+    """A cancelled job whose operation is still PENDING_SUBMIT (the submit POST
+    may or may not have reached the gateway — the ack was lost)."""
+    from microdrama.llm.gateway_client import GatewayTransportError
+
+    job_id = world.enqueue_llm_job()
+    call = world.call_for(job_id)
+    world.client.script_invocation(call.invocation_id, state="ACCEPTED")
+    inner = world.client
+
+    class LostAck:
+        def accept(self, invocation_id, request_text):
+            inner.accept(invocation_id, request_text)
+            raise GatewayTransportError("the acknowledgement was lost", not_sent=False)
+
+        def get_status(self, invocation_id):
+            raise GatewayTransportError("the bounded GET is unreachable", not_sent=False)
+
+        def __getattr__(self, name):
+            return getattr(inner, name)
+
+    world.step._client = LostAck()
+    world.runtime(make_llm_handler(world)).run_cycle()
+    assert world.op_row(job_id)["state"] == "PENDING_SUBMIT"
+    world.step._client = inner
+    # the operator cancels while the mid-step worker still holds the job (the
+    # window before the janitor quarantines the expired lease), as in AD-3
+    with world.db.transaction() as tx:
+        tx.execute(
+            "UPDATE jobs SET status = 'RUNNING', lease_owner = 'worker-1', "
+            "lease_expires_at = now() + interval '5 minutes' WHERE id = %s",
+            (job_id,),
+        )
+    _cancel_and_deliver(world, job_id)
+    return job_id, call
+
+
+def test_ad5_8_a_launched_cancel_ack_loss_settles_through_submission(llm_world):
+    """AD5-8: the gateway CANCELLED a launched attempt, but the op sat at
+    PENDING_SUBMIT — round 1 skipped it forever (§5.5(4) guarded the direct
+    edge), leaving the cancelled job's blocking operation stranded."""
+    world = llm_world
+    job_id, call = _pending_submit_job(world)
+    record = world.client.script[call.invocation_id]
+    record.state = "CANCELLED"
+    record.attempts = [{"attempt": 1, "launched": True, "outcome": "CANCELLED"}]
+    assert adopt_confirmed_cancels(world.db, world.client, clock=world.clock) == 1
+    assert world.op_row(job_id)["state"] == "CANCELLED"  # settled, not stranded
+    assert world.job_row(job_id)["status"] == "CANCELLED"
+    assert adopt_confirmed_cancels(world.db, world.client, clock=world.clock) == 0
+
+
+def test_ad5_8_b_a_pending_submit_completion_race_settles(llm_world):
+    """AD5-8: the lost-ack POST actually reached the gateway and the call
+    completed before the cancel — the adoption settles the DONE answer through
+    the legal submission transition; content stays discarded."""
+    world = llm_world
+    job_id, call = _pending_submit_job(world)
+    record = world.client.script[call.invocation_id]
+    record.state = "DONE"
+    record.result = FakeLlmGatewayClient.succeeded_result(
+        call.invocation_id, {"line": "done anyway", "confidence": 0.5}
+    )
+    record.attempts = [{"attempt": 1, "launched": True, "outcome": "SUCCEEDED"}]
+    assert (
+        adopt_confirmed_cancels(
+            world.db, world.client, clock=world.clock, expected_policy_identity="fake-identity"
+        )
+        == 1
+    )
+    op = world.op_row(job_id)
+    assert op["state"] == "SUCCEEDED" and op["external_id"] == call.invocation_id
+    invocation = world.invocation_row(call.logical_call_id)
+    assert invocation["structured_output_text"] is None  # content discarded
+    assert invocation["cost_estimate_microusd"] == 1250  # metering kept
+
+
+def test_ad5_8_c_a_pending_submit_refusal_settles(llm_world):
+    """AD5-8: the lost-ack POST was refused at admission — the adoption settles
+    REFUSED_PRELAUNCH through SUBMITTED with its evidence."""
+    world = llm_world
+    job_id, call = _pending_submit_job(world)
+    record = world.client.script[call.invocation_id]
+    record.state = "REFUSED"
+    record.result = {"outcome": "REFUSED", "launched": False, "refusal_reason": "QUOTA_5H"}
+    record.attempts = [
+        {"attempt": 1, "launched": False, "outcome": "REFUSED", "refusal_reason": "QUOTA_5H"}
+    ]
+    assert adopt_confirmed_cancels(world.db, world.client, clock=world.clock) == 1
+    op = world.op_row(job_id)
+    assert op["state"] == "REFUSED_PRELAUNCH"
+    assert op["last_result"]["refusal_reason"] == "QUOTA_5H"

@@ -553,11 +553,13 @@ def test_ad10_every_settled_attempt_and_its_quota_observation_are_persisted(llm_
         (3, "SUCCEEDED"),
     ]
     assert attempts[0]["refusal_reason"] == "QUOTA_5H" and attempts[0]["launched"] is False
-    # one quota observation per attempt whose settlement carried readings
-    # (attempts 2 and 3: the initial submit readmitted before any observation)
-    assert [q["attempt"] for q in quotas] == [2, 3]
+    # one quota observation per attempt whose settlement carried readings.
+    # AD5-7: attempt 1's refusal quota is preserved too (the submit path
+    # mirrors the refusal settlement before readmitting — round 1 lost it and
+    # this test wrongly accepted three attempts with two quota rows)
+    assert [q["attempt"] for q in quotas] == [1, 2, 3]
     assert quotas[0]["five_hour_before_bp"] == 1000
-    assert quotas[1]["five_hour_after_bp"] == 1200
+    assert quotas[2]["five_hour_after_bp"] == 1200
     assert all(q["unreadable"] is False and q["uncertainty"] == [] for q in quotas)
 
 
@@ -798,3 +800,159 @@ def test_ad5_9_red_health_refuses_a_rearm_without_touching_the_settled_op(llm_wo
     assert job["status"] == "FAILED" and job["error_code"] == "LLM_GATEWAY_UNHEALTHY"
     assert world.op_row(job_id)["state"] == "REFUSED_PRELAUNCH"  # untouched
     assert ("readmit", call.invocation_id) not in world.client.calls[-2:]
+
+
+# --- A0-D fix2 AD5-6: conflicting result and quota replays ----------------------------------
+
+
+def _settled_invocation(world, output):
+    """Submit → RUNNING → DONE(SUCCEEDED): one mirrored settlement."""
+    job_id = world.enqueue_llm_job()
+    call = world.call_for(job_id)
+    record = world.client.script_invocation(call.invocation_id, state="RUNNING")
+    runtime = world.runtime(make_llm_handler(world))
+    runtime.run_cycle()  # SUBMITTED → RUNNING
+    record.state = "DONE"
+    record.result = FakeLlmGatewayClient.succeeded_result(call.invocation_id, output)
+    record.attempts = [{"attempt": 1, "launched": True, "outcome": "SUCCEEDED"}]
+    world.clock.advance(ms=5_000)
+    runtime.run_cycle()
+    assert world.job_row(job_id)["status"] == "SUCCEEDED"
+    return job_id, call, record
+
+
+def test_ad5_6_a_conflicting_result_replay_raises(llm_world):
+    """AD5-6: unchanged attempt metadata but a changed output/hash must raise
+    Conflict — round 1 silently replaced the invocation's result."""
+    from microdrama.contracts.errors import Conflict as ContractConflict
+    from microdrama.llm.step import mirror_invocation_result
+
+    world = llm_world
+    job_id, call, record = _settled_invocation(world, {"line": "one", "confidence": 0.5})
+    tampered = FakeLlmGatewayClient.succeeded_result(call.invocation_id, {"line": "two"})
+    with pytest.raises(ContractConflict):
+        with world.db.transaction() as tx:
+            mirror_invocation_result(
+                tx,
+                call.invocation_id,
+                {"state": "DONE", "attempts": list(record.attempts)},
+                tampered,
+                tampered["structured_output_text"],
+            )
+    # the stored evidence is untouched
+    assert (
+        world.invocation_row(call.logical_call_id)["structured_output_text"]
+        == (record.result["structured_output_text"])
+    )
+
+
+def test_ad5_6_b_a_conflicting_quota_replay_raises(llm_world):
+    """AD5-6: a changed quota for the same attempt is a Conflict too — round 1
+    kept the OLD quota row (ON CONFLICT DO NOTHING) while the result changed."""
+    from microdrama.contracts.errors import Conflict as ContractConflict
+    from microdrama.llm.step import mirror_invocation_result
+
+    world = llm_world
+    quota = {
+        "5h_bp": 1000,
+        "5h_reset_ms": 1_800_000_000_000,
+        "week_bp": 2500,
+        "week_reset_ms": 1_900_000_000_000,
+    }
+    job_id = world.enqueue_llm_job()
+    call = world.call_for(job_id)
+    record = world.client.script_invocation(call.invocation_id, state="RUNNING")
+    runtime = world.runtime(make_llm_handler(world))
+    runtime.run_cycle()
+    result = FakeLlmGatewayClient.succeeded_result(call.invocation_id, {"line": "q"})
+    result["quota_before"] = dict(quota)
+    result["quota_after"] = {**quota, "5h_bp": 1010}
+    record.state = "DONE"
+    record.result = result
+    record.attempts = [{"attempt": 1, "launched": True, "outcome": "SUCCEEDED"}]
+    world.clock.advance(ms=5_000)
+    runtime.run_cycle()
+    # the same attempt, the same output, DIFFERENT quota readings
+    tampered_quota = {**result, "quota_after": {**quota, "5h_bp": 9999}}
+    with pytest.raises(ContractConflict):
+        with world.db.transaction() as tx:
+            mirror_invocation_result(
+                tx,
+                call.invocation_id,
+                {"state": "DONE", "attempts": list(record.attempts)},
+                tampered_quota,
+                result["structured_output_text"],
+            )
+
+
+def test_ad5_6_c_a_distinct_later_attempt_supersedes_the_invocation_result(llm_world):
+    """AD5-6: a genuinely later attempt may supersede the invocation-level
+    mirror — conflict detection must not freeze the first result forever."""
+    from microdrama.llm.step import mirror_invocation_result
+
+    world = llm_world
+    job_id, call, record = _settled_invocation(world, {"line": "one"})
+    later = FakeLlmGatewayClient.succeeded_result(call.invocation_id, {"line": "two"})
+    later["attempt"] = 2
+    with world.db.transaction() as tx:
+        mirror_invocation_result(
+            tx,
+            call.invocation_id,
+            {
+                "state": "DONE",
+                "attempts": [
+                    record.attempts[0],
+                    {"attempt": 2, "launched": True, "outcome": "SUCCEEDED"},
+                ],
+            },
+            later,
+            later["structured_output_text"],
+        )
+    invocation = world.invocation_row(call.logical_call_id)
+    assert invocation["structured_output_text"] == later["structured_output_text"]
+    with world.db.transaction(readonly=True) as tx:
+        rows = tx.fetchall(
+            "SELECT attempt FROM llm_invocation_attempts WHERE invocation_id = %s ORDER BY attempt",
+            (uuid.UUID(call.invocation_id),),
+        )
+    assert [r["attempt"] for r in rows] == [1, 2]
+
+
+# --- A0-D fix2 AD5-7: readmission preserves the refused attempt's quota ---------------------
+
+
+def test_ad5_7_readmit_preserves_the_refused_attempts_quota(llm_world):
+    """AD5-7: the submit path readmits a refused invocation without mirroring
+    its settlement — the refused attempt's quota observation was lost (the
+    round-1 test accepted three attempts but only two quota rows)."""
+    world = llm_world
+    job_id = world.enqueue_llm_job()
+    call = world.call_for(job_id)
+    quota = {
+        "5h_bp": 3000,
+        "5h_reset_ms": 1_800_000_000_000,
+        "week_bp": 2500,
+        "week_reset_ms": 1_900_000_000_000,
+    }
+    refused = FakeLlmGatewayClient.succeeded_result(call.invocation_id, _output(call))
+    refused.update(
+        {
+            "outcome": "REFUSED",
+            "launched": False,
+            "refusal_reason": "QUOTA_5H",
+            "retry_at_ms": 1,
+            "quota_before": dict(quota),
+            "quota_after": dict(quota),
+        }
+    )
+    record = world.client.script_invocation(call.invocation_id, state="REFUSED", result=refused)
+    record.attempts = [
+        {"attempt": 1, "launched": False, "outcome": "REFUSED", "refusal_reason": "QUOTA_5H"}
+    ]
+    world.runtime(make_llm_handler(world)).run_cycle()  # submit → readmit → SUBMITTED
+    with world.db.transaction(readonly=True) as tx:
+        rows = tx.fetchall(
+            "SELECT attempt, five_hour_before_bp FROM quota_observations WHERE invocation_id = %s",
+            (uuid.UUID(call.invocation_id),),
+        )
+    assert [(r["attempt"], r["five_hour_before_bp"]) for r in rows] == [(1, 3000)]

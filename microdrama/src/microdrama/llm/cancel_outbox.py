@@ -31,7 +31,8 @@ from microdrama.llm.gateway_client import (
     GatewayTransportError,
     LlmGatewayClient,
 )
-from microdrama.llm.step import mirror_invocation_result
+from microdrama.llm.result_validation import validate_gateway_result
+from microdrama.llm.step import frozen_schema_text, mirror_invocation_result
 from microdrama.persistence import Database
 
 CANCEL_EVENT_TYPE = "llm.cancel_requested"
@@ -65,12 +66,43 @@ def route_llm_cancel(
     return publish
 
 
+def _validated_adoption_result(
+    db: Database,
+    invocation_id: str,
+    record: dict,
+    result: dict,
+    *,
+    expected_policy_identity: str | None,
+) -> tuple[ProviderOperationState, str | None, dict]:
+    """AD5-4: an adopted DONE answer is validated against the SAME envelope,
+    integrity, frozen-schema and identity rules as normal adoption — a bare
+    ``{"outcome": "SUCCEEDED"}`` probe settles FAILED/INVALID_OUTPUT, never an
+    adopted success. Returns (target, error_code, mirror_result)."""
+    attempts = record.get("attempts") or []
+    latest = attempts[-1] if attempts else {}
+    violation = validate_gateway_result(
+        result,
+        invocation_id=invocation_id,
+        attempt=int(latest.get("attempt") or 1),
+        schema_text=frozen_schema_text(db, invocation_id),
+        expected_policy_identity=expected_policy_identity,
+    )
+    if violation is not None:
+        # nothing of an invalid result is adoptable evidence
+        return ProviderOperationState.FAILED, "INVALID_OUTPUT", {"outcome": "INVALID_OUTPUT"}
+    outcome = str(result.get("outcome") or "")
+    if outcome == "SUCCEEDED":
+        return ProviderOperationState.SUCCEEDED, None, result
+    return ProviderOperationState.FAILED, outcome or "LLM_FAILED", result
+
+
 def adopt_confirmed_cancels(
     db: Database,
     client: LlmGatewayClient,
     *,
     clock: Clock,
     provenance: Provenance = Provenance.LIVE_PROVIDER,
+    expected_policy_identity: str | None = None,
 ) -> int:
     """Settle in-flight operations whose cancellation the gateway has answered
     (§5.4: CANCELLED is recorded only after the gateway confirms).
@@ -80,6 +112,13 @@ def adopt_confirmed_cancels(
     arrived). Every authoritative terminal answer is reconciled: the job stays
     cancelled, the operation settles to what actually happened (content output
     discarded — metering only), and nothing is left in flight forever.
+
+    A0-D fix2 AD5-4 — every adopted DONE/CANCELLED result is validated (the
+    shared envelope/identity/schema rules) before anything is settled or
+    mirrored. AD5-7 — every settlement mirrors its attempt evidence and quota.
+    AD5-8 — a PENDING_SUBMIT operation whose POST the gateway provably received
+    advances through the legal SUBMITTED transition first, so a lost
+    acknowledgement can never strand the cancelled job's blocking operation.
     Returns how many operations were adopted; unreachable gateways and
     not-yet-terminal invocations are retried on the next pass."""
     with db.transaction(readonly=True) as tx:
@@ -100,74 +139,101 @@ def adopt_confirmed_cancels(
             continue  # the gateway is unreachable: retried on the next pass
         gateway_state = (record or {}).get("state")
         result = (record or {}).get("result") or {}
+        attempts = record.get("attempts") or []
         pending_submit = row["state"] == ProviderOperationState.PENDING_SUBMIT.value
+
+        def settle(
+            target: ProviderOperationState,
+            *,
+            error_code: str | None = None,
+            launched: bool | None = None,
+            refusal_reason: str | None = None,
+            mirror_result: dict | None = None,
+            _operation_id=row["operation_id"],
+            _invocation_id=invocation_id,
+            _record=record,
+            _pending_submit=pending_submit,
+            _provenance=provenance,
+        ) -> bool:
+            """Record the terminal answer (through SUBMITTED when the gateway
+            provably received a POST we never saw acknowledged — AD5-8), then
+            mirror the settlement's evidence (AD5-7). False when another
+            writer settled the operation first."""
+            with db.transaction() as tx:
+                try:
+                    if _pending_submit:
+                        provider_ops.record_result(
+                            tx,
+                            _operation_id,
+                            ProviderOperationResult(
+                                operation_id=_operation_id,
+                                state=ProviderOperationState.SUBMITTED,
+                                external_id=_invocation_id,
+                                provenance=_provenance,
+                            ),
+                            now=clock.now(),
+                        )
+                    provider_ops.record_result(
+                        tx,
+                        _operation_id,
+                        ProviderOperationResult(
+                            operation_id=_operation_id,
+                            state=target,
+                            external_id=_invocation_id,
+                            error_code=error_code,
+                            launched=launched,
+                            refusal_reason=refusal_reason,
+                            provenance=_provenance,
+                        ),
+                        now=clock.now(),
+                    )
+                except InvalidTransition:
+                    return False  # another writer settled it first
+                if mirror_result is not None:
+                    mirror_invocation_result(tx, _invocation_id, _record, mirror_result, None)
+            return True
+
         if gateway_state == "CANCELLED":
-            if pending_submit and any(
-                bool(a.get("launched")) for a in record.get("attempts") or []
-            ):
-                # §5.5(4): PENDING_SUBMIT -> CANCELLED needs gateway evidence
-                # that no attempt launched; a launched attempt belongs to
-                # reconciliation
-                continue
-            operation_result = ProviderOperationResult(
-                operation_id=row["operation_id"],
-                state=ProviderOperationState.CANCELLED,
-                external_id=invocation_id,
-                launched=False if pending_submit else None,
-                provenance=provenance,
+            if pending_submit and not any(bool(a.get("launched")) for a in attempts):
+                # §5.5(4): the direct kind-limited edge, with launched=false
+                # evidence; nothing launched, so there is no metering to mirror
+                if settle(
+                    ProviderOperationState.CANCELLED,
+                    launched=False,
+                    mirror_result={},
+                ):
+                    adopted += 1
+            else:
+                # SUBMITTED/RUNNING, or a PENDING_SUBMIT whose lost POST the
+                # gateway provably received and launched (AD5-8: settle through
+                # SUBMITTED, never stranded); the attempt entry and any metering
+                # the cancelled result carried are mirrored (AD5-7)
+                mirror_payload = result if isinstance(result, dict) and result else {}
+                if settle(ProviderOperationState.CANCELLED, mirror_result=mirror_payload):
+                    adopted += 1
+        elif gateway_state == "DONE":
+            # the completion race: settle to what actually happened (validated,
+            # AD5-4); the job is terminal (CANCELLED), so the content output is
+            # discarded and only the metering evidence is kept (AD5-7)
+            target, error_code, mirror_result = _validated_adoption_result(
+                db,
+                invocation_id,
+                record,
+                result,
+                expected_policy_identity=expected_policy_identity,
             )
-            mirror = None
-        elif gateway_state == "DONE" and not pending_submit:
-            # the completion race: settle to what actually happened; the job is
-            # terminal (CANCELLED), so the content output is discarded and only
-            # the metering evidence is kept
-            outcome = str(result.get("outcome") or "")
-            target = (
-                ProviderOperationState.SUCCEEDED
-                if outcome == "SUCCEEDED"
-                else ProviderOperationState.FAILED
-            )
-            operation_result = ProviderOperationResult(
-                operation_id=row["operation_id"],
-                state=target,
-                external_id=invocation_id,
-                error_code=None
-                if target is ProviderOperationState.SUCCEEDED
-                else (outcome or "LLM_FAILED"),
-                provenance=provenance,
-            )
-
-            def mirror(
-                tx,
-                *,
-                _invocation_id=invocation_id,
-                _record=record,
-                _result=result,  # noqa: ANN001, ANN003
-            ) -> None:
-                mirror_invocation_result(tx, _invocation_id, _record, _result, None)
-
-        elif gateway_state == "REFUSED" and not pending_submit:
-            operation_result = ProviderOperationResult(
-                operation_id=row["operation_id"],
-                state=ProviderOperationState.REFUSED_PRELAUNCH,
-                external_id=invocation_id,
+            if settle(target, error_code=error_code, mirror_result=mirror_result):
+                adopted += 1
+        elif gateway_state == "REFUSED":
+            if settle(
+                ProviderOperationState.REFUSED_PRELAUNCH,
                 launched=False,
                 refusal_reason=str(result.get("refusal_reason") or "QUOTA_UNREADABLE"),
-                provenance=provenance,
-            )
-            mirror = None
+                mirror_result=result if result else {},
+            ):
+                adopted += 1
         else:
             continue  # no authoritative terminal answer yet
-        with db.transaction() as tx:
-            try:
-                provider_ops.record_result(
-                    tx, row["operation_id"], operation_result, now=clock.now()
-                )
-            except InvalidTransition:
-                continue  # another writer settled it first
-            if mirror is not None:
-                mirror(tx)
-        adopted += 1
     return adopted
 
 

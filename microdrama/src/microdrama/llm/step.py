@@ -256,6 +256,53 @@ def _quota_observation_values(result: dict[str, Any]) -> tuple | None:
     )
 
 
+#: quota_observations columns in insert order (AD5-6 compare-before-mutate)
+_QUOTA_COLUMNS = (
+    "five_hour_before_bp",
+    "five_hour_after_bp",
+    "five_hour_reset_at_ms",
+    "week_before_bp",
+    "week_after_bp",
+    "week_reset_at_ms",
+    "unreadable",
+    "concurrent_jobs_ms",
+)
+
+
+def _record_quota_observation(tx, invocation_id: str, attempt: int, result: dict[str, Any]) -> None:
+    """One quota observation for one (invocation, attempt), compare-before-
+    mutate (AD5-6): an identical replay is a no-op, a conflicting replay is a
+    Conflict — never a silent DO NOTHING that keeps stale evidence."""
+    quota_values = _quota_observation_values(result)
+    if quota_values is None:
+        return
+    *readings, uncertainty = quota_values
+    existing = tx.fetchone(
+        "SELECT * FROM quota_observations WHERE invocation_id = %s AND attempt = %s",
+        (uuid.UUID(invocation_id), attempt),
+    )
+    if existing is not None:
+        for column, new_value in zip(_QUOTA_COLUMNS, readings, strict=True):
+            if existing[column] != new_value:
+                raise Conflict(
+                    "conflicting quota evidence replayed for the same attempt",
+                    summary=f"{invocation_id}#{attempt}",
+                )
+        if list(existing["uncertainty"] or []) != list(uncertainty.obj):
+            raise Conflict(
+                "conflicting quota evidence replayed for the same attempt",
+                summary=f"{invocation_id}#{attempt}",
+            )
+        return  # identical evidence: a no-op
+    tx.execute(
+        "INSERT INTO quota_observations (invocation_id, attempt, five_hour_before_bp, "
+        "five_hour_after_bp, five_hour_reset_at_ms, week_before_bp, week_after_bp, "
+        "week_reset_at_ms, unreadable, concurrent_jobs_ms, uncertainty) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+        (uuid.UUID(invocation_id), attempt, *quota_values),
+    )
+
+
 def mirror_invocation_result(
     tx,
     invocation_id: str,
@@ -270,34 +317,76 @@ def mirror_invocation_result(
     A0-D fix1 AD-10: EVERY settled attempt in the gateway record is persisted
     (append-only, identical replay a no-op, a conflicting replay for the same
     (invocation, attempt) a Conflict — never a silent ignore), and the settled
-    attempt's quota observation is inserted when the result carries readings."""
+    attempt's quota observation is inserted when the result carries readings.
+
+    A0-D fix2 AD5-6: the invocation-level result evidence is compared before
+    mutation too — a replay of the SAME attempt with a changed output/hash,
+    usage, cost or quota raises Conflict, while a genuinely later attempt
+    supersedes the mirror. AD5-7: every historical attempt result the record
+    exposes (``record["results"]``) is harvested, so quota observations a
+    missed poll never saw are recovered by any later settlement."""
     attempts = record.get("attempts") or []
     latest = attempts[-1] if attempts else {}
     number = int(latest.get("attempt") or 1)
-    tx.execute(
-        "UPDATE llm_invocations SET outcome = %s, model_usage = %s, "
-        "cost_estimate_microusd = %s, usage_unavailable = %s, "
-        "policy_identity = %s, cli_version = %s, started_at_ms = %s, ended_at_ms = %s, "
-        "structured_output_text = %s, structured_output_sha256 = %s "
-        "WHERE invocation_id = %s",
-        (
-            result.get("outcome") or latest.get("outcome"),
-            Jsonb(result.get("model_usage") or {}),
-            result.get("cost_estimate_microusd"),
-            bool(result.get("usage_unavailable")),
-            result.get("policy_identity"),
-            result.get("cli_version"),
-            result.get("started_at_ms"),
-            result.get("ended_at_ms"),
-            structured_output_text,
-            (
-                hashlib.sha256(structured_output_text.encode("utf-8")).hexdigest()
-                if isinstance(structured_output_text, str)
-                else None
-            ),
-            uuid.UUID(invocation_id),
-        ),
+    prior = tx.fetchone(
+        "SELECT max(attempt) AS prior_max FROM llm_invocation_attempts WHERE invocation_id = %s",
+        (uuid.UUID(invocation_id),),
     )
+    prior_max = prior["prior_max"] if prior is not None else None
+    existing_invocation = tx.fetchone(
+        "SELECT outcome, structured_output_sha256, model_usage, cost_estimate_microusd "
+        "FROM llm_invocations WHERE invocation_id = %s",
+        (uuid.UUID(invocation_id),),
+    )
+    new_outcome = result.get("outcome") or latest.get("outcome")
+    new_usage = result.get("model_usage") or {}
+    new_cost = result.get("cost_estimate_microusd")
+    new_sha = (
+        hashlib.sha256(structured_output_text.encode("utf-8")).hexdigest()
+        if isinstance(structured_output_text, str)
+        else None
+    )
+    mirror_update = (
+        existing_invocation is None
+        or prior_max is None
+        or number != prior_max
+        or (
+            existing_invocation["outcome"] == new_outcome
+            and existing_invocation["structured_output_sha256"] == new_sha
+            and (existing_invocation["model_usage"] or {}) == new_usage
+            and existing_invocation["cost_estimate_microusd"] == new_cost
+        )
+    )
+    if not mirror_update:
+        # AD5-6: the SAME attempt replayed with different result evidence —
+        # a Conflict, never an overwrite (round 1 replaced the output while
+        # the old quota row stayed)
+        raise Conflict(
+            "conflicting gateway result replayed for the same attempt",
+            summary=f"{invocation_id}#{number}",
+        )
+    if existing_invocation is None or prior_max is None or number > prior_max:
+        tx.execute(
+            "UPDATE llm_invocations SET outcome = %s, model_usage = %s, "
+            "cost_estimate_microusd = %s, usage_unavailable = %s, "
+            "policy_identity = %s, cli_version = %s, started_at_ms = %s, ended_at_ms = %s, "
+            "structured_output_text = %s, structured_output_sha256 = %s "
+            "WHERE invocation_id = %s",
+            (
+                new_outcome,
+                Jsonb(new_usage),
+                new_cost,
+                bool(result.get("usage_unavailable")),
+                result.get("policy_identity"),
+                result.get("cli_version"),
+                result.get("started_at_ms"),
+                result.get("ended_at_ms"),
+                structured_output_text,
+                new_sha,
+                uuid.UUID(invocation_id),
+            ),
+        )
+    # number < prior_max: a stale earlier record — keep the newer evidence
     for entry in attempts:
         entry_number = entry.get("attempt")
         if not isinstance(entry_number, int) or entry_number < 1:
@@ -344,16 +433,40 @@ def mirror_invocation_result(
                 effective.get("ended_at_ms"),
             ),
         )
-    quota_values = _quota_observation_values(result)
-    if quota_values is not None:
-        tx.execute(
-            "INSERT INTO quota_observations (invocation_id, attempt, five_hour_before_bp, "
-            "five_hour_after_bp, five_hour_reset_at_ms, week_before_bp, week_after_bp, "
-            "week_reset_at_ms, unreadable, concurrent_jobs_ms, uncertainty) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
-            "ON CONFLICT (invocation_id, attempt) DO NOTHING",
-            (uuid.UUID(invocation_id), number, *quota_values),
-        )
+    # AD5-7: the settlement's own result, then every historical attempt result
+    # the record exposes — missed observations are recoverable at any later
+    # settlement (each through the AD5-6 compare-before-mutate path)
+    _record_quota_observation(tx, invocation_id, number, result)
+    exposed = record.get("results")
+    if isinstance(exposed, dict):
+        for key, payload in exposed.items():
+            try:
+                exposed_attempt = int(key)
+            except (TypeError, ValueError):
+                continue
+            if exposed_attempt == number or not isinstance(payload, dict):
+                continue
+            _record_quota_observation(tx, invocation_id, exposed_attempt, payload)
+
+
+def frozen_schema_text(db, invocation_id: str) -> str | None:
+    """The frozen call's schema text for an invocation (§5.6: persisted as
+    canonical text inside ``frozen_call_text``). Shared by the reconciler and
+    the cancellation adoption (AD5-4)."""
+    try:
+        with db.transaction(readonly=True) as tx:
+            row = tx.fetchone(
+                "SELECT frozen_call_text FROM llm_invocations WHERE invocation_id = %s",
+                (uuid.UUID(invocation_id),),
+            )
+    except ValueError:
+        return None
+    if row is None:
+        return None
+    try:
+        return json.loads(row["frozen_call_text"]).get("schema_text") or None
+    except (ValueError, TypeError):
+        return None
 
 
 def require_llm_route(
@@ -641,16 +754,28 @@ class LlmStep:
             return self._transport_ambiguous(ctx, call, op)
         # a fresh accept (or an idempotent replay of the same hash)
         state = accepted.get("state")
+        invocation_mirror = None
         if state == "REFUSED":
-            # a prior admission refusal is settled; readmit to a new attempt
+            # a prior admission refusal is settled; readmit to a new attempt.
+            # AD5-7: the refusal settlement is mirrored BEFORE the readmit —
+            # from the accept response's own record (its latest attempt IS the
+            # refused one), so the attempt row and its quota observation are
+            # preserved instead of lost to the readmission
             latest = self._latest_attempt(accepted)
             prior = int(latest["attempt"]) if latest else 1
+            invocation_mirror = (
+                invocation_id,
+                accepted,
+                accepted.get("result") or {},
+                None,
+            )
             readmitted = self._client.readmit(invocation_id, prior)
             state = readmitted.get("state") or state
         self._record_under_lease(
             ctx,
             op,
             self._result(op, ProviderOperationState.SUBMITTED, external_id=invocation_id),
+            invocation=invocation_mirror,
         )
         self._reset_transport_failures(call)
         raise LlmWait(invocation_id, POLL_AFTER_MS)
