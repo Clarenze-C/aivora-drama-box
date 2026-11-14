@@ -272,9 +272,21 @@ _QUOTA_COLUMNS = (
 def _record_quota_observation(tx, invocation_id: str, attempt: int, result: dict[str, Any]) -> None:
     """One quota observation for one (invocation, attempt), compare-before-
     mutate (AD5-6): an identical replay is a no-op, a conflicting replay is a
-    Conflict — never a silent DO NOTHING that keeps stale evidence."""
+    Conflict — never a silent DO NOTHING that keeps stale evidence. AD6-5:
+    field absence is evidence too — a replay whose readings vanished while a
+    row exists for the attempt is a Conflict (round 2 returned early and
+    silently kept the recorded row)."""
     quota_values = _quota_observation_values(result)
     if quota_values is None:
+        existing = tx.fetchone(
+            "SELECT 1 FROM quota_observations WHERE invocation_id = %s AND attempt = %s",
+            (uuid.UUID(invocation_id), attempt),
+        )
+        if existing is not None:
+            raise Conflict(
+                "recorded quota evidence removed by a result without readings",
+                summary=f"{invocation_id}#{attempt}",
+            )
         return
     *readings, uncertainty = quota_values
     existing = tx.fetchone(
@@ -328,24 +340,59 @@ def mirror_invocation_result(
     attempts = record.get("attempts") or []
     latest = attempts[-1] if attempts else {}
     number = int(latest.get("attempt") or 1)
+    # AD6-6: bind the exposed result to ITS attempt. A result naming an
+    # earlier attempt (the status body still carrying attempt 1's result after
+    # a readmission and a queued cancellation 2) is never THIS settlement's
+    # evidence: the invocation settles from the latest attempt's own entry,
+    # and the stale result's readings are attributed to their own attempt
+    # below. A result with no attempt claim is the settlement's own (round-2
+    # compatibility for partial payloads).
+    claimed_attempt = result.get("attempt")
+    result_attempt = (
+        claimed_attempt
+        if isinstance(claimed_attempt, int)
+        and not isinstance(claimed_attempt, bool)
+        and claimed_attempt >= 1
+        else None
+    )
+    stale_result = result_attempt is not None and result_attempt != number
     prior = tx.fetchone(
         "SELECT max(attempt) AS prior_max FROM llm_invocation_attempts WHERE invocation_id = %s",
         (uuid.UUID(invocation_id),),
     )
     prior_max = prior["prior_max"] if prior is not None else None
     existing_invocation = tx.fetchone(
-        "SELECT outcome, structured_output_sha256, model_usage, cost_estimate_microusd "
+        "SELECT outcome, structured_output_sha256, model_usage, cost_estimate_microusd, "
+        "policy_identity, cli_version, usage_unavailable, started_at_ms, ended_at_ms "
         "FROM llm_invocations WHERE invocation_id = %s",
         (uuid.UUID(invocation_id),),
     )
-    new_outcome = result.get("outcome") or latest.get("outcome")
-    new_usage = result.get("model_usage") or {}
-    new_cost = result.get("cost_estimate_microusd")
+    settled = result
+    settled_text = structured_output_text
+    if stale_result:
+        # a result-less settlement (a queued cancellation): the evidence is
+        # the attempt's own ENTRY; the identity columns belong to the frozen
+        # call and are preserved — never taken from, or erased by, a result
+        # this attempt never wrote
+        settled = dict(latest)
+        if existing_invocation is not None:
+            settled.setdefault("policy_identity", existing_invocation["policy_identity"])
+            settled.setdefault("cli_version", existing_invocation["cli_version"])
+            settled.setdefault("usage_unavailable", existing_invocation["usage_unavailable"])
+            settled.setdefault("started_at_ms", existing_invocation["started_at_ms"])
+        settled_text = None
+    new_outcome = settled.get("outcome") or latest.get("outcome")
+    new_usage = settled.get("model_usage") or {}
+    new_cost = settled.get("cost_estimate_microusd")
     new_sha = (
-        hashlib.sha256(structured_output_text.encode("utf-8")).hexdigest()
-        if isinstance(structured_output_text, str)
+        hashlib.sha256(settled_text.encode("utf-8")).hexdigest()
+        if isinstance(settled_text, str)
         else None
     )
+    # AD6-5: the comparison covers the COMPLETE per-attempt evidence — not
+    # just outcome/output/usage/cost (round 2) but the identity, CLI version,
+    # usage availability and timing columns too: auxiliary evidence is as
+    # binding as the output, on the settlement side as on the replay side
     mirror_update = (
         existing_invocation is None
         or prior_max is None
@@ -355,12 +402,19 @@ def mirror_invocation_result(
             and existing_invocation["structured_output_sha256"] == new_sha
             and (existing_invocation["model_usage"] or {}) == new_usage
             and existing_invocation["cost_estimate_microusd"] == new_cost
+            and existing_invocation["policy_identity"] == settled.get("policy_identity")
+            and existing_invocation["cli_version"] == settled.get("cli_version")
+            and bool(existing_invocation["usage_unavailable"])
+            == bool(settled.get("usage_unavailable"))
+            and existing_invocation["started_at_ms"] == settled.get("started_at_ms")
+            and existing_invocation["ended_at_ms"] == settled.get("ended_at_ms")
         )
     )
     if not mirror_update:
-        # AD5-6: the SAME attempt replayed with different result evidence —
-        # a Conflict, never an overwrite (round 1 replaced the output while
-        # the old quota row stayed)
+        # AD5-6/AD6-5: the SAME attempt replayed with different result
+        # evidence — a Conflict, never an overwrite (round 1 replaced the
+        # output while the old quota row stayed; round 2 missed the auxiliary
+        # fields)
         raise Conflict(
             "conflicting gateway result replayed for the same attempt",
             summary=f"{invocation_id}#{number}",
@@ -376,12 +430,12 @@ def mirror_invocation_result(
                 new_outcome,
                 Jsonb(new_usage),
                 new_cost,
-                bool(result.get("usage_unavailable")),
-                result.get("policy_identity"),
-                result.get("cli_version"),
-                result.get("started_at_ms"),
-                result.get("ended_at_ms"),
-                structured_output_text,
+                bool(settled.get("usage_unavailable")),
+                settled.get("policy_identity"),
+                settled.get("cli_version"),
+                settled.get("started_at_ms"),
+                settled.get("ended_at_ms"),
+                settled_text,
                 new_sha,
                 uuid.UUID(invocation_id),
             ),
@@ -400,9 +454,9 @@ def mirror_invocation_result(
             # fill ONLY from fields a later record of the same attempt carries
             # identically, so the evidence hash never depends on which
             # settlement first persisted the row
-            effective.setdefault("outcome", result.get("outcome"))
-            if "launched" not in effective and result.get("launched") is not None:
-                effective["launched"] = result["launched"]
+            effective.setdefault("outcome", settled.get("outcome"))
+            if "launched" not in effective and settled.get("launched") is not None:
+                effective["launched"] = settled["launched"]
         if not effective.get("outcome"):
             continue  # an unsettled attempt has nothing to record yet
         evidence = _attempt_evidence_sha(effective)
@@ -435,8 +489,10 @@ def mirror_invocation_result(
         )
     # AD5-7: the settlement's own result, then every historical attempt result
     # the record exposes — missed observations are recoverable at any later
-    # settlement (each through the AD5-6 compare-before-mutate path)
-    _record_quota_observation(tx, invocation_id, number, result)
+    # settlement (each through the AD5-6 compare-before-mutate path).
+    # AD6-6: a result naming an earlier attempt contributes its readings to
+    # THAT attempt, never to the latest one
+    _record_quota_observation(tx, invocation_id, result_attempt or number, result)
     exposed = record.get("results")
     if isinstance(exposed, dict):
         for key, payload in exposed.items():
@@ -467,6 +523,27 @@ def frozen_schema_text(db, invocation_id: str) -> str | None:
         return json.loads(row["frozen_call_text"]).get("schema_text") or None
     except (ValueError, TypeError):
         return None
+
+
+def persisted_policy_identity(db, logical_call_id: str) -> str | None:
+    """The policy identity frozen into the persisted call (AD6-1): the
+    authority for an EXISTING invocation. The identity is populated ONCE at
+    the first freeze and reloaded from ``frozen_call_text`` on every later
+    claim — never refilled from current configuration, so a configuration
+    change (A→B) can never move the request hash of an invocation already
+    frozen under A."""
+    with db.transaction(readonly=True) as tx:
+        row = tx.fetchone(
+            "SELECT frozen_call_text FROM llm_invocations WHERE logical_call_id = %s",
+            (logical_call_id,),
+        )
+    if row is None:
+        return None
+    try:
+        identity = json.loads(row["frozen_call_text"]).get("policy_identity")
+    except (ValueError, TypeError):
+        return None
+    return identity if isinstance(identity, str) and identity else None
 
 
 def require_llm_route(
@@ -538,7 +615,7 @@ class LlmStep:
         and settleable through explicit recovery handling when the gateway is
         red or unreachable (AD-6/AD5-9)."""
         invocation_id = call.invocation_id
-        call = self._with_frozen_identity(call)
+        call, identity_binding = self._with_frozen_identity(call)
         existing_state = self._existing_operation_state(call)
         if existing_state is None or existing_state in (
             ProviderOperationState.NOT_FOUND,
@@ -548,7 +625,7 @@ class LlmStep:
             # intent — a red-but-reachable gateway must refuse here, not one
             # PENDING_SUBMIT operation later. Settlement of existing work
             # never passes this way (the states below skip the gate).
-            self._gate_for_admission(call)
+            self._gate_for_admission(call, identity_binding=identity_binding)
         op = self._begin_under_lease(ctx, call)
         state = op.state
         if state is ProviderOperationState.NOT_FOUND:
@@ -558,7 +635,7 @@ class LlmStep:
             op = self._rearm_under_lease(ctx, op, call)
             state = op.state
         if state is ProviderOperationState.PENDING_SUBMIT:
-            return self._submit(ctx, call, op)
+            return self._submit(ctx, call, op, identity_binding=identity_binding)
         if state in (ProviderOperationState.SUBMITTED, ProviderOperationState.RUNNING):
             return self._poll(ctx, call, op)
         if state is ProviderOperationState.SUCCEEDED:
@@ -575,22 +652,34 @@ class LlmStep:
 
     # -- guarded writes (A0R-1: lease + fresh time in the same transaction) ------------------
 
-    def _with_frozen_identity(self, call: FrozenLlmCall) -> FrozenLlmCall:
-        """AD5-1: the frozen request ALWAYS carries the expected policy
-        identity — filled from the step's configured (qualified) identity when
-        the handler's call lacks one, deterministically on every claim so the
-        request hash never moves. A frozen identity other than the expected
-        one is an admission refusal (``_gate_for_admission``); NEITHER known
-        is a configuration error surfaced immediately."""
+    def _with_frozen_identity(self, call: FrozenLlmCall) -> tuple[FrozenLlmCall, str | None]:
+        """AD5-1/AD6-1: the frozen request ALWAYS carries a policy identity —
+        populated ONCE at the first freeze and, for an EXISTING invocation,
+        RELOADED from the persisted frozen call on every later claim (never
+        refilled from current configuration, so an A→B configuration change
+        can never move the request hash of an invocation frozen under A).
+        Returns the call and its binding identity: the persisted identity for
+        an existing invocation (the frozen contract), None for a first freeze
+        (the configured identity fills it; ``_gate_for_admission`` binds the
+        admission to whichever it receives). NEITHER known is a configuration
+        error surfaced immediately; a frozen identity other than the bound one
+        is an admission refusal."""
         if call.policy_identity is None:
+            persisted = persisted_policy_identity(self._db, call.logical_call_id)
+            if persisted is not None:
+                return dataclass_replace(call, policy_identity=persisted), persisted
             if self._expected_policy_identity is None:
                 raise SchemaInvalid(
                     "the frozen LLM call has no policy identity and the step has no "
                     "expected identity configured; the gateway refuses identity-less "
                     "requests at accept (AD5-1)"
                 )
-            return dataclass_replace(call, policy_identity=self._expected_policy_identity)
-        return call
+            return (
+                dataclass_replace(call, policy_identity=self._expected_policy_identity),
+                None,
+            )
+        persisted = persisted_policy_identity(self._db, call.logical_call_id)
+        return call, persisted
 
     def _existing_operation_state(self, call: FrozenLlmCall) -> ProviderOperationState | None:
         """The operation's state for this frozen call, if one exists (read-only;
@@ -701,7 +790,9 @@ class LlmStep:
 
     # -- §5.1: PENDING_SUBMIT ---------------------------------------------------------------
 
-    def _gate_for_admission(self, call: FrozenLlmCall | None = None) -> None:
+    def _gate_for_admission(
+        self, call: FrozenLlmCall | None = None, *, identity_binding: str | None = None
+    ) -> None:
         """The §5.7 gate at every dispatch that would CREATE external work
         (AD-6): the paid effect, the subscription route, and gateway health
         with the expected policy identity. A health probe that cannot be
@@ -710,8 +801,11 @@ class LlmStep:
         still runs during an outage.
 
         AD5-1: with a ``call``, the frozen identity is bound to qualification
-        — a call frozen with an identity other than the step's expected one
-        never POSTs."""
+        — a call frozen with an identity other than the bound one never POSTs.
+        AD6-1: the binding is the PERSISTED frozen identity for an existing
+        invocation (work already committed to identity A still replays when
+        the configuration has moved to B, against the gateway still qualified
+        as A); the configured identity binds a first freeze."""
         if not self._gate:
             return
         self._settings.require_effect(EffectKind.PAID_REQUEST, what="the llm subscription route")
@@ -719,14 +813,11 @@ class LlmStep:
             raise LlmRouteDisabled(
                 f"MICRODRAMA_LLM_ROUTE is {self._settings.llm_route!r}, not 'subscription'"
             )
-        if (
-            call is not None
-            and self._expected_policy_identity is not None
-            and call.policy_identity != self._expected_policy_identity
-        ):
+        binding = identity_binding or self._expected_policy_identity
+        if call is not None and binding is not None and call.policy_identity != binding:
             raise GatewayUnhealthy(
                 f"the frozen call's policy identity {call.policy_identity!r} != the "
-                f"qualified identity {self._expected_policy_identity!r}"
+                f"qualified identity {binding!r}"
             )
         try:
             health = self._client.health()
@@ -735,17 +826,19 @@ class LlmStep:
         if not health.get("ok"):
             raise GatewayUnhealthy(f"gateway health is not ok: {health}")
         identity = (health.get("policy_identity") or {}).get("expected")
-        if (
-            self._expected_policy_identity is not None
-            and identity != self._expected_policy_identity
-        ):
-            raise GatewayUnhealthy(
-                f"gateway policy identity {identity!r} != expected {self._expected_policy_identity!r}"
-            )
+        if binding is not None and identity != binding:
+            raise GatewayUnhealthy(f"gateway policy identity {identity!r} != expected {binding!r}")
 
-    def _submit(self, ctx: JobContext, call: FrozenLlmCall, op) -> LlmDone:
+    def _submit(
+        self,
+        ctx: JobContext,
+        call: FrozenLlmCall,
+        op,
+        *,
+        identity_binding: str | None = None,
+    ) -> LlmDone:
         invocation_id = call.invocation_id
-        self._gate_for_admission(call)
+        self._gate_for_admission(call, identity_binding=identity_binding)
         try:
             accepted = self._client.accept(invocation_id, call.request_text)
         except GatewayTransportError as exc:

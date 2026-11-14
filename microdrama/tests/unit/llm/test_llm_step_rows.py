@@ -514,6 +514,9 @@ def test_ad10_every_settled_attempt_and_its_quota_observation_are_persisted(llm_
         "outcome": "REFUSED",
         "refusal_reason": "QUOTA_5H",
     }
+    # the real gateway's result envelope names its OWN attempt (the envelope
+    # check rejects any other); AD6-6 binds the readings to the named attempt
+    record.result = {**refused, "attempt": 2}
     record.state = "REFUSED"  # the fake's readmit reset it to ACCEPTED
     world.clock.advance(ms=5_000)
     runtime.run_cycle()  # poll → REFUSED_PRELAUNCH + deferral (both attempts kept)
@@ -916,6 +919,240 @@ def test_ad5_6_c_a_distinct_later_attempt_supersedes_the_invocation_result(llm_w
             (uuid.UUID(call.invocation_id),),
         )
     assert [r["attempt"] for r in rows] == [1, 2]
+
+
+# --- A0-D fix3 AD6-1: the frozen identity is persisted once, reloaded forever ----------------
+
+
+def test_ad6_1_the_persisted_identity_is_reloaded_not_refilled(llm_world):
+    """AD6-1: an EXISTING call's frozen identity is reloaded from the persisted
+    frozen call — populated only once at first freeze, never refilled from
+    current configuration. Recomposing the step with a different expected
+    identity (A→B) must not move the request hash of the same invocation: the
+    replayed POST would otherwise conflict (round 2 refilled B on every claim)."""
+    from dataclasses import replace
+
+    from microdrama.contracts.enums import Provenance
+    from microdrama.llm.step import LlmStep
+
+    world = llm_world
+    job_id = world.enqueue_llm_job()
+    call = replace(world.call_for(job_id), policy_identity=None)
+    world.client.script_invocation(call.invocation_id, state="ACCEPTED")
+
+    def handler(ctx):
+        world.step.ensure(ctx, call)
+
+    runtime = world.runtime(handler)
+    runtime.run_cycle()  # claim 1: the identity is populated ONCE (identity A)
+    posted_a = world.client.script[call.invocation_id].request_text
+    assert posted_a is not None and json.loads(posted_a)["policy_identity"] == "fake-identity"
+
+    # the step is recomposed with a DIFFERENT configured identity (A→B), and
+    # the operation returns to PENDING_SUBMIT (the durable state a crash or
+    # the reconciler leaves before a resubmission)
+    world.step = LlmStep(
+        world.jobs,
+        world.db,
+        world.client,
+        world.clock,
+        world.settings,
+        expected_policy_identity="sha256:identity-b",
+        provenance=Provenance.FAKE_SYNTHETIC,
+    )
+    with world.db.transaction() as tx:
+        tx.execute(
+            "UPDATE provider_operations SET state = 'PENDING_SUBMIT' "
+            "WHERE provider = %s AND client_token = %s",
+            ("dramabox-llm-gateway", call.invocation_id),
+        )
+    # claim 2 must actually run: past the poll window, else the cycle finds no
+    # claimable job and the resubmission never happens
+    world.clock.advance(ms=10_000)
+    accepts_before = [c for c in world.client.calls if c == ("accept", call.invocation_id)]
+    world.runtime(handler).run_cycle()  # claim 2: resubmits the frozen request
+    accepts_after = [c for c in world.client.calls if c == ("accept", call.invocation_id)]
+    assert len(accepts_after) == len(accepts_before) + 1, "claim 2 resubmitted the frozen POST"
+
+    # the frozen request never moved: identity A replayed byte-identically
+    assert world.client.script[call.invocation_id].request_text == posted_a
+    frozen = json.loads(world.invocation_row(call.logical_call_id)["frozen_call_text"])
+    assert frozen["policy_identity"] == "fake-identity"
+    assert world.job_row(job_id)["status"] != "FAILED"
+
+
+# --- A0-D fix3 AD6-5: complete per-attempt result evidence on replay -------------------------
+#
+# round 2's test_ad5_6_a/b (above) stay the record for outcome/hash/usage/cost
+# and quota readings; AD6-5 below extends the compared evidence to the
+# auxiliary fields and to field ABSENCE.
+
+
+def _ad6_5_settled(world, result_extra: dict) -> tuple:
+    """Settle attempt 1 with quota readings, then hand back the pieces an
+    AD6-5 replay mutates."""
+    job_id = world.enqueue_llm_job()
+    call = world.call_for(job_id)
+    record = world.client.script_invocation(call.invocation_id, state="RUNNING")
+    runtime = world.runtime(make_llm_handler(world))
+    runtime.run_cycle()
+    result = FakeLlmGatewayClient.succeeded_result(call.invocation_id, {"line": "ad6-5"})
+    result.update(result_extra)
+    quota = {
+        "5h_bp": 1000,
+        "5h_reset_ms": 1_800_000_000_000,
+        "week_bp": 2500,
+        "week_reset_ms": 1_900_000_000_000,
+    }
+    result.setdefault("quota_before", dict(quota))
+    result.setdefault("quota_after", {**quota, "5h_bp": 1010})
+    record.state = "DONE"
+    record.result = result
+    record.attempts = [{"attempt": 1, "launched": True, "outcome": "SUCCEEDED"}]
+    world.clock.advance(ms=5_000)
+    runtime.run_cycle()
+    return job_id, call, record, result
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        pytest.param({"policy_identity": "sha256:someone-else"}, id="changed-identity"),
+        pytest.param({"cli_version": "9.9.999"}, id="changed-cli-version"),
+        pytest.param({"usage_unavailable": True}, id="flipped-usage-unavailable"),
+    ],
+)
+def test_ad6_5_a_same_attempt_replay_with_changed_auxiliary_evidence_raises(llm_world, mutation):
+    """AD6-5: the replay comparison covers the COMPLETE per-attempt result
+    evidence — a changed policy identity, CLI version or usage_unavailable on
+    the SAME attempt is a Conflict (round 2 compared only outcome/hash/usage/
+    cost, so these replayed silently and overwrote the stored evidence)."""
+    from microdrama.contracts.errors import Conflict as ContractConflict
+    from microdrama.llm.step import mirror_invocation_result
+
+    world = llm_world
+    _job_id, call, record, result = _ad6_5_settled(world, {})
+    tampered = {**result, **mutation}
+    with pytest.raises(ContractConflict):
+        with world.db.transaction() as tx:
+            mirror_invocation_result(
+                tx,
+                call.invocation_id,
+                {"state": "DONE", "attempts": list(record.attempts)},
+                tampered,
+                result["structured_output_text"],
+            )
+    # the stored evidence is untouched
+    row = world.invocation_row(call.logical_call_id)
+    assert row["policy_identity"] == "fake-identity" and row["cli_version"] == "2.1.322"
+
+
+def test_ad6_5_b_a_replay_that_removes_recorded_quota_evidence_raises(llm_world):
+    """AD6-5: field absence is evidence too — replaying the SAME attempt with
+    its previously recorded quota readings REMOVED is a Conflict (round 2
+    returned early on a result without readings and kept the stale row)."""
+    from microdrama.contracts.errors import Conflict as ContractConflict
+    from microdrama.llm.step import mirror_invocation_result
+
+    world = llm_world
+    _job_id, call, record, result = _ad6_5_settled(world, {})
+    stripped = {
+        k: v
+        for k, v in result.items()
+        if k not in ("quota_before", "quota_after", "concurrent_jobs")
+    }
+    with pytest.raises(ContractConflict):
+        with world.db.transaction() as tx:
+            mirror_invocation_result(
+                tx,
+                call.invocation_id,
+                {"state": "DONE", "attempts": list(record.attempts)},
+                stripped,
+                result["structured_output_text"],
+            )
+    with world.db.transaction(readonly=True) as tx:
+        rows = tx.fetchall(
+            "SELECT attempt FROM quota_observations WHERE invocation_id = %s",
+            (uuid.UUID(call.invocation_id),),
+        )
+    assert [r["attempt"] for r in rows] == [1], "the recorded quota evidence must survive"
+
+
+# --- A0-D fix3 AD6-6: a result is bound to its attempt ----------------------------------------
+
+
+def test_ad6_6_a_result_less_cancellation_derives_from_its_attempt_entry(llm_world):
+    """AD6-6: after refusal 1 (result 1 recorded), readmission and a queued
+    cancellation 2, the status body's stale ``result`` is attempt 1's — the
+    mirror must NOT assign it to attempt 2: the invocation settles CANCELLED
+    from attempt 2's own entry and attempt 1's quota stays attempt 1's (round
+    2 stored outcome REFUSED and duplicated the quota under attempt 2)."""
+    from microdrama.llm.step import mirror_invocation_result
+
+    world = llm_world
+    quota = {
+        "5h_bp": 2000,
+        "5h_reset_ms": 1_800_000_000_000,
+        "week_bp": 2500,
+        "week_reset_ms": 1_900_000_000_000,
+    }
+    refused = {
+        "schema": "ai-route.result/3",
+        "invocation_id": None,  # filled below
+        "attempt": 1,
+        "outcome": "REFUSED",
+        "launched": False,
+        "refusal_reason": "QUOTA_UNREADABLE",
+        "retry_at_ms": 1_800_005_000_000,
+        "policy_identity": "fake-identity",
+        "cli_version": "2.1.322",
+        "quota_before": dict(quota),
+        "quota_after": dict(quota),
+        "ended_at_ms": 1_800_000_000_000,
+    }
+    job_id = world.enqueue_llm_job()
+    call = world.call_for(job_id)
+    refused["invocation_id"] = call.invocation_id
+    # the invocation row must exist before any mirror (the §5.1 flow creates
+    # it): attempt 1 refused through the real step, readmitted to attempt 2
+    scripted = world.client.script_invocation(call.invocation_id, state="REFUSED", result=refused)
+    scripted.attempts = [{"attempt": 1, "launched": False}]
+    world.runtime(make_llm_handler(world)).run_cycle()  # refuse + readmit → attempt 2
+    assert scripted.attempts[-1]["attempt"] == 2, "readmission opened attempt 2"
+    record = {
+        "state": "CANCELLED",
+        "attempts": [
+            # attempt 1 exactly as the refusal cycle persisted its evidence
+            {"attempt": 1, "launched": False, "outcome": "REFUSED"},
+            {
+                "attempt": 2,
+                "launched": False,
+                "outcome": "CANCELLED",
+                "ended_at_ms": 2,
+            },
+        ],
+        "results": {"1": refused},
+        "result": refused,  # the round-2 gateway still exposed attempt 1's result
+    }
+    with world.db.transaction() as tx:
+        mirror_invocation_result(tx, call.invocation_id, record, refused, None)
+    invocation = world.invocation_row(call.logical_call_id)
+    assert invocation["outcome"] == "CANCELLED", "the cancellation is attempt 2's own outcome"
+    with world.db.transaction(readonly=True) as tx:
+        attempts = tx.fetchall(
+            "SELECT attempt, outcome FROM llm_invocation_attempts "
+            "WHERE invocation_id = %s ORDER BY attempt",
+            (uuid.UUID(call.invocation_id),),
+        )
+        quotas = tx.fetchall(
+            "SELECT attempt FROM quota_observations WHERE invocation_id = %s ORDER BY attempt",
+            (uuid.UUID(call.invocation_id),),
+        )
+    assert [(a["attempt"], a["outcome"]) for a in attempts] == [
+        (1, "REFUSED"),
+        (2, "CANCELLED"),
+    ]
+    assert [q["attempt"] for q in quotas] == [1], "attempt 2 has no quota of its own"
 
 
 # --- A0-D fix2 AD5-7: readmission preserves the refused attempt's quota ---------------------
