@@ -350,3 +350,100 @@ def test_ad6_10_a_failed_receipt_write_survives_a_restart(tmp_path, monkeypatch)
     assert restarted.isolation_latch_path.is_file()
     restarted._restore_isolation_latch()
     assert restarted.last_isolation_violation is not None
+
+
+# --- A0-D fix4 AD7-3: the receipt requires internal authorization, recovery included ------------
+
+
+def _succeeded_result(gateway: gateway_module.LlmGateway, invocation_id: str) -> dict:
+    """A SUCCEEDED result claiming the service's expected identity (the shape
+    that reaches the receipt write once the envelope accepts it)."""
+    import hashlib
+
+    text = json.dumps({"line": "ok"}, sort_keys=True, separators=(",", ":"))
+    return {
+        "schema": "ai-route.result/3",
+        "invocation_id": invocation_id,
+        "attempt": 1,
+        "outcome": "SUCCEEDED",
+        "launched": True,
+        "policy_identity": EXPECTED,
+        "structured_output_text": text,
+        "structured_output_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+    }
+
+
+def test_ad7_3_an_ordinary_ledger_at_the_probe_id_never_writes_a_receipt(tmp_path):
+    """AD7-3: receipt generation trusted the probe UUID alone — a ledger at the
+    deterministic id that is NOT the internally created probe (no marker, no
+    hash binding) settled SUCCEEDED claiming the expected identity and the
+    round-3 code wrote the receipt and cleared the quarantine. The uuid5 id
+    authorizes nothing: only the internally created, hash-bound probe's pass
+    qualifies the identity."""
+    gateway = _process_gateway(tmp_path)
+    _latch(gateway)
+    probe_id = _probe_id(gateway)
+    _seed_ledger_directly(gateway, probe_id)  # an ordinary squatter, however it got there
+    assert gateway._is_authorized_probe(probe_id) is False
+    gateway._maybe_complete_requalify(probe_id, 1, _succeeded_result(gateway, probe_id))
+    assert not gateway.qualification_receipt_path.exists(), "no authorization, no receipt"
+    assert gateway.last_isolation_violation is not None, "the quarantine survives"
+    assert gateway.isolation_latch_path.is_file()
+
+
+def test_ad7_3_recovery_of_an_ordinary_running_ledger_at_the_probe_id_writes_no_receipt(
+    tmp_path,
+):
+    """AD7-3 end to end through RECOVERY (the review's repro): a pre-reservation
+    ordinary ledger at the probe id sits RUNNING with a dead unit and a valid
+    SUCCEEDED result claiming the expected identity — restart recovery settles
+    it from the result, and the settlement must not write a qualification
+    receipt or clear the latch."""
+    gateway = _process_gateway(tmp_path)
+    _latch(gateway)
+    probe_id = _probe_id(gateway)
+    # the squatter's request carries the SERVICE identity so its result can be
+    # envelope-valid AND claim the expected identity (otherwise the receipt
+    # path would bail on the identity check before authorization mattered)
+    payload = {
+        "model": "sonnet",
+        "profile": "dramabox-llm",
+        "prompt": "p",
+        "schema": {
+            "type": "object",
+            "required": ["line"],
+            "properties": {"line": {"type": "string"}},
+        },
+        "max_budget_microusd": 1_000_000,
+        "deadline_s": 60,
+        "policy_identity": EXPECTED,
+        "scenario": "ok",
+    }
+    request_text = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    ledger = gateway.ledger(probe_id)
+    ledger.write_request(
+        request_text,
+        gateway_module.sha256_hex(request_text.encode("utf-8")),
+        {
+            "invocation_id": probe_id,
+            "request_hash": gateway_module.sha256_hex(request_text.encode("utf-8")),
+            "request": payload,
+            "accepted_at_ms": gateway_module.now_ms(),
+        },
+    )
+    unit = gateway.unit_name(probe_id, 1)
+    ledger.update(state="RUNNING", unit=unit)
+    ledger.patch_attempt(1, launched=True)
+    gateway_module.atomic_write(
+        ledger.result_path(1),
+        gateway_module.canonical_json_bytes(_succeeded_result(gateway, probe_id)),
+    )
+    assert gateway._is_authorized_probe(probe_id) is False
+
+    gateway.recover()
+
+    state = ledger.read()
+    assert state["state"] == "DONE", "the ordinary invocation still settles from its result"
+    assert not gateway.qualification_receipt_path.exists(), "a squatter's pass qualifies nothing"
+    assert gateway.last_isolation_violation is not None, "the quarantine survives recovery"
+    assert gateway.isolation_latch_path.is_file()

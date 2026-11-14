@@ -1435,6 +1435,14 @@ class LlmGateway:
         restart cannot see."""
         if invocation_id != self._requalify_probe_id():
             return
+        # AD7-3: the deterministic uuid5 authorizes nothing by itself — only
+        # the internally created, hash-bound probe's pass writes a receipt. An
+        # ordinary ledger squatting the probe id (a pre-reservation squatter,
+        # however it got there) settles like any other invocation and NEVER
+        # qualifies the identity — through every settlement path, recovery
+        # included, which funnels through here.
+        if not self._is_authorized_probe(invocation_id):
+            return
         expected = self.config.get("expected_policy_identity")
         if not expected or result.get("outcome") != "SUCCEEDED":
             return
