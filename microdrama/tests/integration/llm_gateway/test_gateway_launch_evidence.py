@@ -302,3 +302,54 @@ def test_ad5_10_a_failing_probe_keeps_the_quarantine(gateway_factory):
     time.sleep(2.0)
     state = json.loads((gateway.store / "invocations" / invocation_id / "state.json").read_bytes())
     assert state["state"] == "ACCEPTED"  # never launched
+
+
+# --- A0-D fix3 AD6-2: absence alone never establishes non-execution --------------------------
+
+
+def test_ad6_2_a_timed_out_launcher_whose_unit_was_never_loaded_settles_from_the_result(
+    tmp_path, monkeypatch
+):
+    """AD6-2: the absent-unit (never_created) branch recorded
+    ISOLATION_UNAVAILABLE launched=false WITHOUT consulting the durable
+    result — a timed-out launch whose unit already ran and GC'd to not-loaded
+    with a valid result produced false non-execution evidence (round 2 never
+    called the result reader on this branch). The result decides here too."""
+    gateway = _process_gateway(tmp_path)
+    invocation_id = _seed_invocation(gateway)
+
+    def timeout(argv, **kwargs):
+        raise subprocess.TimeoutExpired(cmd="systemd-run", timeout=2)
+
+    monkeypatch.setattr(gateway_module, "_systemd_run_spawn", timeout)
+    monkeypatch.setattr(
+        gateway_module,
+        "unit_active_state",
+        lambda unit, systemctl_bin="/usr/bin/systemctl": None,  # never_loaded
+    )
+    _write_valid_result(gateway, invocation_id, attempt=1)
+    assert gateway.pump() is True
+    state = _state(gateway, invocation_id)
+    assert state["state"] == "DONE" and state["final_outcome"] == "SUCCEEDED"
+    assert state["attempts"][-1]["launched"] is True  # the execution happened
+    assert invocation_id in gateway.finished
+
+
+def test_ad6_2_a_timed_out_launcher_with_no_unit_and_no_result_is_unknown(tmp_path, monkeypatch):
+    """AD6-2: without a result, a timed-out launcher whose unit name is not
+    loaded still cannot PROVE non-execution (LoadState is not durable on this
+    systemd) — UNKNOWN, exactly like the exited classification."""
+    gateway = _process_gateway(tmp_path)
+    invocation_id = _seed_invocation(gateway)
+
+    def timeout(argv, **kwargs):
+        raise subprocess.TimeoutExpired(cmd="systemd-run", timeout=2)
+
+    monkeypatch.setattr(gateway_module, "_systemd_run_spawn", timeout)
+    monkeypatch.setattr(
+        gateway_module, "unit_active_state", lambda unit, systemctl_bin="/usr/bin/systemctl": None
+    )
+    assert gateway.pump() is True
+    state = _state(gateway, invocation_id)
+    assert state["state"] == "UNKNOWN" and state["final_outcome"] == "UNKNOWN"
+    assert state["attempts"][-1].get("launched") is not False

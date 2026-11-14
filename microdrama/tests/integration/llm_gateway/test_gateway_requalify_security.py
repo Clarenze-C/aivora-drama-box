@@ -1,0 +1,352 @@
+"""A0-D fix3 AD6-8/AD6-9/AD6-10: the quarantine exception and its clearance.
+
+AD6-8 — the requalification probe id is a deterministic uuid5, so an ordinary
+API request could squat it and be launched while latched (the round-2 pump
+granted the exception on the id alone). The id is RESERVED at accept, and the
+pump grants the exception only to the internally created, hash-bound probe.
+
+AD6-9 — restart recovery stopped at the FIRST violation it met, so a receipt
+covering an older violation masked a newer one. Every applicable violation
+(the latch file and every settled ledger) must be covered.
+
+AD6-10 — a receipt write that fails clears nothing: durable persistence is a
+precondition of clearance, so the quarantine survives instead of being cleared
+on evidence a restart cannot see.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+import types
+import uuid
+from pathlib import Path
+
+from gw_helpers import REPO, TEST_UNIT_PREFIX, canonical_request, requires_systemd
+
+pytestmark = requires_systemd
+
+sys.path.insert(0, str(REPO / "deployment" / "llm-gateway"))
+
+import gateway as gateway_module  # noqa: E402
+
+EXPECTED = "sha256:qualification-ad6"
+
+
+def _process_gateway(tmp_path: Path, *extra: str) -> gateway_module.LlmGateway:
+    config = dict(
+        gateway_module.build_config(
+            gateway_module.parse_args(
+                [
+                    "--store-dir",
+                    str(tmp_path / "store"),
+                    "--socket-dir",
+                    str(tmp_path / "run"),
+                    "--unit-prefix",
+                    TEST_UNIT_PREFIX,
+                    "--expected-policy-identity",
+                    EXPECTED,
+                    *extra,
+                ]
+            )
+        )
+    )
+    return gateway_module.LlmGateway(config)
+
+
+def _probe_id(gateway: gateway_module.LlmGateway) -> str:
+    probe = gateway._requalify_probe_id()
+    assert probe is not None, "the expected identity configures a probe id"
+    return probe
+
+
+def _seed_invocation(gateway: gateway_module.LlmGateway, invocation_id: str) -> str:
+    payload = {
+        "model": "sonnet",
+        "profile": "dramabox-llm",
+        "prompt": "p",
+        "schema": {
+            "type": "object",
+            "required": ["line"],
+            "properties": {"line": {"type": "string"}},
+        },
+        "max_budget_microusd": 1_000_000,
+        "deadline_s": 60,
+        "policy_identity": "test-identity",
+        "scenario": "ok",
+    }
+    gateway.accept(
+        invocation_id,
+        json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")),
+    )
+    return invocation_id
+
+
+def _seed_ledger_directly(gateway: gateway_module.LlmGateway, invocation_id: str) -> None:
+    """Write an invocation ledger WITHOUT accept — the shape a squatting or
+    pre-reservation ledger has, however it came to exist (accept refuses the
+    probe id now, so the direct write is the only way it could be there)."""
+    payload = {
+        "model": "sonnet",
+        "profile": "dramabox-llm",
+        "prompt": "p",
+        "schema": {
+            "type": "object",
+            "required": ["line"],
+            "properties": {"line": {"type": "string"}},
+        },
+        "max_budget_microusd": 1_000_000,
+        "deadline_s": 60,
+        "policy_identity": "test-identity",
+        "scenario": "ok",
+    }
+    request_text = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    ledger = gateway.ledger(invocation_id)
+    ledger.write_request(
+        request_text,
+        gateway_module.sha256_hex(request_text.encode("utf-8")),
+        {
+            "invocation_id": invocation_id,
+            "request_hash": gateway_module.sha256_hex(request_text.encode("utf-8")),
+            "request": payload,
+            "accepted_at_ms": gateway_module.now_ms(),
+        },
+    )
+
+
+def _latch(gateway: gateway_module.LlmGateway, *, ended_at_ms: int = 1_000) -> None:
+    violation = {
+        "invocation_id": "latched-from-test",
+        "attempt": 1,
+        "ended_at_ms": ended_at_ms,
+        "policy_identity": EXPECTED,
+        "latched_at_ms": ended_at_ms,
+    }
+    gateway.last_isolation_violation = violation
+    gateway_module.atomic_write(
+        gateway.isolation_latch_path, gateway_module.canonical_json_bytes(violation)
+    )
+
+
+def _write_receipt(gateway: gateway_module.LlmGateway, *, verified_at_ms: int) -> None:
+    receipt = {
+        "schema": "dramabox-llm.requalification/1",
+        "policy_identity": EXPECTED,
+        "verified_at_ms": verified_at_ms,
+        "probe_invocation_id": "x",
+        "attempt": 1,
+        "outcome": "SUCCEEDED",
+    }
+    gateway_module.atomic_write(
+        gateway.qualification_receipt_path, gateway_module.canonical_json_bytes(receipt)
+    )
+
+
+def _settle_violation_in_ledger(
+    gateway: gateway_module.LlmGateway, invocation_id: str, *, ended_at_ms: int
+) -> None:
+    """A settled attempt carrying ISOLATION_VIOLATION (the pre-latch crash
+    shape recovery rediscovers from the ledger)."""
+    ledger = gateway.ledger(invocation_id)
+    state = ledger.read()
+    attempts = list(state.get("attempts", []))
+    attempts[-1] = {
+        **attempts[-1],
+        "outcome": "ISOLATION_VIOLATION",
+        "launched": True,
+        "ended_at_ms": ended_at_ms,
+    }
+    ledger.update(attempts=attempts, state="DONE", final_outcome="ISOLATION_VIOLATION")
+
+
+# --- AD6-8: the probe id is reserved and the exception is hash-bound --------------------------
+
+
+def test_ad6_8_a_the_probe_id_is_reserved_at_accept(gateway_factory):
+    gateway = gateway_factory("--expected-policy-identity", EXPECTED)
+    probe_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"dramabox-llm-gateway/requalify/{EXPECTED}"))
+    payload = {
+        "model": "sonnet",
+        "profile": "dramabox-llm",
+        "prompt": "test prompt",
+        "schema": {"type": "object"},
+        "max_budget_microusd": 1_000_000,
+        "deadline_s": 60,
+        "policy_identity": EXPECTED,
+        "scenario": "ok",
+    }
+    status, body = gateway.client.post(
+        "/v1/invocations",
+        {"invocation_id": probe_id, "request_text": canonical_request(payload)},
+    )
+    assert status == 409, body
+    assert body["error"] == "PROBE_ID_RESERVED"
+    # and the reserved id never became a ledger
+    assert not (gateway.store / "invocations" / probe_id / "state.json").is_file()
+
+
+def test_ad6_8_b_an_unmarked_ledger_squatting_the_probe_id_never_launches_under_the_latch(
+    tmp_path, monkeypatch
+):
+    gateway = _process_gateway(tmp_path)
+    _latch(gateway)
+    probe_id = _probe_id(gateway)
+    # an ordinary invocation squatting the probe id (however such a ledger came
+    # to exist — accept refuses it now): NO internal marker
+    _seed_ledger_directly(gateway, probe_id)
+    spawned: list = []
+
+    def recorded_spawn(argv, **kwargs):
+        spawned.append(argv)
+        return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(gateway_module, "_systemd_run_spawn", recorded_spawn)
+    monkeypatch.setattr(
+        gateway_module,
+        "unit_active_state",
+        lambda unit, systemctl_bin="/usr/bin/systemctl": "active",
+    )
+    assert gateway.pump() is False, "an unmarked ledger must not be granted the probe exception"
+    assert spawned == []
+
+
+def test_ad6_8_c_a_doctored_marker_with_a_foreign_request_hash_never_launches(
+    tmp_path, monkeypatch
+):
+    gateway = _process_gateway(tmp_path)
+    _latch(gateway)
+    probe_id = _probe_id(gateway)
+    # the marker is present, but the frozen request is NOT the probe's (a
+    # foreign request under the probe's name): hash-binding refuses it
+    _seed_ledger_directly(gateway, probe_id)
+    ledger = gateway.ledger(probe_id)
+    ledger.update(requalify_probe=True)
+    spawned: list = []
+
+    def recorded_spawn(argv, **kwargs):
+        spawned.append(argv)
+        return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(gateway_module, "_systemd_run_spawn", recorded_spawn)
+    monkeypatch.setattr(
+        gateway_module,
+        "unit_active_state",
+        lambda unit, systemctl_bin="/usr/bin/systemctl": "active",
+    )
+    assert gateway.pump() is False, "a marker without the probe request hash authorizes nothing"
+    assert spawned == []
+
+
+def test_ad6_8_d_the_internally_created_probe_still_launches_under_the_latch(tmp_path, monkeypatch):
+    gateway = _process_gateway(tmp_path)
+    _latch(gateway)
+    gateway._ensure_requalify_probe()
+    probe_id = _probe_id(gateway)
+    monkeypatch.setattr(
+        gateway_module,
+        "_systemd_run_spawn",
+        lambda argv, **kwargs: types.SimpleNamespace(returncode=0, stdout="", stderr=""),
+    )
+    monkeypatch.setattr(
+        gateway_module,
+        "unit_active_state",
+        lambda unit, systemctl_bin="/usr/bin/systemctl": "active",
+    )
+    assert gateway.pump() is True
+    state = gateway.ledger(probe_id).read()
+    assert state["state"] == "RUNNING", "the authorized probe alone runs while latched"
+
+
+# --- AD6-9: recovery requires a receipt covering EVERY violation ------------------------------
+
+
+def test_ad6_9_recovery_latches_the_newest_uncovered_violation(tmp_path):
+    """A receipt covering the OLD latched violation (verified after it) must
+    not clear the quarantine while a NEWER violation sits in another ledger:
+    round 2 returned after the first (covered) violation and served green."""
+    store_root = tmp_path / "shared"
+    first = _process_gateway(store_root)
+    old_id = _seed_invocation(first, str(uuid.uuid4()))
+    _settle_violation_in_ledger(first, old_id, ended_at_ms=1_000)
+    # the durable latch names the OLD violation; the receipt covers only it
+    _latch(first, ended_at_ms=1_000)
+    _write_receipt(first, verified_at_ms=1_500)
+    # a NEWER violation persisted in a second ledger before the crash
+    new_id = _seed_invocation(first, str(uuid.uuid4()))
+    _settle_violation_in_ledger(first, new_id, ended_at_ms=2_000)
+
+    restarted = _process_gateway(store_root)
+    restarted._restore_isolation_latch()
+    violation = restarted.last_isolation_violation
+    assert violation is not None, "the newer violation must keep health red"
+    assert violation["invocation_id"] == new_id, "the NEWEST uncovered violation is latched"
+
+
+def test_ad6_9_recovery_clears_only_when_every_violation_is_covered(tmp_path):
+    store_root = tmp_path / "shared"
+    first = _process_gateway(store_root)
+    old_id = _seed_invocation(first, str(uuid.uuid4()))
+    _settle_violation_in_ledger(first, old_id, ended_at_ms=1_000)
+    new_id = _seed_invocation(first, str(uuid.uuid4()))
+    _settle_violation_in_ledger(first, new_id, ended_at_ms=2_000)
+    _latch(first, ended_at_ms=1_000)
+    _write_receipt(first, verified_at_ms=2_500)  # covers BOTH epochs
+
+    restarted = _process_gateway(store_root)
+    restarted._restore_isolation_latch()
+    assert restarted.last_isolation_violation is None, "every epoch covered: green on restart"
+
+
+# --- AD6-10: a receipt that cannot persist clears nothing ------------------------------------
+
+
+def test_ad6_10_a_failed_receipt_write_retains_the_quarantine(tmp_path, monkeypatch):
+    gateway = _process_gateway(tmp_path)
+    _latch(gateway)
+    gateway._ensure_requalify_probe()
+    probe_id = _probe_id(gateway)
+    result = {
+        "schema": "ai-route.result/3",
+        "invocation_id": probe_id,
+        "attempt": 1,
+        "outcome": "SUCCEEDED",
+        "policy_identity": EXPECTED,
+        "structured_output_text": json.dumps({"line": "probe ok"}),
+    }
+    real_atomic_write = gateway_module.atomic_write
+
+    def failing_receipt_write(path, data):
+        if str(path).endswith("qualification_receipt.json"):
+            raise OSError("disk full")
+        return real_atomic_write(path, data)
+
+    monkeypatch.setattr(gateway_module, "atomic_write", failing_receipt_write)
+    gateway._maybe_complete_requalify(probe_id, 1, result)
+    assert gateway.last_isolation_violation is not None, "no durable receipt: no clearance"
+    assert gateway.isolation_latch_path.is_file(), "the latch file survives the failed write"
+    assert not gateway.qualification_receipt_path.exists()
+    # and once the write CAN succeed, the same pass clears
+    monkeypatch.setattr(gateway_module, "atomic_write", real_atomic_write)
+    gateway._maybe_complete_requalify(probe_id, 1, result)
+    assert gateway.last_isolation_violation is None
+    assert gateway.qualification_receipt_path.is_file()
+    assert not gateway.isolation_latch_path.exists()
+
+
+def test_ad6_10_a_failed_receipt_write_survives_a_restart(tmp_path, monkeypatch):
+    """End to end for the retention: the probe passes but the receipt never
+    persisted — a restart rediscovers the violation and stays red (round 2
+    cleared the latch file and served green on the in-memory clearance)."""
+    store_root = tmp_path / "shared"
+    first = _process_gateway(store_root)
+    _latch(first)
+    gateway = _process_gateway(store_root)
+    gateway._restore_isolation_latch()
+    assert gateway.last_isolation_violation is not None
+
+    restarted = _process_gateway(store_root)
+    # no receipt file was ever written (the write failed): the latch file
+    # must still name the violation, and recovery relatches it
+    assert restarted.isolation_latch_path.is_file()
+    restarted._restore_isolation_latch()
+    assert restarted.last_isolation_violation is not None
