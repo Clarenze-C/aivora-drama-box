@@ -83,8 +83,20 @@ def _is_int(value: Any) -> bool:
 
 
 def _json_equal(left: Any, right: Any) -> bool:
-    """JSON equality: booleans are never numbers (``True != 1`` here)."""
+    """JSON equality: booleans are never numbers, at ANY depth — ``True`` is
+    never ``1``, ``[True]`` never ``[1]``, ``{"v": True}`` never ``{"v": 1}``
+    (AD6-3; Python's ``==`` equates them, so containers compare recursively)."""
     if isinstance(left, bool) != isinstance(right, bool):
+        return False
+    if isinstance(left, dict) and isinstance(right, dict):
+        return left.keys() == right.keys() and all(
+            _json_equal(v, right[k]) for k, v in left.items()
+        )
+    if isinstance(left, list) and isinstance(right, list):
+        return len(left) == len(right) and all(
+            _json_equal(a, b) for a, b in zip(left, right, strict=True)
+        )
+    if isinstance(left, (dict, list)) != isinstance(right, (dict, list)):
         return False
     return left == right
 
@@ -187,11 +199,14 @@ def subset_schema_violation(value: Any, schema: dict[str, Any]) -> str | None:
         if not isinstance(value, dict) or key not in value:
             return f"required property {key!r} missing"
     properties = schema.get("properties")
+    if isinstance(value, dict) and schema.get("additionalProperties") is False:
+        # AD6-3: omitted ``properties`` defaults to {} — with no declared
+        # property, EVERY property is additional
+        allowed = properties if isinstance(properties, dict) else {}
+        for key in value:
+            if key not in allowed:
+                return f"additional property {key!r} is not allowed"
     if isinstance(properties, dict) and isinstance(value, dict):
-        if schema.get("additionalProperties") is False:
-            for key in value:
-                if key not in properties:
-                    return f"additional property {key!r} is not allowed"
         for key, subschema in properties.items():
             if key in value:
                 reason = subset_schema_violation(value[key], subschema)

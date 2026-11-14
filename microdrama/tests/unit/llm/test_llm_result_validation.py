@@ -69,6 +69,15 @@ EXTRA_PROPS_SCHEMA_TEXT = json.dumps(
     }
 )
 CONST_SCHEMA_TEXT = json.dumps({"type": "object", "properties": {"line": {"const": "exactly"}}})
+#: A0-D fix3 AD6-3: additionalProperties:false with NO properties (every
+#: property is additional), and container const/enum values whose nested
+#: booleans must never equal numbers
+ADD_PROPS_NO_PROPERTIES_SCHEMA_TEXT = json.dumps({"type": "object", "additionalProperties": False})
+NESTED_CONST_SCHEMA_TEXT = json.dumps({"type": "object", "properties": {"flag": {"const": True}}})
+CONST_LIST_SCHEMA_TEXT = json.dumps({"type": "object", "properties": {"flags": {"const": [True]}}})
+ENUM_NESTED_SCHEMA_TEXT = json.dumps(
+    {"type": "object", "properties": {"choice": {"enum": [{"v": True}]}}}
+)
 UNSUPPORTED_SCHEMA_TEXT = json.dumps(
     {"type": "object", "properties": {"line": {"type": "string", "pattern": "^x"}}}
 )
@@ -287,6 +296,43 @@ CORPUS: list[tuple[str, dict, bool, str | None]] = [
         _succeeded({"line": "ok"}),
         True,
         ANNOTATIONS_SCHEMA_TEXT,
+    ),
+    # --- A0-D fix3 AD6-3: additionalProperties defaults to {} and const compares recursively ----
+    (
+        "AD6-3: additionalProperties:false with no properties rejects every property",
+        _succeeded({"line": "ok"}),
+        False,
+        ADD_PROPS_NO_PROPERTIES_SCHEMA_TEXT,
+    ),
+    (
+        "AD6-3: additionalProperties:false with no properties accepts the empty object",
+        _succeeded({}),
+        True,
+        ADD_PROPS_NO_PROPERTIES_SCHEMA_TEXT,
+    ),
+    (
+        "AD6-3: a nested const boolean is not the number 1",
+        _succeeded({"flag": 1}),
+        False,
+        NESTED_CONST_SCHEMA_TEXT,
+    ),
+    (
+        "AD6-3: a nested const boolean accepts true",
+        _succeeded({"flag": True}),
+        True,
+        NESTED_CONST_SCHEMA_TEXT,
+    ),
+    (
+        "AD6-3: a const list of booleans is not the list of ones",
+        _succeeded({"flags": [1]}),
+        False,
+        CONST_LIST_SCHEMA_TEXT,
+    ),
+    (
+        "AD6-3: an enum of nested objects distinguishes booleans from numbers",
+        _succeeded({"choice": {"v": 1}}),
+        False,
+        ENUM_NESTED_SCHEMA_TEXT,
     ),
 ]
 
