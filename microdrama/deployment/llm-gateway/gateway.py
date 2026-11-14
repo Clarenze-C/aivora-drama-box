@@ -133,6 +133,13 @@ def canonical_json_bytes(value: Any) -> bytes:
     )
 
 
+def frozen_schema_bytes(schema: dict[str, Any]) -> bytes:
+    """The exact bytes a freeze writes for ``schema`` (canonical JSON + newline)
+    — the single vocabulary for freezing AND for re-deriving whether the bytes
+    on disk are the frozen ones (AD9-1)."""
+    return canonical_json_bytes(schema) + b"\n"
+
+
 def sha256_hex(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -606,13 +613,7 @@ class Ledger:
             atomic_write(self.prompt_path, prompt.encode("utf-8"))
         schema = request.get("schema")
         if isinstance(schema, dict):
-            atomic_write(
-                self.schema_path,
-                json.dumps(
-                    schema, ensure_ascii=False, sort_keys=True, separators=(",", ":")
-                ).encode("utf-8")
-                + b"\n",
-            )
+            atomic_write(self.schema_path, frozen_schema_bytes(schema))
         state = {
             "state": "ACCEPTED",
             "invocation_id": self.id,
@@ -1341,19 +1342,64 @@ class LlmGateway:
             "scenario": self.config.get("requalify_scenario") or "ok",
         }
 
+    @staticmethod
+    def _request_artifacts_intact(ledger: Ledger, request: dict[str, Any]) -> bool:
+        """AD9-1: the artifacts a launch actually consumes — prompt.txt and
+        schema.json — carry exactly the bytes the freeze of ``request`` writes.
+        A hash-perfect request.json beside foreign prompt bytes is NOT a
+        complete freeze: the launch reads the files, not the record, so
+        completeness is re-derived from the file bytes themselves (missing or
+        unreadable files are incomplete evidence, never a pass)."""
+        prompt = request.get("prompt")
+        if isinstance(prompt, str):
+            try:
+                if ledger.prompt_path.read_bytes() != prompt.encode("utf-8"):
+                    return False
+            except OSError:
+                return False
+        schema = request.get("schema")
+        if isinstance(schema, dict):
+            try:
+                if ledger.schema_path.read_bytes() != frozen_schema_bytes(schema):
+                    return False
+            except OSError:
+                return False
+        return True
+
+    def _probe_freeze_intact(
+        self, ledger: Ledger, probe_request: dict[str, Any], request_hash: str
+    ) -> bool:
+        """AD9-1: the probe's freeze is complete on disk iff request.json is
+        the record of EXACTLY ``probe_request`` (hash-bound) and the artifact
+        files match what that request freezes. Repair completeness is
+        re-derived from the artifacts themselves on every re-arm — an
+        interrupt between the replacement writes can never leave a restart
+        binding and launching on partial evidence."""
+        try:
+            record = ledger.read_request()
+        except (ValueError, OSError):
+            return False
+        if not isinstance(record, dict):
+            return False
+        if record.get("request") != probe_request or record.get("request_hash") != request_hash:
+            return False
+        return self._request_artifacts_intact(ledger, probe_request)
+
     def _is_authorized_probe(self, invocation_id: str) -> bool:
         """AD6-8/AD7-4: the quarantine exception is granted ONLY to the probe
         the gateway itself created: the internal ``requalify_probe`` marker AND
         the state-bound frozen request hash (``probe_request_hash``, a key only
         ``_ensure_requalify_probe`` writes at freeze/re-freeze) AND the request
-        record hashing its own content. Authorization binds to the FROZEN
-        request, never the current configuration — a ``--requalify-model``
-        change while a genuine probe is queued leaves it launchable (AD7-4:
-        round 3 compared against the current ``_probe_request()`` and stranded
-        the queued probe ACCEPTED); the next re-arm re-freezes under the new
-        configuration. A ledger that merely squats the predictable uuid5 id —
-        or doctors its marker, or rewrites the request files — authorizes
-        nothing."""
+        record hashing its own content AND (AD9-1) the prompt/schema files
+        carrying exactly what that frozen request freezes — the launch consumes
+        the FILES, so a hash-perfect record beside foreign file bytes
+        authorizes nothing. Authorization binds to the FROZEN request, never
+        the current configuration — a ``--requalify-model`` change while a
+        genuine probe is queued leaves it launchable (AD7-4: round 3 compared
+        against the current ``_probe_request()`` and stranded the queued probe
+        ACCEPTED); the next re-arm re-freezes under the new configuration. A
+        ledger that merely squats the predictable uuid5 id — or doctors its
+        marker, or rewrites the request files — authorizes nothing."""
         try:
             ledger = self.ledger(invocation_id)
             state = ledger.read()
@@ -1365,7 +1411,10 @@ class LlmGateway:
             request_hash = record.get("request_hash")
             if request_hash != state["probe_request_hash"]:
                 return False
-            return request_hash == sha256_hex(canonical_json_bytes(record.get("request")))
+            if request_hash != sha256_hex(canonical_json_bytes(record.get("request"))):
+                return False
+            request = record.get("request")
+            return isinstance(request, dict) and self._request_artifacts_intact(ledger, request)
         except (ValueError, OSError, KeyError):
             return False
 
@@ -1391,7 +1440,14 @@ class LlmGateway:
         (LAUNCH_INTENT/RUNNING/CANCEL_REQUESTED) are never touched here —
         recovery settles them and the next re-arm binds. A ledger WITHOUT the
         internal marker is not a probe ledger: it is left exactly as it is
-        (rejection preserved, never cancelled, never rearmed)."""
+        (rejection preserved, never cancelled, never rearmed).
+        AD9-1: the repair's completeness is DURABLE and re-derivable — the
+        re-freeze runs unless the artifacts on disk are provably the freeze of
+        the current probe request (record AND prompt.txt AND schema.json), so
+        an interrupt between the replacement writes makes the restart RE-ENTER
+        the re-freeze (all of it) instead of skipping the remaining
+        replacements on a matching state hash; a partial freeze can never bind
+        or launch."""
         invocation_id = self._requalify_probe_id()
         ledger = self.ledger(invocation_id)
         probe_request = self._probe_request()
@@ -1426,13 +1482,21 @@ class LlmGateway:
             repaired = True
             state = ledger.read()
         if state["state"] in TERMINAL_STATES:
-            if repaired or state.get("request_hash") != request_hash:
+            if (
+                repaired
+                or state.get("request_hash") != request_hash
+                or not self._probe_freeze_intact(ledger, probe_request, request_hash)
+            ):
                 # the probe configuration changed (AD6-8), or the repair needs
                 # internally written bytes (AD8-2 — a tampered legacy request
-                # file must never ride the repair into a launch): re-freeze at
-                # RE-ARM time — the request files and the state's hash —
-                # without resetting the attempt history; an in-flight probe
-                # always keeps the request it was launched with
+                # file must never ride the repair into a launch), or the
+                # freeze on disk is not PROVABLY complete (AD9-1 — the state
+                # hash matching is not enough: an interrupted re-freeze leaves
+                # request.json replaced but prompt.txt/schema.json stale, and
+                # the restart must resume the replacement, never skip it):
+                # re-freeze at RE-ARM time — the request files and the state's
+                # hash — without resetting the attempt history; an in-flight
+                # probe always keeps the request it was launched with
                 record = {
                     "invocation_id": invocation_id,
                     "request_hash": request_hash,
@@ -1445,13 +1509,7 @@ class LlmGateway:
                     atomic_write(ledger.prompt_path, prompt.encode("utf-8"))
                 schema = probe_request.get("schema")
                 if isinstance(schema, dict):
-                    atomic_write(
-                        ledger.schema_path,
-                        json.dumps(
-                            schema, ensure_ascii=False, sort_keys=True, separators=(",", ":")
-                        ).encode("utf-8")
-                        + b"\n",
-                    )
+                    atomic_write(ledger.schema_path, frozen_schema_bytes(schema))
                 ledger.update(
                     request_hash=request_hash,
                     requalify_probe=True,
