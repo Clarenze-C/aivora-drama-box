@@ -484,10 +484,11 @@ def test_ad10_every_settled_attempt_and_its_quota_observation_are_persisted(llm_
     runtime = world.runtime(make_llm_handler(world))
 
     quota = {
-        "five_hour_bp": 1000,
-        "five_hour_reset_at_ms": 1_800_000_000_000,
+        # AD5-5: A0-R1's field names (strict_quota_snapshot)
+        "5h_bp": 1000,
+        "5h_reset_ms": 1_800_000_000_000,
         "week_bp": 2500,
-        "week_reset_at_ms": 1_900_000_000_000,
+        "week_reset_ms": 1_900_000_000_000,
     }
     refused = FakeLlmGatewayClient.succeeded_result(call.invocation_id, _output(call))
     refused.update(
@@ -528,8 +529,8 @@ def test_ad10_every_settled_attempt_and_its_quota_observation_are_persisted(llm_
     record.state = "DONE"
     succeeded = FakeLlmGatewayClient.succeeded_result(call.invocation_id, _output(call))
     succeeded["attempt"] = 3
-    succeeded["quota_before"] = {**quota, "five_hour_bp": 1100}
-    succeeded["quota_after"] = {**quota, "five_hour_bp": 1200}
+    succeeded["quota_before"] = {**quota, "5h_bp": 1100}
+    succeeded["quota_after"] = {**quota, "5h_bp": 1200}
     record.result = succeeded
     world.clock.advance(ms=5_000)
     runtime.run_cycle()
@@ -592,3 +593,208 @@ def test_ad10_a_conflicting_attempt_replay_is_rejected(llm_world):
                 record.result,
                 record.result["structured_output_text"],
             )
+
+
+# --- A0-D fix2 AD5-1: the frozen request carries the expected identity ----------------------
+
+
+def test_ad5_1_the_step_freezes_and_propagates_the_expected_identity(llm_world):
+    """AD5-1: the request the producer POSTs must include the policy identity
+    the gateway freezes and binds settlement to — the round-2 regression was
+    exactly this producer mismatch (normal calls failed admission 400)."""
+    world = llm_world
+    job_id = world.enqueue_llm_job()
+    call = world.call_for(job_id)
+    world.client.script_invocation(call.invocation_id, state="ACCEPTED")
+    runtime = world.runtime(make_llm_handler(world))
+
+    runtime.run_cycle()  # claim 1: accept → SUBMITTED
+    posted = world.client.script[call.invocation_id].request_text
+    assert posted is not None, "the submit must have POSTed the frozen request"
+    request = json.loads(posted)
+    assert request["policy_identity"] == "fake-identity"
+    # the persisted frozen call carries the identity too (it IS the frozen call)
+    frozen = json.loads(world.invocation_row(call.logical_call_id)["frozen_call_text"])
+    assert frozen["policy_identity"] == "fake-identity"
+    # and request_text is byte-stable across claims (a changed hash would 409)
+    assert call.request_text == posted
+
+
+def test_ad5_1_a_call_frozen_without_an_identity_is_filled_from_the_step(llm_world):
+    """The step guarantees the binding: a handler that forgot the identity
+    still freezes the step's expected (qualified) identity — deterministically,
+    so the request hash never changes between claims."""
+    world = llm_world
+    job_id = world.enqueue_llm_job()
+    complete = world.call_for(job_id)
+    from dataclasses import replace
+
+    bare = replace(complete, policy_identity=None)
+    world.client.script_invocation(complete.invocation_id, state="ACCEPTED")
+    seen: list[str] = []
+
+    def handler(ctx):
+        step_call = bare
+        # the step must freeze the identity itself; ensure() is the producer
+        try:
+            world.step.ensure(ctx, step_call)
+        except Exception as exc:  # LlmWait expected on the first claim
+            from microdrama.core.jobs import LlmWait
+
+            assert isinstance(exc, LlmWait), exc
+        seen.append(world.client.script[complete.invocation_id].request_text or "")
+        from microdrama.core.jobs import LlmWait
+
+        raise LlmWait(complete.invocation_id, 5_000)
+
+    world.runtime(handler).run_cycle()
+    assert seen and json.loads(seen[0]).get("policy_identity") == "fake-identity"
+
+
+def test_ad5_1_an_unexpected_frozen_identity_is_refused_at_admission(llm_world):
+    """The frozen identity is bound to qualification: a call frozen with an
+    identity other than the step's expected one never POSTs."""
+    from dataclasses import replace
+
+    world = llm_world
+    job_id = world.enqueue_llm_job()
+    call = replace(world.call_for(job_id), policy_identity="sha256:someone-else")
+    world.client.script_invocation(call.invocation_id, state="ACCEPTED")
+
+    def handler(ctx):
+        world.step.ensure(ctx, call)
+
+    runtime = world.runtime(handler)
+    runtime.run_cycle()
+    job = world.job_row(job_id)
+    assert job["status"] == "FAILED" and job["error_code"] == "LLM_GATEWAY_UNHEALTHY"
+    assert ("accept", call.invocation_id) not in world.client.calls
+    with world.db.transaction(readonly=True) as tx:
+        row = tx.fetchone(
+            "SELECT count(*) AS n FROM provider_operations WHERE job_id = %s", (job_id,)
+        )
+    assert row["n"] == 0, "a refused admission must not leave a blocking intent"
+
+
+# --- A0-D fix2 AD5-5: the quota mapper reads the A0-R1 field names --------------------------
+
+
+def test_ad5_5_quota_mapping_reads_the_a0_r1_field_names(llm_world):
+    """AD5-5: A0-R1 emits ``5h_bp``/``5h_reset_ms``/``week_bp``/``week_reset_ms``
+    (``strict_quota_snapshot``); the mapper must read exactly those names — the
+    five_hour_*/week_* spellings lose both five-hour readings and both resets."""
+    world = llm_world
+    job_id = world.enqueue_llm_job()
+    call = world.call_for(job_id)
+    record = world.client.script_invocation(call.invocation_id, state="RUNNING")
+    runtime = world.runtime(make_llm_handler(world))
+    runtime.run_cycle()  # SUBMITTED → RUNNING
+
+    started = 1_800_000_000_000
+    result = FakeLlmGatewayClient.succeeded_result(call.invocation_id, _output(call))
+    result.update(
+        {
+            "quota_before": {
+                "5h_bp": 1000,
+                "5h_reset_ms": started + 3_600_000,
+                "week_bp": 2500,
+                "week_reset_ms": started + 86_400_000,
+            },
+            "quota_after": {
+                "5h_bp": 1100,
+                "5h_reset_ms": started + 3_600_000,
+                "week_bp": 2510,
+                "week_reset_ms": started + 86_400_000,
+            },
+            "concurrent_jobs": 0,
+        }
+    )
+    result.pop("policy_identity", None)
+    result["policy_identity"] = "fake-identity"
+    record.state = "DONE"
+    record.result = result
+    record.attempts = [{"attempt": 1, "launched": True, "outcome": "SUCCEEDED"}]
+    world.clock.advance(ms=5_000)
+    runtime.run_cycle()  # adopt + mirror the quota observation
+    assert world.job_row(job_id)["status"] == "SUCCEEDED"
+    with world.db.transaction(readonly=True) as tx:
+        quotas = tx.fetchall(
+            "SELECT * FROM quota_observations WHERE invocation_id = %s",
+            (uuid.UUID(call.invocation_id),),
+        )
+    assert len(quotas) == 1
+    row = quotas[0]
+    assert row["five_hour_before_bp"] == 1000 and row["five_hour_after_bp"] == 1100
+    assert row["five_hour_reset_at_ms"] == started + 3_600_000
+    assert row["week_before_bp"] == 2500 and row["week_after_bp"] == 2510
+    assert row["week_reset_at_ms"] == started + 86_400_000
+    assert row["unreadable"] is False and row["uncertainty"] == []
+
+
+# --- A0-D fix2 AD5-9: gate new admissions BEFORE creating/rearming their intent -------------
+
+
+def test_ad5_9_red_health_refusal_creates_no_local_intent(llm_world):
+    """AD5-9: a reachable-but-red gateway must refuse a NEW admission before
+    the operation is created — round 1 began (PENDING_SUBMIT) first and then
+    raised, leaving blocking work locally despite no POST."""
+    world = llm_world
+    job_id = world.enqueue_llm_job()
+    call = world.call_for(job_id)
+    world.client.script_invocation(call.invocation_id, state="ACCEPTED")
+    world.client.health_ok = False  # reachable, red
+    runtime = world.runtime(make_llm_handler(world))  # the gate is ON
+    runtime.run_cycle()
+    job = world.job_row(job_id)
+    assert job["status"] == "FAILED" and job["error_code"] == "LLM_GATEWAY_UNHEALTHY"
+    assert ("accept", call.invocation_id) not in world.client.calls
+    with world.db.transaction(readonly=True) as tx:
+        row = tx.fetchone(
+            "SELECT count(*) AS n FROM provider_operations WHERE job_id = %s", (job_id,)
+        )
+    assert row["n"] == 0, "a refused admission must not leave a blocking intent"
+
+
+def test_ad5_9_red_health_refuses_a_rearm_without_touching_the_settled_op(llm_world):
+    """AD5-9: re-arming a REFUSED_PRELAUNCH operation is a new admission too —
+    the gate runs before the rearm, and the settled op is left untouched."""
+    world = llm_world
+    job_id = world.enqueue_llm_job()
+    call = world.call_for(job_id)
+    record = world.client.script_invocation(call.invocation_id, state="REFUSED")
+    refused = FakeLlmGatewayClient.succeeded_result(call.invocation_id, _output(call))
+    refused.update(
+        {
+            "outcome": "REFUSED",
+            "launched": False,
+            "refusal_reason": "QUOTA_5H",
+            "retry_at_ms": 1,
+        }
+    )
+    record.result = refused
+    record.attempts = [
+        {"attempt": 1, "launched": False, "outcome": "REFUSED", "refusal_reason": "QUOTA_5H"}
+    ]
+    runtime = world.runtime(make_llm_handler(world))
+    runtime.run_cycle()  # submit → accept(REFUSED) → readmit → SUBMITTED
+    # the readmitted attempt is refused too (the fake's readmit set ACCEPTED)
+    record.attempts[-1] = {
+        "attempt": 2,
+        "launched": False,
+        "outcome": "REFUSED",
+        "refusal_reason": "QUOTA_5H",
+    }
+    record.state = "REFUSED"
+    world.clock.advance(ms=5_000)
+    runtime.run_cycle()  # poll → REFUSED_PRELAUNCH + deferral
+    op = world.op_row(job_id)
+    assert op["state"] == "REFUSED_PRELAUNCH"
+
+    # the deferral elapses; the gateway is red now: the rearm must be refused
+    world.client.health_ok = False
+    world.clock.advance(ms=60_000)
+    runtime.run_cycle()
+    job = world.job_row(job_id)
+    assert job["status"] == "FAILED" and job["error_code"] == "LLM_GATEWAY_UNHEALTHY"
+    assert world.op_row(job_id)["state"] == "REFUSED_PRELAUNCH"  # untouched
+    assert ("readmit", call.invocation_id) not in world.client.calls[-2:]

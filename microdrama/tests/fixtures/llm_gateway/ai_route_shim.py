@@ -187,16 +187,17 @@ def main() -> int:
         "model_usage": {"claude-sonnet": {"input": 100, "output": 50}},
         "cost_estimate_microusd": 1250,
         "quota_before": {
-            "five_hour_bp": 1000,
-            "five_hour_reset_at_ms": started + 3_600_000,
+            # AD5-5: A0-R1's strict_quota_snapshot field names, verbatim
+            "5h_bp": 1000,
+            "5h_reset_ms": started + 3_600_000,
             "week_bp": 2500,
-            "week_reset_at_ms": started + 86_400_000,
+            "week_reset_ms": started + 86_400_000,
         },
         "quota_after": {
-            "five_hour_bp": 1100,
-            "five_hour_reset_at_ms": started + 3_600_000,
+            "5h_bp": 1100,
+            "5h_reset_ms": started + 3_600_000,
             "week_bp": 2510,
-            "week_reset_at_ms": started + 86_400_000,
+            "week_reset_ms": started + 86_400_000,
         },
         "concurrent_jobs": 0,
     }

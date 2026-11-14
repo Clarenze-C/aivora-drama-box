@@ -1,4 +1,4 @@
-"""The shared frozen-result validation (A0-D fix1 AD-9).
+"""The shared frozen-result validation (A0-D fix1 AD-9, fix2 AD5-3).
 
 One implementation of the result-envelope, integrity and frozen-schema rules
 for the Drama Box side — used by normal adoption (``LlmStep``), recovery (the
@@ -15,12 +15,12 @@ Rules (mirror of §3.5 and the gateway's reader):
   this result claims, and a known outcome;
 - integrity (SUCCEEDED): ``structured_output_sha256`` must cover
   ``structured_output_text`` byte-exactly, and the text must be a JSON object;
-- identity (AD-1): a result that claims a policy identity is bound to the
-  frozen request's expected identity;
+- identity (AD-1, outcome-aware): a result that claims a policy identity is
+  bound to the frozen request's expected identity, whatever the outcome;
 - frozen schema (SUCCEEDED): the parsed output validates against the frozen
-  call's JSON schema — the structural subset (``type``/``required``/
-  ``properties``) that both sides implement; the CLI's full JSON Schema
-  enforcement stays authoritative at execution time.
+  call's JSON schema — the ENFORCED vocabulary below. A schema using any
+  constraint keyword outside the vocabulary cannot validate (the gateway
+  refuses it at accept); an unenforced constraint is not a check (AD5-3).
 """
 
 from __future__ import annotations
@@ -47,13 +47,100 @@ RESULT_OUTCOMES = frozenset(
     }
 )
 
+#: AD5-3: the schema vocabulary both sides ENFORCE. The gateway refuses a
+#: frozen schema using any other constraint keyword at accept, and both
+#: readers refuse to validate against one: silently ignoring a constraint
+#: (round 1's ``confidence: 2`` against ``maximum: 1``) is not validation.
+SUPPORTED_SCHEMA_KEYWORDS = frozenset(
+    {
+        "type",
+        "properties",
+        "required",
+        "items",
+        "enum",
+        "const",
+        "minimum",
+        "maximum",
+        "minLength",
+        "maxLength",
+        "minItems",
+        "maxItems",
+        "additionalProperties",
+    }
+)
+#: annotations carry no constraint: read and ignored
+ANNOTATION_SCHEMA_KEYWORDS = frozenset(
+    {"title", "description", "default", "examples", "$schema", "$comment"}
+)
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _is_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _json_equal(left: Any, right: Any) -> bool:
+    """JSON equality: booleans are never numbers (``True != 1`` here)."""
+    if isinstance(left, bool) != isinstance(right, bool):
+        return False
+    return left == right
+
+
+def schema_shape_violation(schema: dict[str, Any]) -> str | None:
+    """The keyword/shape walk shared by both sides (AD5-3): every constraint
+    keyword must be inside the enforced vocabulary and well-formed. None = the
+    schema speaks the vocabulary."""
+    for key in schema:
+        if key not in SUPPORTED_SCHEMA_KEYWORDS and key not in ANNOTATION_SCHEMA_KEYWORDS:
+            return f"unsupported schema keyword {key!r}"
+    if "type" in schema and not isinstance(schema["type"], str):
+        return "type must be a string"
+    if "required" in schema and not isinstance(schema["required"], list):
+        return "required must be an array"
+    if "properties" in schema and not isinstance(schema["properties"], dict):
+        return "properties must be an object"
+    if "items" in schema and not isinstance(schema["items"], dict):
+        return "items must be an object"
+    if "enum" in schema and not isinstance(schema["enum"], list):
+        return "enum must be an array"
+    additional = schema.get("additionalProperties")
+    if additional is not None and not isinstance(additional, bool):
+        return "additionalProperties must be a boolean"
+    for bound in ("minimum", "maximum"):
+        if bound in schema and not _is_number(schema[bound]):
+            return f"{bound} must be a number"
+    for bound in ("minLength", "maxLength", "minItems", "maxItems"):
+        if bound in schema and not _is_int(schema[bound]):
+            return f"{bound} must be an integer"
+    if isinstance(schema.get("properties"), dict):
+        for name, subschema in schema["properties"].items():
+            if not isinstance(subschema, dict):
+                return f"{name}: a subschema must be an object"
+            reason = schema_shape_violation(subschema)
+            if reason is not None:
+                return f"{name}: {reason}"
+    if isinstance(schema.get("items"), dict):
+        reason = schema_shape_violation(schema["items"])
+        if reason is not None:
+            return f"items: {reason}"
+    return None
+
 
 def subset_schema_violation(value: Any, schema: dict[str, Any]) -> str | None:
-    """The structural subset both sides implement (type/required/properties).
-    Unsupported keywords are ignored; the CLI's full JSON Schema enforcement
-    stays authoritative at execution time."""
+    """Validate ``value`` against the ENFORCED schema vocabulary (AD5-3):
+    type, required, properties, items, enum, const, numeric bounds, length
+    and item-count bounds, and ``additionalProperties: false``. A schema using
+    an unsupported keyword cannot validate — an unenforced constraint is not
+    a check (the CLI's full JSON Schema enforcement stays authoritative at
+    execution time, above this belt-and-braces subset)."""
     if not isinstance(schema, dict):
         return None
+    shape = schema_shape_violation(schema)
+    if shape is not None:
+        return shape
     expected = schema.get("type")
     if isinstance(expected, str):
         ok = {
@@ -63,15 +150,48 @@ def subset_schema_violation(value: Any, schema: dict[str, Any]) -> str | None:
             "boolean": isinstance(value, bool),
             "null": value is None,
             "integer": isinstance(value, int) and not isinstance(value, bool),
-            "number": isinstance(value, (int, float)) and not isinstance(value, bool),
+            "number": _is_number(value),
         }.get(expected, True)
         if not ok:
             return f"type {expected} expected"
+    enum = schema.get("enum")
+    if isinstance(enum, list) and not any(_json_equal(value, item) for item in enum):
+        return f"{value!r} is not one of the enum values"
+    if "const" in schema and not _json_equal(value, schema["const"]):
+        return f"{value!r} is not the const value"
+    if _is_number(value):
+        minimum, maximum = schema.get("minimum"), schema.get("maximum")
+        if _is_number(minimum) and value < minimum:
+            return f"{value} is below the minimum {minimum}"
+        if _is_number(maximum) and value > maximum:
+            return f"{value} is above the maximum {maximum}"
+    if isinstance(value, str):
+        min_length, max_length = schema.get("minLength"), schema.get("maxLength")
+        if _is_int(min_length) and len(value) < min_length:
+            return f"the string is shorter than minLength {min_length}"
+        if _is_int(max_length) and len(value) > max_length:
+            return f"the string is longer than maxLength {max_length}"
+    if isinstance(value, list):
+        min_items, max_items = schema.get("minItems"), schema.get("maxItems")
+        if _is_int(min_items) and len(value) < min_items:
+            return f"the array has fewer than minItems {min_items}"
+        if _is_int(max_items) and len(value) > max_items:
+            return f"the array has more than maxItems {max_items}"
+        items = schema.get("items")
+        if isinstance(items, dict):
+            for index, element in enumerate(value):
+                reason = subset_schema_violation(element, items)
+                if reason is not None:
+                    return f"items[{index}]: {reason}"
     for key in schema.get("required") or []:
         if not isinstance(value, dict) or key not in value:
             return f"required property {key!r} missing"
     properties = schema.get("properties")
     if isinstance(properties, dict) and isinstance(value, dict):
+        if schema.get("additionalProperties") is False:
+            for key in value:
+                if key not in properties:
+                    return f"additional property {key!r} is not allowed"
         for key, subschema in properties.items():
             if key in value:
                 reason = subset_schema_violation(value[key], subschema)
@@ -132,4 +252,12 @@ def validate_gateway_result(
     return None
 
 
-__all__ = ["RESULT_OUTCOMES", "RESULT_SCHEMA", "subset_schema_violation", "validate_gateway_result"]
+__all__ = [
+    "ANNOTATION_SCHEMA_KEYWORDS",
+    "RESULT_OUTCOMES",
+    "RESULT_SCHEMA",
+    "SUPPORTED_SCHEMA_KEYWORDS",
+    "schema_shape_violation",
+    "subset_schema_violation",
+    "validate_gateway_result",
+]

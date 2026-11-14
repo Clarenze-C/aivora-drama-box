@@ -93,7 +93,7 @@ RESULT_OUTCOMES = frozenset(
 )
 #: §3.1 budget bounds (the role's own maximum; the CLI re-validates)
 MAX_BUDGET_MICROUSD = 3_000_000
- #: reasons recorded on an invocation-level cancellation (evidence for the consumer)
+#: reasons recorded on an invocation-level cancellation (evidence for the consumer)
 DEFAULT_READWRITE_PATHS = (
     "/root/.claude",
     "/root/.claude.json",
@@ -190,9 +190,7 @@ class SystemdInspectionError(Exception):
     """systemd could not be asked about a unit. Never mistakable for absence."""
 
 
-def _systemd_run_spawn(
-    argv: list[str], *, timeout_s: float
-) -> subprocess.CompletedProcess[str]:
+def _systemd_run_spawn(argv: list[str], *, timeout_s: float) -> subprocess.CompletedProcess[str]:
     """Run ``systemd-run``. A completed process (any exit code) answered; a
     timeout/OSError is AMBIGUOUS — the unit may already have been created."""
     return subprocess.run(argv, capture_output=True, text=True, timeout=timeout_s)
@@ -238,14 +236,102 @@ def systemctl(
 # (§4.1). A corpus test cross-checks the two implementations agree.
 
 
+#: AD5-3: the schema vocabulary the gateway ENFORCES (a verbatim twin of
+#: ``microdrama.llm.result_validation``; the gateway cannot import the package
+#: — §4.1). A frozen schema using any other constraint keyword is refused at
+#: accept, and a result validated against one cannot pass settlement:
+#: silently ignoring a constraint (``confidence: 2`` against ``maximum: 1``)
+#: is not validation.
+SUPPORTED_SCHEMA_KEYWORDS = frozenset(
+    {
+        "type",
+        "properties",
+        "required",
+        "items",
+        "enum",
+        "const",
+        "minimum",
+        "maximum",
+        "minLength",
+        "maxLength",
+        "minItems",
+        "maxItems",
+        "additionalProperties",
+    }
+)
+#: annotations carry no constraint: read and ignored
+ANNOTATION_SCHEMA_KEYWORDS = frozenset(
+    {"title", "description", "default", "examples", "$schema", "$comment"}
+)
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _is_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _json_equal(left: Any, right: Any) -> bool:
+    """JSON equality: booleans are never numbers (``True != 1`` here)."""
+    if isinstance(left, bool) != isinstance(right, bool):
+        return False
+    return left == right
+
+
+def schema_shape_violation(schema: dict[str, Any]) -> str | None:
+    """The keyword/shape walk shared by both sides (AD5-3): every constraint
+    keyword must be inside the enforced vocabulary and well-formed. None = the
+    schema speaks the vocabulary."""
+    for key in schema:
+        if key not in SUPPORTED_SCHEMA_KEYWORDS and key not in ANNOTATION_SCHEMA_KEYWORDS:
+            return f"unsupported schema keyword {key!r}"
+    if "type" in schema and not isinstance(schema["type"], str):
+        return "type must be a string"
+    if "required" in schema and not isinstance(schema["required"], list):
+        return "required must be an array"
+    if "properties" in schema and not isinstance(schema["properties"], dict):
+        return "properties must be an object"
+    if "items" in schema and not isinstance(schema["items"], dict):
+        return "items must be an object"
+    if "enum" in schema and not isinstance(schema["enum"], list):
+        return "enum must be an array"
+    additional = schema.get("additionalProperties")
+    if additional is not None and not isinstance(additional, bool):
+        return "additionalProperties must be a boolean"
+    for bound in ("minimum", "maximum"):
+        if bound in schema and not _is_number(schema[bound]):
+            return f"{bound} must be a number"
+    for bound in ("minLength", "maxLength", "minItems", "maxItems"):
+        if bound in schema and not _is_int(schema[bound]):
+            return f"{bound} must be an integer"
+    if isinstance(schema.get("properties"), dict):
+        for name, subschema in schema["properties"].items():
+            if not isinstance(subschema, dict):
+                return f"{name}: a subschema must be an object"
+            reason = schema_shape_violation(subschema)
+            if reason is not None:
+                return f"{name}: {reason}"
+    if isinstance(schema.get("items"), dict):
+        reason = schema_shape_violation(schema["items"])
+        if reason is not None:
+            return f"items: {reason}"
+    return None
+
+
 def subset_schema_violation(value: Any, schema: dict[str, Any]) -> str | None:
-    """Validate the structural subset the gateway freezes (``type``,
-    ``required``, ``properties``). Unsupported keywords are ignored — the CLI's
-    full JSON Schema enforcement stays authoritative at execution time; this is
-    the belt-and-braces check that ``{}`` never passes a schema requiring
-    ``line`` (AD-9)."""
+    """Validate ``value`` against the ENFORCED schema vocabulary (AD5-3):
+    type, required, properties, items, enum, const, numeric bounds, length
+    and item-count bounds, and ``additionalProperties: false``. A schema using
+    an unsupported keyword cannot validate — an unenforced constraint is not
+    a check (the CLI's full JSON Schema enforcement stays authoritative at
+    execution time, above this belt-and-braces subset)."""
     if not isinstance(schema, dict):
         return None
+    shape = schema_shape_violation(schema)
+    if shape is not None:
+        return shape
     expected = schema.get("type")
     if isinstance(expected, str):
         ok = {
@@ -255,15 +341,48 @@ def subset_schema_violation(value: Any, schema: dict[str, Any]) -> str | None:
             "boolean": isinstance(value, bool),
             "null": value is None,
             "integer": isinstance(value, int) and not isinstance(value, bool),
-            "number": isinstance(value, (int, float)) and not isinstance(value, bool),
+            "number": _is_number(value),
         }.get(expected, True)
         if not ok:
             return f"type {expected} expected"
+    enum = schema.get("enum")
+    if isinstance(enum, list) and not any(_json_equal(value, item) for item in enum):
+        return f"{value!r} is not one of the enum values"
+    if "const" in schema and not _json_equal(value, schema["const"]):
+        return f"{value!r} is not the const value"
+    if _is_number(value):
+        minimum, maximum = schema.get("minimum"), schema.get("maximum")
+        if _is_number(minimum) and value < minimum:
+            return f"{value} is below the minimum {minimum}"
+        if _is_number(maximum) and value > maximum:
+            return f"{value} is above the maximum {maximum}"
+    if isinstance(value, str):
+        min_length, max_length = schema.get("minLength"), schema.get("maxLength")
+        if _is_int(min_length) and len(value) < min_length:
+            return f"the string is shorter than minLength {min_length}"
+        if _is_int(max_length) and len(value) > max_length:
+            return f"the string is longer than maxLength {max_length}"
+    if isinstance(value, list):
+        min_items, max_items = schema.get("minItems"), schema.get("maxItems")
+        if _is_int(min_items) and len(value) < min_items:
+            return f"the array has fewer than minItems {min_items}"
+        if _is_int(max_items) and len(value) > max_items:
+            return f"the array has more than maxItems {max_items}"
+        items = schema.get("items")
+        if isinstance(items, dict):
+            for index, element in enumerate(value):
+                reason = subset_schema_violation(element, items)
+                if reason is not None:
+                    return f"items[{index}]: {reason}"
     for key in schema.get("required") or []:
         if not isinstance(value, dict) or key not in value:
             return f"required property {key!r} missing"
     properties = schema.get("properties")
     if isinstance(properties, dict) and isinstance(value, dict):
+        if schema.get("additionalProperties") is False:
+            for key in value:
+                if key not in properties:
+                    return f"additional property {key!r} is not allowed"
         for key, subschema in properties.items():
             if key in value:
                 reason = subset_schema_violation(value[key], subschema)
@@ -280,10 +399,11 @@ def result_envelope_violation(
     request: dict[str, Any] | None = None,
 ) -> str | None:
     """The shared result-envelope, integrity, identity and frozen-schema rules
-    (AD-1/AD-9). None = valid; a string = the violation. Envelope: schema
-    marker, ids, a known outcome. Integrity: the structured output's SHA-256.
-    Identity (AD-1): a result that claims a policy identity must be bound to
-    the frozen request's expected identity."""
+    (AD-1/AD-9/AD5-3). None = valid; a string = the violation. Envelope:
+    schema marker, ids, a known outcome. Identity (outcome-aware, AD5-3):
+    a result that claims a policy identity must be bound to the frozen
+    request's expected identity, WHATEVER the outcome — the src twin's rule.
+    Integrity: the structured output's SHA-256."""
     if result.get("schema") != RESULT_SCHEMA:
         return "not an ai-route.result/3 envelope"
     if result.get("invocation_id") != invocation_id or result.get("attempt") != attempt:
@@ -291,6 +411,11 @@ def result_envelope_violation(
     outcome = result.get("outcome")
     if not isinstance(outcome, str) or outcome not in RESULT_OUTCOMES:
         return f"unknown outcome {outcome!r}"
+    claimed_identity = result.get("policy_identity")
+    if isinstance(claimed_identity, str) and claimed_identity:
+        expected = (request or {}).get("policy_identity")
+        if isinstance(expected, str) and expected and claimed_identity != expected:
+            return "the result's policy identity is not the frozen request's identity"
     if outcome != "SUCCEEDED":
         return None  # non-success outcomes carry no output to validate
     text = result.get("structured_output_text")
@@ -299,19 +424,12 @@ def result_envelope_violation(
     digest = result.get("structured_output_sha256")
     if not isinstance(digest, str) or hashlib.sha256(text.encode("utf-8")).hexdigest() != digest:
         return "structured_output_sha256 does not match structured_output_text"
-    import json as _json
-
     try:
-        parsed = _json.loads(text)
+        parsed = json.loads(text)
     except ValueError:
         return "structured_output_text is not JSON"
     if not isinstance(parsed, dict):
         return "the structured output is not an object"
-    claimed_identity = result.get("policy_identity")
-    if isinstance(claimed_identity, str) and claimed_identity:
-        expected = (request or {}).get("policy_identity")
-        if isinstance(expected, str) and expected and claimed_identity != expected:
-            return "the result's policy identity is not the frozen request's identity"
     schema = (request or {}).get("schema")
     if isinstance(schema, dict) and schema:
         reason = subset_schema_violation(parsed, schema)
@@ -325,13 +443,21 @@ def _validate_frozen_request(request: dict[str, Any]) -> None:
     prompt, budget, deadline and the expected policy identity (schema optional)
     — because every one of them rides the A0-R1 interface at launch. Refusing
     an incomplete request at accept is far cheaper than a launch that the CLI
-    must refuse (exit 2, no result, UNKNOWN)."""
+    must refuse (exit 2, no result, UNKNOWN).
+
+    AD5-3: the frozen schema must speak the enforced vocabulary — an
+    unsupported constraint keyword is refused at accept, before it is frozen,
+    because the settlement reader will not enforce it."""
     for key in ("model", "profile", "prompt", "policy_identity"):
         value = request.get(key)
         if not isinstance(value, str) or not value:
             raise GatewayError(400, "BAD_REQUEST_TEXT", f"the request needs a non-empty {key}")
     budget = request.get("max_budget_microusd")
-    if not isinstance(budget, int) or isinstance(budget, bool) or not 0 < budget <= MAX_BUDGET_MICROUSD:
+    if (
+        not isinstance(budget, int)
+        or isinstance(budget, bool)
+        or not 0 < budget <= MAX_BUDGET_MICROUSD
+    ):
         raise GatewayError(
             400,
             "BAD_REQUEST_TEXT",
@@ -343,6 +469,14 @@ def _validate_frozen_request(request: dict[str, Any]) -> None:
     schema = request.get("schema")
     if schema is not None and not isinstance(schema, dict):
         raise GatewayError(400, "BAD_REQUEST_TEXT", "schema must be a JSON object when present")
+    if isinstance(schema, dict) and schema:
+        reason = schema_shape_violation(schema)
+        if reason is not None:
+            raise GatewayError(
+                400,
+                "BAD_REQUEST_TEXT",
+                f"the frozen schema is outside the enforced vocabulary: {reason}",
+            )
 
 
 # --- the durable ledger ---------------------------------------------------------------------
@@ -456,8 +590,9 @@ class Ledger:
         if isinstance(schema, dict):
             atomic_write(
                 self.schema_path,
-                json.dumps(schema, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-                .encode("utf-8")
+                json.dumps(
+                    schema, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+                ).encode("utf-8")
                 + b"\n",
             )
         state = {
@@ -854,9 +989,9 @@ class LlmGateway:
         deadline_s = int(request["deadline_s"])
         runtime_max_sec = self.config.get("runtime_max_sec") or (deadline_s + 60)
         result_path = str(ledger.result_path(attempt).absolute())
-        readwrite = list(dict.fromkeys(
-            [*self.config["readwrite_paths"], str(self.store.absolute())]
-        ))
+        readwrite = list(
+            dict.fromkeys([*self.config["readwrite_paths"], str(self.store.absolute())])
+        )
         argv = [
             self.config["systemd_run_command"],
             f"--unit={self.unit_name(invocation_id, attempt)}",
@@ -937,9 +1072,7 @@ class LlmGateway:
                         refusal_reason=result.get("refusal_reason"),
                         retry_at_ms=result.get("retry_at_ms"),
                         ended_at_ms=result.get("ended_at_ms"),
-                        result_sha256=sha256_hex(
-                            (ledger.result_path(attempt)).read_bytes()
-                        ),
+                        result_sha256=sha256_hex((ledger.result_path(attempt)).read_bytes()),
                     )
                 self._settle_cancelled(ledger, state)
                 self._systemctl("reset-failed", unit, timeout=5)
@@ -1327,7 +1460,9 @@ def _make_handler(gateway: LlmGateway) -> type[BaseHTTPRequestHandler]:
                     body = json.loads(self._body() or b"{}")
                     identity = body.get("policy_identity")
                     if not isinstance(identity, str) or not identity:
-                        self._reply(400, {"error": "BAD_IDENTITY", "detail": "policy_identity is required"})
+                        self._reply(
+                            400, {"error": "BAD_IDENTITY", "detail": "policy_identity is required"}
+                        )
                         return
                     self._guard(lambda: gateway.requalify(identity))
                     return
@@ -1374,11 +1509,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--tombstone-days", type=int, default=400)
     parser.add_argument("--verbose", action="store_true")
     parser.add_argument(
-        "--timeout-stop-sec", type=int, default=TIMEOUT_STOP_SEC,
+        "--timeout-stop-sec",
+        type=int,
+        default=TIMEOUT_STOP_SEC,
         help="unit TimeoutStopSec (test seam; production default 10)",
     )
     parser.add_argument(
-        "--runtime-max-sec", type=int, default=None,
+        "--runtime-max-sec",
+        type=int,
+        default=None,
         help="override RuntimeMaxSec (test seam; production default is deadline_s + 60)",
     )
     parser.add_argument("--socket-dir-mode", default="0750")
@@ -1401,11 +1540,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="how long to wait for systemd-run before treating the launch as ambiguous (AD-8)",
     )
     parser.add_argument(
-        "--crash-after", choices=CRASH_AFTER_CHOICES, default=None,
+        "--crash-after",
+        choices=CRASH_AFTER_CHOICES,
+        default=None,
         help="die hard at a §4.3 ledger boundary (A0-8 crash proofs; tests only)",
     )
     parser.add_argument(
-        "--once", action="store_true",
+        "--once",
+        action="store_true",
         help="one recover+pump+supervise pass, then exit (tests only)",
     )
     return parser.parse_args(argv)

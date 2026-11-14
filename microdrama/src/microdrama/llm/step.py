@@ -23,6 +23,7 @@ import hashlib
 import json
 import uuid
 from dataclasses import dataclass
+from dataclasses import replace as dataclass_replace
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -119,6 +120,12 @@ class FrozenLlmCall:
     Transport recovery reuses the same ``logical_call_id``; a new content attempt
     gets a new one. Arbitrary JSON (the schema) is carried as canonical text so
     fractional bounds survive byte-exactly (A0R-10).
+
+    AD5-1: ``policy_identity`` is part of the frozen request — the gateway
+    freezes it at accept and binds every settled result to it, and admission
+    refuses a request without one. ``LlmStep`` fills it from its expected
+    (qualified) identity when a handler forgot, so the producer and the
+    gateway's admission contract cannot diverge again.
     """
 
     logical_call_id: str
@@ -128,6 +135,7 @@ class FrozenLlmCall:
     schema_text: str
     max_budget_microusd: int
     deadline_s: int
+    policy_identity: str | None = None
     season_id: uuid.UUID | None = None
     episode_id: uuid.UUID | None = None
 
@@ -145,6 +153,7 @@ class FrozenLlmCall:
                 "schema": json.loads(self.schema_text),
                 "max_budget_microusd": self.max_budget_microusd,
                 "deadline_s": self.deadline_s,
+                "policy_identity": self.policy_identity,
             },
             ensure_ascii=False,
             sort_keys=True,
@@ -166,6 +175,7 @@ class FrozenLlmCall:
                 "schema_text": self.schema_text,
                 "max_budget_microusd": self.max_budget_microusd,
                 "deadline_s": self.deadline_s,
+                "policy_identity": self.policy_identity,
                 "season_id": str(self.season_id) if self.season_id else None,
                 "episode_id": str(self.episode_id) if self.episode_id else None,
             },
@@ -202,7 +212,11 @@ def _attempt_evidence_sha(entry: dict[str, Any]) -> str:
 
 def _quota_observation_values(result: dict[str, Any]) -> tuple | None:
     """Map §3.5 quota readings to a quota_observations row; None when the
-    result carries no readings at all (nothing to observe)."""
+    result carries no readings at all (nothing to observe).
+
+    AD5-5: A0-R1's ``strict_quota_snapshot`` emits ``5h_bp``/``5h_reset_ms``/
+    ``week_bp``/``week_reset_ms`` — read exactly those names (the gateway-side
+    spellings round 1 read lost both five-hour readings and both resets)."""
     before = result.get("quota_before")
     after = result.get("quota_after")
     if not isinstance(before, dict) and not isinstance(after, dict):
@@ -216,7 +230,7 @@ def _quota_observation_values(result: dict[str, Any]) -> tuple | None:
         value = reading.get(key) if isinstance(reading, dict) else None
         return int(value) if isinstance(value, int) and not isinstance(value, bool) else None
 
-    five_before, five_after = bp(before, "five_hour_bp"), bp(after, "five_hour_bp")
+    five_before, five_after = bp(before, "5h_bp"), bp(after, "5h_bp")
     week_before, week_after = bp(before, "week_bp"), bp(after, "week_bp")
     unreadable = bool(
         (isinstance(before, dict) and before.get("unreadable"))
@@ -232,10 +246,10 @@ def _quota_observation_values(result: dict[str, Any]) -> tuple | None:
     return (
         five_before,
         five_after,
-        reset(before, "five_hour_reset_at_ms") or reset(after, "five_hour_reset_at_ms"),
+        reset(before, "5h_reset_ms") or reset(after, "5h_reset_ms"),
         week_before,
         week_after,
-        reset(before, "week_reset_at_ms") or reset(after, "week_reset_at_ms"),
+        reset(before, "week_reset_ms") or reset(after, "week_reset_ms"),
         unreadable,
         int(concurrent) if isinstance(concurrent, int) and not isinstance(concurrent, bool) else 0,
         Jsonb(uncertainty),
@@ -406,10 +420,22 @@ class LlmStep:
         """Drive the step from the operation's current state (the §5.1 table).
 
         The §5.7 composition gate is an ADMISSION check: it runs wherever new
-        external work would be created (the PENDING_SUBMIT submit path), while
-        existing operations stay pollable and settleable through explicit
-        recovery handling when the gateway is red or unreachable (AD-6)."""
+        external work would be created (before begin/rearm and in the
+        PENDING_SUBMIT submit path), while existing operations stay pollable
+        and settleable through explicit recovery handling when the gateway is
+        red or unreachable (AD-6/AD5-9)."""
         invocation_id = call.invocation_id
+        call = self._with_frozen_identity(call)
+        existing_state = self._existing_operation_state(call)
+        if existing_state is None or existing_state in (
+            ProviderOperationState.NOT_FOUND,
+            ProviderOperationState.REFUSED_PRELAUNCH,
+        ):
+            # AD5-9: gate new admissions BEFORE creating/rearming their
+            # intent — a red-but-reachable gateway must refuse here, not one
+            # PENDING_SUBMIT operation later. Settlement of existing work
+            # never passes this way (the states below skip the gate).
+            self._gate_for_admission(call)
         op = self._begin_under_lease(ctx, call)
         state = op.state
         if state is ProviderOperationState.NOT_FOUND:
@@ -435,6 +461,33 @@ class LlmStep:
         raise SchemaInvalid(f"unexpected provider operation state {state}")  # pragma: no cover
 
     # -- guarded writes (A0R-1: lease + fresh time in the same transaction) ------------------
+
+    def _with_frozen_identity(self, call: FrozenLlmCall) -> FrozenLlmCall:
+        """AD5-1: the frozen request ALWAYS carries the expected policy
+        identity — filled from the step's configured (qualified) identity when
+        the handler's call lacks one, deterministically on every claim so the
+        request hash never moves. A frozen identity other than the expected
+        one is an admission refusal (``_gate_for_admission``); NEITHER known
+        is a configuration error surfaced immediately."""
+        if call.policy_identity is None:
+            if self._expected_policy_identity is None:
+                raise SchemaInvalid(
+                    "the frozen LLM call has no policy identity and the step has no "
+                    "expected identity configured; the gateway refuses identity-less "
+                    "requests at accept (AD5-1)"
+                )
+            return dataclass_replace(call, policy_identity=self._expected_policy_identity)
+        return call
+
+    def _existing_operation_state(self, call: FrozenLlmCall) -> ProviderOperationState | None:
+        """The operation's state for this frozen call, if one exists (read-only;
+        ``begin`` remains the idempotent writer under the lease)."""
+        with self._db.transaction(readonly=True) as tx:
+            row = tx.fetchone(
+                "SELECT state FROM provider_operations WHERE provider = %s AND client_token = %s",
+                (GATEWAY_PROVIDER, call.invocation_id),
+            )
+        return ProviderOperationState(row["state"]) if row is not None else None
 
     def _guarded(self, ctx: JobContext, tx):
         """Prove the lease inside ``tx``; a lost lease becomes ``LlmLeaseLost``."""
@@ -535,19 +588,32 @@ class LlmStep:
 
     # -- §5.1: PENDING_SUBMIT ---------------------------------------------------------------
 
-    def _gate_for_admission(self) -> None:
+    def _gate_for_admission(self, call: FrozenLlmCall | None = None) -> None:
         """The §5.7 gate at every dispatch that would CREATE external work
         (AD-6): the paid effect, the subscription route, and gateway health
         with the expected policy identity. A health probe that cannot be
         answered (transport) is NOT admission evidence — the POST's own
         transport split decides, so the documented connect-level deferral path
-        still runs during an outage."""
+        still runs during an outage.
+
+        AD5-1: with a ``call``, the frozen identity is bound to qualification
+        — a call frozen with an identity other than the step's expected one
+        never POSTs."""
         if not self._gate:
             return
         self._settings.require_effect(EffectKind.PAID_REQUEST, what="the llm subscription route")
         if self._settings.llm_route != "subscription":
             raise LlmRouteDisabled(
                 f"MICRODRAMA_LLM_ROUTE is {self._settings.llm_route!r}, not 'subscription'"
+            )
+        if (
+            call is not None
+            and self._expected_policy_identity is not None
+            and call.policy_identity != self._expected_policy_identity
+        ):
+            raise GatewayUnhealthy(
+                f"the frozen call's policy identity {call.policy_identity!r} != the "
+                f"qualified identity {self._expected_policy_identity!r}"
             )
         try:
             health = self._client.health()
@@ -566,7 +632,7 @@ class LlmStep:
 
     def _submit(self, ctx: JobContext, call: FrozenLlmCall, op) -> LlmDone:
         invocation_id = call.invocation_id
-        self._gate_for_admission()
+        self._gate_for_admission(call)
         try:
             accepted = self._client.accept(invocation_id, call.request_text)
         except GatewayTransportError as exc:

@@ -119,6 +119,7 @@ class LlmWorld:
             schema_text=SCHEMA_TEXT,
             max_budget_microusd=1_000_000,
             deadline_s=60,
+            policy_identity="fake-identity",
         )
 
 
