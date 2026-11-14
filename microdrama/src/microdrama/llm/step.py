@@ -1000,7 +1000,13 @@ class LlmStep:
                 invocation_id=invocation_id,
                 attempt=int(latest.get("attempt") or 1) if latest else 1,
                 schema_text=call.schema_text or None,
-                expected_policy_identity=self._expected_policy_identity,
+                # AD7-1: completion validates against the FROZEN call's
+                # identity — the persisted identity of THIS invocation, the
+                # configured identity only the fallback for a call that never
+                # persisted one — so an A→B configuration change cannot fail
+                # the honest A result (the replay already POSTs A)
+                expected_policy_identity=frozen_policy_identity(self._db, invocation_id)
+                or self._expected_policy_identity,
             )
             if violation is not None:
                 self._record_under_lease(

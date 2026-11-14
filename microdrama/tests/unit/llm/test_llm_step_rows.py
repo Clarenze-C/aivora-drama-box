@@ -981,6 +981,54 @@ def test_ad6_1_the_persisted_identity_is_reloaded_not_refilled(llm_world):
     assert world.job_row(job_id)["status"] != "FAILED"
 
 
+# --- A0-D fix4 AD7-1: DONE validation binds to the frozen call's identity ----------------------
+
+
+def test_ad7_1_an_identity_a_result_completes_under_b_configuration(llm_world):
+    """AD7-1: the frozen identity survives the A→B configuration change all
+    the way through COMPLETION (fix3 stopped at the replayed POST): the honest
+    identity-A result of an invocation frozen under A must settle SUCCEEDED
+    while the step is configured for B — round 3 validated DONE against the
+    CONFIGURED identity, so the valid A result settled FAILED/INVALID_OUTPUT."""
+    from microdrama.contracts.enums import Provenance
+    from microdrama.llm.step import LlmStep
+
+    world = llm_world
+    job_id = world.enqueue_llm_job()
+    call = world.call_for(job_id)  # frozen with policy_identity A ("fake-identity")
+    record = world.client.script_invocation(call.invocation_id, state="ACCEPTED")
+    runtime = world.runtime(make_llm_handler(world))
+    runtime.run_cycle()  # claim 1: accept → SUBMITTED, the call frozen under A
+    posted_a = world.client.script[call.invocation_id].request_text
+    assert posted_a is not None and json.loads(posted_a)["policy_identity"] == "fake-identity"
+
+    # the step is recomposed with a DIFFERENT configured identity (A→B)…
+    world.step = LlmStep(
+        world.jobs,
+        world.db,
+        world.client,
+        world.clock,
+        world.settings,
+        expected_policy_identity="sha256:identity-b",
+        provenance=Provenance.FAKE_SYNTHETIC,
+    )
+    # …and the gateway settles DONE with the honest identity-A result
+    result = FakeLlmGatewayClient.succeeded_result(call.invocation_id, _output(call))
+    record.state = "DONE"
+    record.result = result
+    record.attempts = [{"attempt": 1, "launched": True, "outcome": "SUCCEEDED"}]
+    world.clock.advance(ms=5_000)
+    world.runtime(make_llm_handler(world)).run_cycle()  # claim 2: poll → DONE
+
+    # the completion validates against the FROZEN identity (A), never B
+    assert world.op_row(job_id)["state"] == "SUCCEEDED"
+    assert world.job_row(job_id)["status"] == "SUCCEEDED"
+    invocation = world.invocation_row(call.logical_call_id)
+    assert invocation["outcome"] == "SUCCEEDED"
+    assert invocation["policy_identity"] == "fake-identity"
+    assert invocation["structured_output_text"] == result["structured_output_text"]
+
+
 # --- A0-D fix3 AD6-5: complete per-attempt result evidence on replay -------------------------
 #
 # round 2's test_ad5_6_a/b (above) stay the record for outcome/hash/usage/cost
