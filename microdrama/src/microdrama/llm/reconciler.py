@@ -387,6 +387,11 @@ def main(argv: list[str] | None = None) -> int:  # pragma: no cover - CLI entry
     parser = argparse.ArgumentParser(description="the A0 automatic LLM reconciler")
     parser.add_argument("--socket", default="/run/dramabox-llm/gw.sock")
     parser.add_argument("--database-url", default=None)
+    parser.add_argument(
+        "--expected-policy-identity",
+        default=None,
+        help="bind adopted DONE results to the qualified identity (AD5-4)",
+    )
     args = parser.parse_args(argv)
     from microdrama.config import Settings
     from microdrama.core.clock import SystemClock, UuidIds
@@ -404,7 +409,13 @@ def main(argv: list[str] | None = None) -> int:  # pragma: no cover - CLI entry
     # manager opens and closes it around the pass
     with LiveDatabase(database_url) as db:
         jobs = JobService(db, SystemClock(), UuidIds())
-        reconciler = LlmReconciler(jobs, db, LlmGatewayClient(args.socket), SystemClock())
+        reconciler = LlmReconciler(
+            jobs,
+            db,
+            LlmGatewayClient(args.socket),
+            SystemClock(),
+            expected_policy_identity=args.expected_policy_identity,
+        )
         for action in reconciler.reconcile_due():
             print(f"{action.job_id} {action.operation_state} -> {action.action}")
     return 0
