@@ -62,11 +62,22 @@ def test_ad7_requalification_bound_to_the_expected_identity_clears_the_latch(gat
     assert status == 409
     assert gateway.client.get("/v1/health")[1]["ok"] is False
     assert _wait_no_execution(gateway, queued, seconds=1.5)
-    # the configured expected identity is the requalification binding
+    # the configured expected identity starts the VERIFIED requalification
+    # (A0-D fix2 AD5-10): a probe runs through the production launch path and
+    # only its validated, identity-bound SUCCEEDED clears the latch
     status, body = gateway.client.post(
         "/v1/requalify", {"policy_identity": "sha256:qualification-2"}
     )
     assert status == 202, body
+    assert body["requalified"] is False, "a probe must pass before clearance"
+    probe_id = body["probe"]["invocation_id"]
+    probe_final = wait_for_state(gateway.client, probe_id, ("DONE",), timeout=60)
+    assert probe_final["result"]["outcome"] == "SUCCEEDED"
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        if gateway.client.get("/v1/health")[1]["ok"]:
+            break
+        time.sleep(0.2)
     assert gateway.client.get("/v1/health")[1]["ok"] is True
     final = wait_for_state(gateway.client, queued, ("DONE",), timeout=30)
     assert final["state"] == "DONE"

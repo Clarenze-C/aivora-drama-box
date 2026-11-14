@@ -43,14 +43,14 @@ systemctl enable --now dramabox-llm-gateway.service
 Check: `curl --unix-socket /run/dramabox-llm/gw.sock http://localhost/v1/health`
 (or the equivalent http-over-unix client) must answer `"ok": true`.
 
-**Isolation quarantine and requalification (A0-D fix1 AD-7).** A real
-`ISOLATION_VIOLATION` latches health red DURABLY: the latch lives at
+**Isolation quarantine and requalification (A0-D fix1 AD-7, fix2 AD5-10).** A
+real `ISOLATION_VIOLATION` latches health red DURABLY: the latch lives at
 `/var/lib/dramabox-llm/isolation_latch.json`, is restored on every restart
 before the socket is served, and while it is set the gateway refuses to launch
-ANY new attempt (queued work waits). The only way back is requalification:
-run the §7 live qualification against the new CLI/policy/profile, set the new
-expected policy identity on the service
-(`--expected-policy-identity <identity>`), restart, then clear the latch:
+ANY new attempt (queued work waits). The only way back is a VERIFIED
+requalification: run the §7 live qualification against the new
+CLI/policy/profile, set the new expected policy identity on the service
+(`--expected-policy-identity <identity>`), restart, then start the probe:
 
 ```bash
 curl --unix-socket /run/dramabox-llm/gw.sock \
@@ -58,7 +58,17 @@ curl --unix-socket /run/dramabox-llm/gw.sock \
   -d '{"policy_identity": "<the configured expected identity>"}'
 ```
 
-Any other identity is refused (409) and the quarantine stays.
+The gateway answers `202` with `requalified: false` and launches a real probe
+invocation through the production launch path (model `--requalify-model`,
+default `sonnet`; a one-line structured-output schema; the §3.1 budget
+ceiling for a single line). Only the probe's validated, identity-bound
+`SUCCEEDED` result writes the durable receipt
+(`/var/lib/dramabox-llm/qualification_receipt.json`) and clears the latch —
+the receipt is honored across restarts, so the violation is not relatched. A
+failing probe keeps the quarantine (health stays red); POSTing requalify again
+starts a fresh probe attempt. Any other identity is refused (409) and nothing
+runs. Budget note: each probe attempt is one real dramabox-llm call (§7's
+at-most-5-call qualification envelope applies — do not script retries).
 
 ## 4. The container side (staging compose)
 

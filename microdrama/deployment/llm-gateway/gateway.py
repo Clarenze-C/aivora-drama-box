@@ -112,6 +112,9 @@ DEFAULT_SETENV = (
 TIMEOUT_STOP_SEC = 10
 DEACTIVATING_BOUND_S = TIMEOUT_STOP_SEC + 5
 CRASH_AFTER_CHOICES = ("intent", "spawn", "result")
+#: AD5-10: the requalification probe is a real dramabox-llm call — a stopping
+#: threshold estimate like any other (§3.1), sized for one structured line
+REQUALIFY_PROBE_BUDGET_MICROUSD = 100_000
 
 
 def _maybe_crash(config: dict[str, Any], point: str) -> None:
@@ -928,21 +931,34 @@ class LlmGateway:
 
         AD-8: a timed-out or failed ``systemd-run`` is reconciled by the
         deterministic unit name before anything is settled — the unit may
-        already exist. Only an authoritative absence settles the attempt as
-        never launched; an uninspectable launch stays blocking (LAUNCH_INTENT,
+        already exist. An uninspectable launch stays blocking (LAUNCH_INTENT,
         queue slot held) until systemd answers.
 
+        AD5-2: a not-live unit is NOT proof the attempt never launched —
+        systemd GCs finished transient units back to inactive/not-found, which
+        is byte-identical to a unit that was never created. The durable result
+        file decides: a valid result settles from what actually ran; without
+        one, a timed-out launcher leaves UNKNOWN (non-execution cannot be
+        established). Only a COMPLETED systemd-run refusal (the start request
+        itself failed, nothing was created) settles ISOLATION_UNAVAILABLE
+        launched=false.
+
         AD-7: while the isolation latch is set, queued work is never launched —
-        requalification is the only way back."""
+        only the requalification probe (AD5-10) may run."""
         with self.lock:
-            if self.last_isolation_violation is not None:
-                return False  # quarantined until requalified (AD-7)
-            if self._running() is not None:
-                return False
             queue = self._queued()
             if not queue:
                 return False
-            invocation_id = queue[0]
+            if self.last_isolation_violation is not None:
+                # quarantined until requalified (AD-7); the probe alone may run
+                probe_id = self._requalify_probe_id()
+                if probe_id is None or probe_id not in queue:
+                    return False
+                invocation_id = probe_id
+            else:
+                if self._running() is not None:
+                    return False
+                invocation_id = queue[0]
             ledger = self.ledger(invocation_id)
             state = ledger.read()
             attempt = state["attempts"][-1]["attempt"]
@@ -953,25 +969,64 @@ class LlmGateway:
             _maybe_crash(self.config, "intent")
             argv = self._launch_argv(invocation_id, attempt)
             detail = ""
+            completed_refusal = False
             try:
                 proc = _systemd_run_spawn(argv, timeout_s=self.config["systemd_run_timeout_s"])
                 if proc.returncode != 0:
-                    # systemd-run itself reported failure: still reconcile by
-                    # unit name — a completed refusal is authoritative only if
-                    # the unit is provably not running
+                    # systemd-run itself reported failure: a completed refusal
+                    # is authoritative absence — the start request never
+                    # created a unit — but only once the unit is provably not
+                    # live (a live unit means it HAD started before failing)
                     detail = (proc.stderr or proc.stdout or "")[:500]
+                    completed_refusal = True
                     launch = self._reconcile_ambiguous_launch(unit)
                 else:
                     launch = "launched"
             except (OSError, subprocess.TimeoutExpired) as exc:
-                # ambiguous: the spawn may already have created its unit
+                # ambiguous: the spawn may already have created its unit — and
+                # that unit may have already finished (AD5-2)
                 detail = str(exc)[:500]
+                completed_refusal = False
                 launch = self._reconcile_ambiguous_launch(unit)
             if launch == "inspection":
                 # unresolved: keep LAUNCH_INTENT, never settle, never release
                 # the queue slot; supervision retries the inspection
                 return True
-            if launch == "refused":
+            if launch == "exited":
+                # the unit is not live and CANNOT be proven never-created:
+                # the durable result decides (AD5-2)
+                try:
+                    request = ledger.read_request()["request"]
+                except (ValueError, OSError, KeyError):
+                    request = None
+                result = ledger.read_valid_result(attempt, request)
+                if result is not None:
+                    self._settle_from_result(ledger, invocation_id, attempt, result, unit)
+                    return True
+                if completed_refusal:
+                    # a completed systemd-run refusal: nothing was created by
+                    # this launch attempt — the honest no-execution evidence
+                    ledger.patch_attempt(
+                        attempt,
+                        outcome="ISOLATION_UNAVAILABLE",
+                        launched=False,
+                        ended_at_ms=now_ms(),
+                        detail=detail,
+                    )
+                    ledger.update(state="DONE", final_outcome="ISOLATION_UNAVAILABLE")
+                    self.finished.add(invocation_id)
+                    return True
+                # a timed-out launcher whose unit already exited without a
+                # valid result: UNKNOWN, never relaunch, never false absence
+                ledger.update(state="UNKNOWN", final_outcome="UNKNOWN")
+                ledger.patch_attempt(
+                    attempt, outcome="UNKNOWN", ended_at_ms=now_ms(), detail=detail
+                )
+                self.finished.add(invocation_id)
+                return True
+            if launch == "never_created":
+                # the same honest refusal, for a launcher that completed while
+                # the unit was never loaded at all
                 ledger.patch_attempt(
                     attempt,
                     outcome="ISOLATION_UNAVAILABLE",
@@ -989,15 +1044,50 @@ class LlmGateway:
 
     def _reconcile_ambiguous_launch(self, unit: str) -> str:
         """Classify a failed/timed-out systemd-run by its deterministic unit
-        name: 'launched', 'refused' (authoritative absence) or 'inspection'
-        (systemd could not be asked — stay blocking)."""
+        name: 'launched' (live), 'exited' (not live — created-and-finished is
+        indistinguishable from never-created on this systemd, so the caller
+        must consult the durable result), 'never_created' (not loaded at all)
+        or 'inspection' (systemd could not be asked — stay blocking)."""
         try:
             active = self._unit_active_state(unit)
         except SystemdInspectionError:
             return "inspection"
         if active in ("activating", "active", "reloading", "deactivating"):
             return "launched"
-        return "refused"
+        if active is None:
+            return "never_created"
+        return "exited"  # inactive / failed: the unit name is loaded or was seen
+
+    def _settle_from_result(
+        self,
+        ledger: Ledger,
+        invocation_id: str,
+        attempt: int,
+        result: dict[str, Any],
+        unit: str,
+    ) -> None:
+        """Settle a not-live unit from its valid durable result (§4.3 step 5:
+        classify by the explicit outcome first). Shared by supervision,
+        restart recovery and the pump's ambiguous-launch reconciliation."""
+        outcome = result.get("outcome")
+        ledger.patch_attempt(
+            attempt,
+            outcome=outcome,
+            launched=result.get("launched"),
+            refusal_reason=result.get("refusal_reason"),
+            retry_at_ms=result.get("retry_at_ms"),
+            ended_at_ms=result.get("ended_at_ms"),
+            result_sha256=sha256_hex(ledger.result_path(attempt).read_bytes()),
+        )
+        if outcome == "REFUSED":
+            ledger.update(state="REFUSED", final_outcome="REFUSED")
+        else:
+            ledger.update(state="DONE", final_outcome=outcome)
+        if outcome == "ISOLATION_VIOLATION":
+            self._latch_isolation(invocation_id, attempt, result)
+        self.finished.add(invocation_id)
+        self._maybe_complete_requalify(invocation_id, attempt, result)
+        self._systemctl("reset-failed", unit, timeout=5)
 
     def _launch_argv(self, invocation_id: str, attempt: int) -> list[str]:
         ledger = self.ledger(invocation_id)
@@ -1100,25 +1190,7 @@ class LlmGateway:
                 self.finished.add(invocation_id)
                 self._systemctl("reset-failed", unit, timeout=5)
                 return
-            outcome = result.get("outcome")
-            launched = result.get("launched")
-            ledger.patch_attempt(
-                attempt,
-                outcome=outcome,
-                launched=launched,
-                refusal_reason=result.get("refusal_reason"),
-                retry_at_ms=result.get("retry_at_ms"),
-                ended_at_ms=result.get("ended_at_ms"),
-                result_sha256=sha256_hex(ledger.result_path(attempt).read_bytes()),
-            )
-            if outcome == "REFUSED":
-                ledger.update(state="REFUSED", final_outcome="REFUSED")
-            else:
-                ledger.update(state="DONE", final_outcome=outcome)
-            if outcome == "ISOLATION_VIOLATION":
-                self._latch_isolation(invocation_id, attempt, result)
-            self.finished.add(invocation_id)
-            self._systemctl("reset-failed", unit, timeout=5)
+            self._settle_from_result(ledger, invocation_id, attempt, result, unit)
 
     # -- restart recovery (§4.3) + the isolation latch (AD-7) ---------------------------------
 
@@ -1151,13 +1223,18 @@ class LlmGateway:
     def _restore_isolation_latch(self) -> None:
         """Restore the persisted quarantine BEFORE serving (AD-7): a restart
         must not clear red health without requalification. Settled DONE records
-        that carry an ISOLATION_VIOLATION latch too (the pre-latch crash case)."""
+        that carry an ISOLATION_VIOLATION latch too (the pre-latch crash case).
+
+        AD5-10: a VERIFIED requalification receipt that covers the violation's
+        epoch is honored — the restart clears the latch instead of relatching
+        the historical violation."""
         latch = self.isolation_latch_path
         if latch.is_file():
             try:
                 record = json.loads(latch.read_bytes())
                 if isinstance(record, dict) and record.get("invocation_id"):
                     self.last_isolation_violation = record
+                    self._clear_latched_if_covered()
                     return
             except (ValueError, OSError):
                 pass
@@ -1173,12 +1250,161 @@ class LlmGateway:
                         "latched_at_ms": now_ms(),
                         "recovered_from_ledger": True,
                     }
+                    self._clear_latched_if_covered()
                     return
 
+    # -- verified requalification (AD5-10) --------------------------------------------------
+
+    @property
+    def qualification_receipt_path(self) -> Path:
+        return self.store / "qualification_receipt.json"
+
+    @staticmethod
+    def _violation_epoch(latch: dict[str, Any]) -> int:
+        """The violation's epoch: when the violating attempt ended (fallback:
+        when it was latched). A receipt covers a violation iff it was verified
+        at or after this moment."""
+        for key in ("ended_at_ms", "latched_at_ms"):
+            value = (latch or {}).get(key)
+            if isinstance(value, int) and value > 0:
+                return value
+        return 0
+
+    def _requalify_probe_id(self) -> str | None:
+        """The deterministic requalification-probe invocation id for the
+        configured identity (None when the gateway has no expected identity)."""
+        expected = self.config.get("expected_policy_identity")
+        if not expected:
+            return None
+        return str(uuid.uuid5(uuid.NAMESPACE_URL, f"dramabox-llm-gateway/requalify/{expected}"))
+
+    def _probe_request(self) -> dict[str, Any]:
+        """The frozen probe request: a real dramabox-llm call through the
+        production launch path, bound to the expected identity."""
+        expected = self.config["expected_policy_identity"]
+        return {
+            "model": self.config.get("requalify_model") or "sonnet",
+            "profile": "dramabox-llm",
+            "prompt": (
+                "dramabox-llm requalification probe: reply with one short line "
+                "of structured output proving the role is qualified"
+            ),
+            "schema": {
+                "type": "object",
+                "required": ["line"],
+                "properties": {"line": {"type": "string"}},
+                "additionalProperties": False,
+            },
+            "max_budget_microusd": REQUALIFY_PROBE_BUDGET_MICROUSD,
+            "deadline_s": 60,
+            "policy_identity": expected,
+            # the shim's scenario field (the real CLI never sees request.json;
+            # --requalify-scenario is a test seam with production default "ok")
+            "scenario": self.config.get("requalify_scenario") or "ok",
+        }
+
+    def _ensure_requalify_probe(self) -> dict[str, Any]:
+        """Create (or extend) the probe invocation and queue it: a fresh probe
+        on first use, a new attempt when the previous probe attempt settled."""
+        invocation_id = self._requalify_probe_id()
+        ledger = self.ledger(invocation_id)
+        probe_request = self._probe_request()
+        if not ledger.exists():
+            request_text = json.dumps(
+                probe_request, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+            )
+            request_hash = sha256_hex(request_text.encode("utf-8"))
+            record = {
+                "invocation_id": invocation_id,
+                "request_hash": request_hash,
+                "request": probe_request,
+                "accepted_at_ms": now_ms(),
+            }
+            ledger.write_request(request_text, request_hash, record)
+            ledger.update(requalify_probe=True)
+            return {"invocation_id": invocation_id, "state": "ACCEPTED", "attempt": 1}
+        state = ledger.read()
+        if state["state"] in TERMINAL_STATES:
+            number = (state.get("attempts") or [{"attempt": 1}])[-1]["attempt"] + 1
+            ledger.append_attempt({"attempt": number, "created_at_ms": now_ms()})
+            ledger.update(
+                state="ACCEPTED", cancel_requested_at_ms=None, requalify_probe=True
+            )
+            self.finished.discard(invocation_id)
+            return {"invocation_id": invocation_id, "state": "ACCEPTED", "attempt": number}
+        return {
+            "invocation_id": invocation_id,
+            "state": state["state"],
+            "attempt": (state.get("attempts") or [{"attempt": 1}])[-1]["attempt"],
+        }
+
+    def _maybe_complete_requalify(
+        self, invocation_id: str, attempt: int, result: dict[str, Any]
+    ) -> None:
+        """AD5-10: a probe attempt that settled SUCCEEDED — validated by the
+        settlement reader, its identity bound to the frozen request's (both
+        checked before any settlement) — writes the durable qualification
+        receipt and clears a latch it covers. Any other outcome keeps the
+        quarantine."""
+        if invocation_id != self._requalify_probe_id():
+            return
+        expected = self.config.get("expected_policy_identity")
+        if not expected or result.get("outcome") != "SUCCEEDED":
+            return
+        if result.get("policy_identity") != expected:
+            return  # not an identity-bound pass: never a qualification
+        receipt = {
+            "schema": "dramabox-llm.requalification/1",
+            "policy_identity": expected,
+            "verified_at_ms": now_ms(),
+            "probe_invocation_id": invocation_id,
+            "attempt": attempt,
+            "outcome": "SUCCEEDED",
+        }
+        try:
+            atomic_write(self.qualification_receipt_path, canonical_json_bytes(receipt))
+        except OSError:
+            pass  # the in-memory clearance still holds for this process
+        if (
+            self.last_isolation_violation is not None
+            and self._violation_epoch(self.last_isolation_violation) <= receipt["verified_at_ms"]
+        ):
+            self.last_isolation_violation = None
+            try:
+                self.isolation_latch_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    def _clear_latched_if_covered(self) -> None:
+        """Honor a durable receipt that covers the latched violation's epoch
+        (AD5-10): a restart must not relatch a violation requalification
+        already proved away."""
+        if self.last_isolation_violation is None:
+            return
+        expected = self.config.get("expected_policy_identity")
+        if not expected:
+            return
+        try:
+            receipt = json.loads(self.qualification_receipt_path.read_bytes())
+        except (OSError, ValueError):
+            return
+        if not isinstance(receipt, dict) or receipt.get("outcome") != "SUCCEEDED":
+            return
+        if receipt.get("policy_identity") != expected:
+            return
+        verified = receipt.get("verified_at_ms")
+        if isinstance(verified, int) and verified >= self._violation_epoch(
+            self.last_isolation_violation
+        ):
+            self.last_isolation_violation = None  # the receipt covers it
+
     def requalify(self, policy_identity: str) -> dict[str, Any]:
-        """Clear the isolation latch, but only for the configured expected
-        policy identity — requalification is bound to the qualification record
-        the operator updated in the service configuration (AD-7)."""
+        """AD5-10: requalification requires a VERIFIED pass, not the configured
+        identity (which health advertises). Only the configured expected
+        identity may start a probe; the probe is a real invocation through the
+        production launch path, and only its validated, identity-bound
+        SUCCEEDED result writes the durable receipt that clears the latch —
+        a receipt a restart honors instead of relatching."""
         expected = self.config.get("expected_policy_identity")
         if not expected or policy_identity != expected:
             raise GatewayError(
@@ -1187,9 +1413,14 @@ class LlmGateway:
                 "requalification requires the service's expected policy identity",
             )
         with self.lock:
-            self.last_isolation_violation = None
-            self.isolation_latch_path.unlink(missing_ok=True)
-        return {"status": 202, "requalified": True}
+            if self.last_isolation_violation is None:
+                return {"status": 202, "requalified": True, "already": True}
+            probe_state = self._ensure_requalify_probe()
+            return {
+                "status": 202,
+                "requalified": False,
+                "probe": probe_state,
+            }
 
     def recover(self) -> None:
         with self.lock:
@@ -1265,23 +1496,7 @@ class LlmGateway:
             self._systemctl("reset-failed", unit, timeout=5)
             return
         if result is not None:
-            outcome = result.get("outcome")
-            ledger.patch_attempt(
-                attempt,
-                outcome=outcome,
-                launched=result.get("launched"),
-                refusal_reason=result.get("refusal_reason"),
-                retry_at_ms=result.get("retry_at_ms"),
-                ended_at_ms=result.get("ended_at_ms"),
-            )
-            if outcome == "REFUSED":
-                ledger.update(state="REFUSED", final_outcome="REFUSED")
-            else:
-                ledger.update(state="DONE", final_outcome=outcome)
-            if outcome == "ISOLATION_VIOLATION":
-                self._latch_isolation(invocation_id, attempt, result)
-            self.finished.add(invocation_id)
-            self._systemctl("reset-failed", unit, timeout=5)
+            self._settle_from_result(ledger, invocation_id, attempt, result, unit)
             return
         ledger.update(state="UNKNOWN", final_outcome="UNKNOWN")
         ledger.patch_attempt(attempt, outcome="UNKNOWN", ended_at_ms=now_ms())
@@ -1529,6 +1744,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--inaccessible-path", action="append", default=None)
     parser.add_argument("--setenv", action="append", default=None)
     parser.add_argument("--expected-policy-identity", default=None)
+    parser.add_argument(
+        "--requalify-model",
+        default="sonnet",
+        help="the model the AD5-10 requalification probe launches with",
+    )
+    parser.add_argument(
+        "--requalify-scenario",
+        default="ok",
+        help="the probe request's scenario field (test seam; the real CLI never reads it)",
+    )
     parser.add_argument("--poll-interval-ms", type=int, default=500)
     parser.add_argument("--retention-days", type=int, default=30)
     parser.add_argument("--tombstone-days", type=int, default=400)
@@ -1590,6 +1815,8 @@ def build_config(args: argparse.Namespace) -> dict[str, Any]:
         "inaccessible_paths": args.inaccessible_path or list(DEFAULT_INACCESSIBLE_PATHS),
         "setenv": args.setenv or list(DEFAULT_SETENV),
         "expected_policy_identity": args.expected_policy_identity,
+        "requalify_model": args.requalify_model,
+        "requalify_scenario": args.requalify_scenario,
         "poll_interval_ms": args.poll_interval_ms,
         "retention_days": args.retention_days,
         "tombstone_days": args.tombstone_days,
