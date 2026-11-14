@@ -547,3 +547,182 @@ def test_ad7_4_c_a_tampered_probe_request_file_stays_unauthorized(tmp_path):
     assert gateway._is_authorized_probe(probe_id) is False, (
         "the state binding must refuse content the gateway never froze"
     )
+
+
+# --- A0-D fix5 AD8-2: a legacy queued probe is cancelled and rearmed, never stranded ------------
+
+
+def _seed_legacy_probe(gateway: gateway_module.LlmGateway) -> str:
+    """A genuine probe ledger exactly as the fix3 build (a4e9913) froze it:
+    the internal marker, a self-consistent request record and a queued attempt
+    — but NO ``probe_request_hash`` state binding (that key arrived with
+    fix4), which is why HEAD neither launches it nor re-arms it."""
+    probe_id = _probe_id(gateway)
+    probe_request = gateway._probe_request()
+    request_text = json.dumps(
+        probe_request, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    )
+    request_hash = gateway_module.sha256_hex(request_text.encode("utf-8"))
+    ledger = gateway.ledger(probe_id)
+    ledger.write_request(
+        request_text,
+        request_hash,
+        {
+            "invocation_id": probe_id,
+            "request_hash": request_hash,
+            "request": probe_request,
+            "accepted_at_ms": gateway_module.now_ms(),
+        },
+    )
+    ledger.update(requalify_probe=True)  # the fix3 shape: the marker, no binding
+    return probe_id
+
+
+def _launchable(gateway_module, monkeypatch) -> None:
+    monkeypatch.setattr(
+        gateway_module,
+        "_systemd_run_spawn",
+        lambda argv, **kwargs: types.SimpleNamespace(returncode=0, stdout="", stderr=""),
+    )
+    monkeypatch.setattr(
+        gateway_module,
+        "unit_active_state",
+        lambda unit, systemctl_bin="/usr/bin/systemctl": "active",
+    )
+
+
+def test_ad8_2_a_a_legacy_queued_probe_is_cancelled_and_rearmed(tmp_path, monkeypatch):
+    """AD8-2 (a fix4 regression): a genuine probe queued by the fix3 build
+    carries the marker but no state binding — HEAD refused to launch it,
+    requalification returned it unchanged and every pump returned false, so
+    requalification stranded ACCEPTED forever (the fix4 report's acknowledged
+    deviation). A NEVER-LAUNCHED probe ledger that fails authorization is
+    repaired by cancel/rearm: the stranded attempt settles CANCELLED, a fresh
+    attempt is armed with the request re-frozen from the current
+    configuration and the binding written — and only the rearmed probe
+    launches."""
+    store_root = tmp_path / "shared"
+    first = _process_gateway(store_root)
+    _latch(first)
+    probe_id = _seed_legacy_probe(first)
+
+    # HEAD comes back on the same store with the configuration UNCHANGED
+    restarted = _process_gateway(store_root)
+    restarted._restore_isolation_latch()
+    assert restarted._is_authorized_probe(probe_id) is False, (
+        "the binding-less legacy ledger still authorizes nothing"
+    )
+    _launchable(gateway_module, monkeypatch)
+    assert restarted.pump() is False, "the stranded ledger must not launch as it stands"
+
+    # requalification repairs instead of stranding: cancel the never-launched
+    # attempt, arm a fresh bound one
+    probe = restarted.requalify(EXPECTED)["probe"]
+    assert probe["state"] == "ACCEPTED" and probe["attempt"] == 2, (
+        "the repair re-arms a fresh attempt instead of returning the stranded one"
+    )
+    ledger = restarted.ledger(probe_id)
+    state = ledger.read()
+    assert state["attempts"][0]["outcome"] == "CANCELLED", (
+        "the legacy attempt never ran: it settles CANCELLED, evidence kept"
+    )
+    assert state["attempts"][-1]["attempt"] == 2
+    assert restarted._is_authorized_probe(probe_id) is True, "the rearmed probe is bound"
+    assert restarted.pump() is True, "the repaired probe launches under the latch"
+    assert ledger.read()["state"] == "RUNNING"
+
+
+def test_ad8_2_b_the_repair_refreezes_under_the_changed_configuration(tmp_path, monkeypatch):
+    """AD8-2 companion: the repair re-freezes from the CURRENT configuration —
+    a legacy probe frozen for one model is rearmed (not resurrected) under the
+    model the gateway now runs, and the binding matches the new bytes."""
+    store_root = tmp_path / "shared"
+    first = _process_gateway(store_root)
+    _latch(first)
+    probe_id = _seed_legacy_probe(first)  # frozen for the default model
+
+    restarted = _process_gateway(store_root, "--requalify-model", "opus")
+    restarted._restore_isolation_latch()
+    probe = restarted.requalify(EXPECTED)["probe"]
+    assert probe["attempt"] == 2
+    ledger = restarted.ledger(probe_id)
+    record = ledger.read_request()
+    assert record["request"]["model"] == "opus", "the repair froze the CURRENT request"
+    state = ledger.read()
+    assert state["probe_request_hash"] == record["request_hash"]
+    assert restarted._is_authorized_probe(probe_id) is True
+    _launchable(gateway_module, monkeypatch)
+    assert restarted.pump() is True
+    assert ledger.read()["state"] == "RUNNING"
+
+
+def test_ad8_2_c_a_markerless_ledger_at_the_probe_id_is_never_adopted(tmp_path, monkeypatch):
+    """AD8-2 scope guard: the repair is for the gateway's OWN stranded probes —
+    a ledger WITHOUT the internal marker (an ordinary squatter, however it got
+    there) is neither cancelled nor rearmed by the probe path; its rejection
+    is preserved exactly as AD6-8/AD7-3 left it."""
+    gateway = _process_gateway(tmp_path)
+    _latch(gateway)
+    probe_id = _probe_id(gateway)
+    _seed_ledger_directly(gateway, probe_id)  # an ordinary squatter: no marker
+    spawned: list = []
+
+    def recorded_spawn(argv, **kwargs):
+        spawned.append(argv)
+        return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(gateway_module, "_systemd_run_spawn", recorded_spawn)
+    monkeypatch.setattr(
+        gateway_module,
+        "unit_active_state",
+        lambda unit, systemctl_bin="/usr/bin/systemctl": "active",
+    )
+    probe = gateway.requalify(EXPECTED)["probe"]
+    assert probe == {
+        "invocation_id": probe_id,
+        "state": "ACCEPTED",
+        "attempt": 1,
+    }, "the squatter's ledger is returned unchanged"
+    state = gateway.ledger(probe_id).read()
+    assert state["state"] == "ACCEPTED" and state["attempts"][-1].get("outcome") is None, (
+        "nothing is cancelled on the squatter's behalf"
+    )
+    assert gateway.pump() is False, "an unauthorized ledger never launches"
+    assert spawned == []
+    assert not gateway.qualification_receipt_path.exists()
+
+
+def test_ad8_2_d_a_launched_legacy_probe_is_left_to_recovery_not_cancelled(tmp_path):
+    """AD8-2 scope guard: the repair touches ONLY never-launched (ACCEPTED)
+    probes. A legacy probe that DID launch under the old build is left to
+    recovery — it settles from its own result (no receipt: the binding-less
+    ledger authorizes nothing), and only the NEXT re-arm binds."""
+    store_root = tmp_path / "shared"
+    first = _process_gateway(store_root)
+    _latch(first)
+    probe_id = _seed_legacy_probe(first)
+    # it launched under the old build and wrote a valid result
+    ledger = first.ledger(probe_id)
+    ledger.update(state="RUNNING", unit=first.unit_name(probe_id, 1))
+    ledger.patch_attempt(1, launched=True)
+    gateway_module.atomic_write(
+        ledger.result_path(1),
+        gateway_module.canonical_json_bytes(_succeeded_result(first, probe_id)),
+    )
+
+    restarted = _process_gateway(store_root)
+    restarted._restore_isolation_latch()
+    probe = restarted._ensure_requalify_probe()
+    assert probe["state"] == "RUNNING", "a launched ledger is never cancelled by the repair"
+    assert restarted.ledger(probe_id).read()["attempts"][-1].get("outcome") is None
+
+    # recovery settles it from its result — the legacy pass earns nothing
+    restarted.recover()
+    state = restarted.ledger(probe_id).read()
+    assert state["state"] == "DONE", "recovery settles the launched probe from its result"
+    assert not restarted.qualification_receipt_path.exists(), "no binding: no receipt"
+
+    # and the NEXT requalify re-arms WITH the binding (the fix4 self-heal)
+    probe = restarted.requalify(EXPECTED)["probe"]
+    assert probe["attempt"] == 2
+    assert restarted._is_authorized_probe(probe_id) is True

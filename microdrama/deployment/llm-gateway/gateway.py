@@ -1378,7 +1378,20 @@ class LlmGateway:
         AD7-4: every freeze/re-freeze also binds the state's
         ``probe_request_hash`` (a key ONLY this internal path writes), so
         authorization survives a configuration change while the probe is
-        queued — it binds to the frozen bytes, not the current configuration."""
+        queued — it binds to the frozen bytes, not the current configuration.
+        AD8-2: a probe ledger queued by a pre-binding build (fix3) carries the
+        marker but no state binding — HEAD refuses to launch it and, never
+        settling, it was never re-armed: requalification stranded ACCEPTED with
+        every pump returning false. A NEVER-LAUNCHED (ACCEPTED) probe ledger
+        that fails authorization is repaired by cancel/rearm: the stranded
+        attempt settles CANCELLED (ACCEPTED never entered LAUNCH_INTENT, so no
+        unit exists for it) and the re-arm that follows re-freezes the request
+        from the CURRENT configuration, so the armed attempt's bytes are
+        internally written and bound by construction. Launched ledgers
+        (LAUNCH_INTENT/RUNNING/CANCEL_REQUESTED) are never touched here —
+        recovery settles them and the next re-arm binds. A ledger WITHOUT the
+        internal marker is not a probe ledger: it is left exactly as it is
+        (rejection preserved, never cancelled, never rearmed)."""
         invocation_id = self._requalify_probe_id()
         ledger = self.ledger(invocation_id)
         probe_request = self._probe_request()
@@ -1397,12 +1410,29 @@ class LlmGateway:
             ledger.update(requalify_probe=True, probe_request_hash=request_hash)
             return {"invocation_id": invocation_id, "state": "ACCEPTED", "attempt": 1}
         state = ledger.read()
+        # AD8-2: repair a stranded legacy probe — cancel its never-launched
+        # attempt and let the re-arm below freeze FRESH, internally written
+        # bytes (the unconditional re-freeze) with the binding
+        repaired = False
+        if (
+            state["state"] == "ACCEPTED"
+            and state.get("requalify_probe") is True
+            and not self._is_authorized_probe(invocation_id)
+        ):
+            number = (state.get("attempts") or [{"attempt": 1}])[-1]["attempt"]
+            ledger.patch_attempt(number, outcome="CANCELLED", ended_at_ms=now_ms())
+            ledger.update(state="CANCELLED")
+            self.finished.add(invocation_id)
+            repaired = True
+            state = ledger.read()
         if state["state"] in TERMINAL_STATES:
-            if state.get("request_hash") != request_hash:
-                # the probe configuration changed (AD6-8): re-freeze at RE-ARM
-                # time — the request files and the state's hash — without
-                # resetting the attempt history; an in-flight probe always
-                # keeps the request it was launched with
+            if repaired or state.get("request_hash") != request_hash:
+                # the probe configuration changed (AD6-8), or the repair needs
+                # internally written bytes (AD8-2 — a tampered legacy request
+                # file must never ride the repair into a launch): re-freeze at
+                # RE-ARM time — the request files and the state's hash —
+                # without resetting the attempt history; an in-flight probe
+                # always keeps the request it was launched with
                 record = {
                     "invocation_id": invocation_id,
                     "request_hash": request_hash,
