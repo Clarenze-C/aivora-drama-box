@@ -199,14 +199,58 @@ def clamp_retry_ms(retry_at_ms: Any, now: datetime) -> int:
     return max(60_000, min(delta, 6 * 3_600_000))
 
 
-def _attempt_evidence_sha(entry: dict[str, Any]) -> str:
-    """The evidence hash for one gateway attempt (AD-10): exactly the attempt
-    entry as the gateway reported it. Deliberately independent of which
-    settlement mirrors it — the entry IS the per-attempt evidence, so a later
-    settlement of another attempt replays identically, while any changed field
-    (outcome, launched, refusal, timing) is a conflict."""
+#: AD7-2: the complete result-payload evidence one attempt row pins. Absence
+#: is evidence: the hash covers exactly the fields the payload carries, so a
+#: replay that changes — or removes — any of them conflicts, and a payload the
+#: record no longer exposes at all hashes differently from any payload.
+_RESULT_EVIDENCE_FIELDS = (
+    "outcome",
+    "launched",
+    "refusal_reason",
+    "retry_at_ms",
+    "policy_identity",
+    "cli_version",
+    "usage_unavailable",
+    "started_at_ms",
+    "ended_at_ms",
+    "model_usage",
+    "cost_estimate_microusd",
+    "structured_output_text",
+    "structured_output_sha256",
+)
+
+
+def _attempt_result_evidence(record: dict[str, Any], attempt: int) -> dict[str, Any] | None:
+    """The complete result evidence the record exposes for one attempt (AD7-2):
+    the per-attempt payload from ``record["results"]`` — the durable result
+    files the real gateway exposes for EVERY settled attempt in every status
+    body — restricted to the evidence vocabulary. ``None`` when the record
+    exposes no payload for the attempt; absence is evidence, so ``None`` hashes
+    differently from any payload (an empty payload still differs: every field
+    absent)."""
+    exposed = record.get("results")
+    payload = exposed.get(str(attempt)) if isinstance(exposed, dict) else None
+    if not isinstance(payload, dict):
+        return None
+    return {field: payload[field] for field in _RESULT_EVIDENCE_FIELDS if field in payload}
+
+
+def _attempt_evidence_sha(entry: dict[str, Any], result_evidence: dict[str, Any] | None) -> str:
+    """The evidence hash for one gateway attempt (AD-10/AD7-2): the attempt
+    entry as the gateway reported it TOGETHER WITH the complete result payload
+    the record exposes for that attempt. Deliberately independent of which
+    settlement mirrors it — the entry plus its result payload IS the per-attempt
+    evidence, so a later settlement of another attempt replays identically,
+    while any changed field (outcome, launched, refusal, timing — or, per
+    AD7-2, the payload's identity, CLI version, usage availability, timing,
+    usage, cost or output, or the removal of any of them) is a conflict."""
     return hashlib.sha256(
-        json.dumps(entry, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+        json.dumps(
+            {"attempt": entry, "result": result_evidence},
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+        ).encode()
     ).hexdigest()
 
 
@@ -336,7 +380,12 @@ def mirror_invocation_result(
     usage, cost or quota raises Conflict, while a genuinely later attempt
     supersedes the mirror. AD5-7: every historical attempt result the record
     exposes (``record["results"]``) is harvested, so quota observations a
-    missed poll never saw are recovered by any later settlement."""
+    missed poll never saw are recovered by any later settlement.
+    AD7-2: the per-attempt row pins the COMPLETE result evidence — the entry
+    plus the payload the record exposes for that attempt (identity, CLI
+    version, usage availability, timing, usage, cost, output) — so a
+    historical replay below prior_max with a changed or removed payload field
+    is a Conflict too, never a silent pass through the quota-only path."""
     attempts = record.get("attempts") or []
     latest = attempts[-1] if attempts else {}
     number = int(latest.get("attempt") or 1)
@@ -459,7 +508,12 @@ def mirror_invocation_result(
                 effective["launched"] = settled["launched"]
         if not effective.get("outcome"):
             continue  # an unsettled attempt has nothing to record yet
-        evidence = _attempt_evidence_sha(effective)
+        # AD7-2: the row pins the COMPLETE per-attempt evidence — the entry
+        # AND the result payload the record exposes for this attempt — so a
+        # historical replay with a changed (or vanished) payload field is a
+        # Conflict even when its attempt number is below prior_max and the
+        # invocation-level comparison never runs
+        evidence = _attempt_evidence_sha(effective, _attempt_result_evidence(record, entry_number))
         existing = tx.fetchone(
             "SELECT result_sha256 FROM llm_invocation_attempts "
             "WHERE invocation_id = %s AND attempt = %s",

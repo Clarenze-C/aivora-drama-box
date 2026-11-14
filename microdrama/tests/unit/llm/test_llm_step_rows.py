@@ -907,6 +907,10 @@ def test_ad5_6_c_a_distinct_later_attempt_supersedes_the_invocation_result(llm_w
                     record.attempts[0],
                     {"attempt": 2, "launched": True, "outcome": "SUCCEEDED"},
                 ],
+                # the faithful status shape (AD7-2): the record exposes every
+                # settled attempt's durable payload — attempt 1's exactly as it
+                # settled, attempt 2's the superseding result
+                "results": {"1": record.results["1"], "2": later},
             },
             later,
             later["structured_output_text"],
@@ -1201,6 +1205,152 @@ def test_ad6_6_a_result_less_cancellation_derives_from_its_attempt_entry(llm_wor
         (2, "CANCELLED"),
     ]
     assert [q["attempt"] for q in quotas] == [1], "attempt 2 has no quota of its own"
+
+
+# --- A0-D fix4 AD7-2: immutable complete result evidence per attempt --------------------------
+
+
+def _ad7_2_two_settled_attempts(world) -> tuple:
+    """Attempts 1 (a pre-launch refusal carrying quota evidence) and 2 (a
+    success carrying quota evidence) both settle through the real step; the
+    pieces an AD7-2 historical replay mutates."""
+    quota = {
+        "5h_bp": 1500,
+        "5h_reset_ms": 1_800_000_000_000,
+        "week_bp": 2500,
+        "week_reset_ms": 1_900_000_000_000,
+    }
+    job_id = world.enqueue_llm_job()
+    call = world.call_for(job_id)
+    refused = FakeLlmGatewayClient.succeeded_result(call.invocation_id, _output(call))
+    refused.update(
+        {
+            "outcome": "REFUSED",
+            "launched": False,
+            "refusal_reason": "QUOTA_5H",
+            "retry_at_ms": 1,
+            "quota_before": dict(quota),
+            "quota_after": dict(quota),
+        }
+    )
+    record = world.client.script_invocation(call.invocation_id, state="REFUSED", result=refused)
+    record.attempts = [
+        {"attempt": 1, "launched": False, "outcome": "REFUSED", "refusal_reason": "QUOTA_5H"}
+    ]
+    runtime = world.runtime(make_llm_handler(world))
+    runtime.run_cycle()  # accept replays the refusal → mirrored → readmit 2 → SUBMITTED
+    assert world.op_row(job_id)["state"] == "SUBMITTED"
+
+    success = FakeLlmGatewayClient.succeeded_result(call.invocation_id, _output(call), attempt=2)
+    success["quota_before"] = dict(quota)
+    success["quota_after"] = {**quota, "5h_bp": 1510}
+    record.state = "DONE"
+    record.result = success
+    record.attempts = [
+        dict(record.attempts[0]),
+        {"attempt": 2, "launched": True, "outcome": "SUCCEEDED"},
+    ]
+    world.clock.advance(ms=5_000)
+    runtime.run_cycle()  # poll → DONE → SUCCEEDED
+    assert world.job_row(job_id)["status"] == "SUCCEEDED"
+    return job_id, call, record, refused, success
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        pytest.param({"cli_version": "9.9.999"}, id="changed-cli-version"),
+        pytest.param({"policy_identity": "sha256:someone-else"}, id="changed-identity"),
+        pytest.param({"usage_unavailable": True}, id="flipped-usage-unavailable"),
+    ],
+)
+def test_ad7_2_a_a_historical_replay_with_changed_result_evidence_raises(llm_world, mutation):
+    """AD7-2: after attempts 1 and 2 settle, replaying the record with attempt
+    1's exposed payload changed raised NO Conflict at round 3 — attempt 1's
+    number is below prior_max (the invocation-level comparison never runs for
+    it) and the historical payload processing compared only the quota
+    readings. The attempt row now pins the COMPLETE per-attempt result
+    evidence, so the doctored historical payload is a Conflict."""
+    from microdrama.contracts.errors import Conflict as ContractConflict
+    from microdrama.llm.step import mirror_invocation_result
+
+    world = llm_world
+    _job_id, call, record, refused, success = _ad7_2_two_settled_attempts(world)
+    doctored = {**refused, **mutation}
+    replay = {
+        "state": "DONE",
+        "attempts": [dict(entry) for entry in record.attempts],
+        "results": {"1": doctored, "2": success},
+        # the settling result replays byte-identically: every check round 3
+        # ran passes, and only the historical payload is doctored
+        "result": success,
+    }
+    with pytest.raises(ContractConflict):
+        with world.db.transaction() as tx:
+            mirror_invocation_result(
+                tx, call.invocation_id, replay, success, success["structured_output_text"]
+            )
+    # the stored evidence is untouched
+    invocation = world.invocation_row(call.logical_call_id)
+    assert invocation["outcome"] == "SUCCEEDED"
+    assert invocation["policy_identity"] == "fake-identity"
+    assert invocation["cli_version"] == "2.1.322"
+
+
+def test_ad7_2_b_a_historical_replay_that_removes_a_field_raises(llm_world):
+    """AD7-2: field absence is evidence on the per-attempt payload too — a
+    replay whose exposed attempt-1 payload lost its ``cli_version`` (not just
+    changed it) is a Conflict, exactly like the quota readings it already
+    applied to."""
+    from microdrama.contracts.errors import Conflict as ContractConflict
+    from microdrama.llm.step import mirror_invocation_result
+
+    world = llm_world
+    _job_id, call, record, refused, success = _ad7_2_two_settled_attempts(world)
+    stripped = {k: v for k, v in refused.items() if k != "cli_version"}
+    replay = {
+        "state": "DONE",
+        "attempts": [dict(entry) for entry in record.attempts],
+        "results": {"1": stripped, "2": success},
+        "result": success,
+    }
+    with pytest.raises(ContractConflict):
+        with world.db.transaction() as tx:
+            mirror_invocation_result(
+                tx, call.invocation_id, replay, success, success["structured_output_text"]
+            )
+
+
+def test_ad7_2_c_an_identical_historical_replay_still_passes(llm_world):
+    """AD7-2 control: a byte-identical replay of the settled record — both
+    attempt payloads exposed exactly as they settled — is still a no-op, never
+    a Conflict (the pinning must not break legitimate replays)."""
+    from microdrama.llm.step import mirror_invocation_result
+
+    world = llm_world
+    _job_id, call, record, refused, success = _ad7_2_two_settled_attempts(world)
+    replay = {
+        "state": "DONE",
+        "attempts": [dict(entry) for entry in record.attempts],
+        "results": {"1": refused, "2": success},
+        "result": success,
+    }
+    with world.db.transaction() as tx:
+        mirror_invocation_result(
+            tx, call.invocation_id, replay, success, success["structured_output_text"]
+        )
+    invocation = world.invocation_row(call.logical_call_id)
+    assert invocation["outcome"] == "SUCCEEDED"  # untouched
+    with world.db.transaction(readonly=True) as tx:
+        rows = tx.fetchall(
+            "SELECT attempt, outcome FROM llm_invocation_attempts "
+            "WHERE invocation_id = %s ORDER BY attempt",
+            (uuid.UUID(call.invocation_id),),
+        )
+    assert [(r["attempt"], r["outcome"]) for r in rows] == [
+        (1, "REFUSED"),
+        (2, "SUCCEEDED"),
+    ]
 
 
 # --- A0-D fix2 AD5-7: readmission preserves the refused attempt's quota ---------------------

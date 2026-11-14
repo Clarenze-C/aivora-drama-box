@@ -56,6 +56,25 @@ class FakeLlmGatewayClient:
     ) -> FakeGatewayRecord:
         record = FakeGatewayRecord(invocation_id=invocation_id, state=state, result=result or {})
         self.script[invocation_id] = record
+        self._fold_current_result(record)
+        return record
+
+    @staticmethod
+    def _fold_current_result(record: FakeGatewayRecord) -> None:
+        """Durable-result fidelity (AD7-2): the real gateway builds ``results``
+        from the per-attempt result FILES on disk — once a result exists it is
+        exposed under ``results`` in EVERY later status/accept body, and a
+        rewritten file is exposed with its new content. A scripted
+        ``record.result`` naming an attempt is that attempt's file, so it folds
+        into ``record.results`` durably at every exposure; without the fold the
+        fake's bodies lose per-attempt evidence the real gateway always
+        carries."""
+        result = record.result
+        if not isinstance(result, dict) or not result:
+            return
+        attempt = result.get("attempt")
+        if isinstance(attempt, int) and not isinstance(attempt, bool) and attempt >= 1:
+            record.results[str(attempt)] = dict(result)
         return record
 
     @staticmethod
@@ -95,6 +114,7 @@ class FakeLlmGatewayClient:
         record = self.script.get(invocation_id)
         if record is None:
             record = self.script_invocation(invocation_id)
+        self._fold_current_result(record)
         if record.request_text is None:
             record.request_text = request_text
         elif record.request_text != request_text:
@@ -134,6 +154,7 @@ class FakeLlmGatewayClient:
         record = self.script.get(invocation_id)
         if record is None:
             return None
+        self._fold_current_result(record)
         body: dict[str, Any] = {
             "state": record.state,
             "attempts": list(record.attempts),
