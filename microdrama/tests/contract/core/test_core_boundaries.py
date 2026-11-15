@@ -41,8 +41,9 @@ def test_only_the_approval_module_writes_approval_events() -> None:
     writer = re.compile(
         r"INSERT\s+INTO\s+approval_events|insert_row\(\s*tx,\s*\"approval_events\"", re.I
     )
+    # A1 §5: core/v3_approvals.py is the V3 decision recorder beside the V1 one.
     offenders = [name for name, text in _sources().items() if writer.search(text)]
-    assert offenders == ["approvals.py"]
+    assert offenders == ["approvals.py", "v3_approvals.py"]
 
 
 def test_core_does_not_compose_routers_or_import_composition_roots() -> None:

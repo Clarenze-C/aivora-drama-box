@@ -1,0 +1,690 @@
+"""A1 §9 competing-transaction tests: the decision transaction's races (two
+connections / two pool transactions, bounded waits) and the §8 GPU admission
+protocol (open_gate vs live/resolved leases, N1R-8/N1R-9).
+"""
+
+from __future__ import annotations
+
+import threading
+import uuid
+from datetime import UTC, datetime
+from typing import Any
+from uuid import UUID
+
+import psycopg
+import pytest
+
+from microdrama.contracts.enums import ApprovalAction, GateType
+from microdrama.contracts.errors import GateNotReady, StaleRevision
+from microdrama.contracts.hashing import canonical_hash
+from microdrama.contracts.v3 import RevisionNoteTarget, RevisionTargetKind, V3DecisionCommand
+from microdrama.core.v3_gates import GateBinding, GateHandlerRegistry, V3DecisionService
+from microdrama.persistence.db import Database, Tx, insert_row
+from microdrama.testing.seed import season_scope, seed_episode
+
+pytestmark = pytest.mark.db
+
+_UNIT_ID = UUID("99999999-8888-7777-6666-555555555555")
+
+
+class LockTestHandler:
+    gate = GateType.STORY_LOCK
+    is_test_handler = True
+    park = None  # a threading.Event set inside on_decision before continuing
+    entered = None  # a threading.Event set on entry
+
+    def __init__(self, tracks: Any) -> None:
+        self._tracks = tracks
+
+    def binding(
+        self, tx: Tx, *, season_id: UUID, episode_id: UUID | None, extension_id: UUID | None
+    ) -> GateBinding:
+        return GateBinding(
+            gate=self.gate,
+            season_id=season_id,
+            episode_id=None,
+            extension_id=None,
+            activation_id=uuid.UUID(int=0),
+            binding_sha256=tx.fetchval(
+                "SELECT approved_scope_hash FROM seasons WHERE id = %s", (season_id,)
+            ),
+            binding_units=(RevisionNoteTarget(kind=RevisionTargetKind.STORY_UNIT, id=_UNIT_ID),),
+            content_revision=-1,
+            decision_revision=-1,
+        )
+
+    def conditions(self, tx: Tx, binding: GateBinding) -> list[str]:
+        return []
+
+    def on_decision(
+        self,
+        tx: Tx,
+        *,
+        principal: Any,
+        command: V3DecisionCommand,
+        binding: GateBinding,
+        approval_event_id: UUID,
+        now: datetime,
+        correlation_id: UUID,
+    ) -> None:
+        if LockTestHandler.entered is not None:
+            LockTestHandler.entered.set()
+        if LockTestHandler.park is not None:
+            LockTestHandler.park.wait(timeout=10)
+
+
+@pytest.fixture
+def world(db: Database, offline_settings, tmp_path):
+    from microdrama.pipeline.world import build_pipeline_world
+
+    return build_pipeline_world(offline_settings, db)
+
+
+def _seed(db: Database, world) -> dict:
+    principal = world.human_owner("v3-owner", "pw-lock-order-1")
+    with world.db.transaction(readonly=True) as tx:
+        owner = tx.fetchone(
+            "SELECT owner_id FROM human_sessions WHERE id = %s", (principal.session_id,)
+        )["owner_id"]
+    with db.transaction() as tx:
+        season_id = uuid.uuid4()
+        insert_row(
+            tx,
+            "seasons",
+            {
+                "id": season_id,
+                "state": "PROPOSED",
+                "title_th": "ฤดูกาล v3",
+                "title_en": "V3 season",
+                "approved_scope_hash": canonical_hash(season_scope()),
+                "workflow_version": "v3",
+            },
+        )
+        insert_row(
+            tx,
+            "season_owners",
+            {"season_id": season_id, "owner_id": owner, "source": "CREATOR_AT_CREATION"},
+        )
+        insert_row(
+            tx,
+            "season_tracks",
+            {
+                "id": uuid.uuid4(),
+                "season_id": season_id,
+                "planning_state": "PLANNED",
+                "release_state": "NOT_SCHEDULED",
+            },
+        )
+        activation_id = world.v3_tracks.open_gate(
+            tx,
+            gate=GateType.STORY_LOCK,
+            season_id=season_id,
+            binding_sha256=canonical_hash(season_scope()),
+        )
+    handler = LockTestHandler(world.v3_tracks)
+    registry = GateHandlerRegistry(for_testing=True)
+    registry.register(handler)
+    service = V3DecisionService(
+        db,
+        clock=world.fakes.clock,
+        ids=world.fakes.ids,
+        idempotency=world.idempotency,
+        registry=registry,
+    )
+    return {
+        "season_id": season_id,
+        "principal": principal,
+        "activation_id": activation_id,
+        "service": service,
+        "binding": canonical_hash(season_scope()),
+    }
+
+
+def _command(
+    scope: dict, *, action: ApprovalAction, key: str, revision: int = 0
+) -> V3DecisionCommand:
+    payload: dict[str, Any] = {
+        "gate": "STORY_LOCK",
+        "action": action.value,
+        "season_id": str(scope["season_id"]),
+        "activation_id": str(scope["activation_id"]),
+        "expected_revision": revision,
+        "expected_content_revision": 0,
+        "binding_sha256": scope["binding"],
+        "idempotency_key": key,
+    }
+    if action is ApprovalAction.REVISE:
+        payload["notes"] = [{"note_key": "k", "body": "b"}]
+    return V3DecisionCommand.model_validate(payload)
+
+
+def _run(service, scope, command, outcomes: list, errors: list):
+    try:
+        outcomes.append(service.decide(scope["principal"], scope["season_id"], command))
+    except Exception as exc:  # noqa: BLE001 - recorded and asserted by the test
+        errors.append(exc)
+
+
+# --- the decision races (N1R3-6) ----------------------------------------------------------------
+
+
+def test_concurrent_distinct_key_decides_one_wins_loser_gets_gate_not_ready(
+    db: Database, world
+) -> None:
+    scope = _seed(db, world)
+    LockTestHandler.entered = threading.Event()
+    LockTestHandler.park = threading.Event()
+    try:
+        winner_out: list = []
+        winner_err: list = []
+        loser_out: list = []
+        loser_err: list = []
+        winner = threading.Thread(
+            target=_run,
+            args=(
+                scope["service"],
+                scope,
+                _command(scope, action=ApprovalAction.APPROVE, key="race-winner-0001"),
+                winner_out,
+                winner_err,
+            ),
+        )
+        winner.start()
+        assert LockTestHandler.entered.wait(timeout=10)  # the winner holds the track lock
+        loser = threading.Thread(
+            target=_run,
+            args=(
+                scope["service"],
+                scope,
+                _command(scope, action=ApprovalAction.REJECT, key="race-loser-0001"),
+                loser_out,
+                loser_err,
+            ),
+        )
+        loser.start()
+        LockTestHandler.park.set()  # release the winner; the loser then proceeds
+        winner.join(timeout=15)
+        loser.join(timeout=15)
+        assert winner_err == []
+        assert winner_out and winner_out[0].status_code == 202
+        # N1R3-6: the distinct-key loser re-checks openness under the track lock and is
+        # refused GateNotReady for the already-closed activation.
+        assert len(loser_err) == 1 and isinstance(loser_err[0], GateNotReady), loser_err
+        with db.transaction(readonly=True) as tx:
+            assert (
+                tx.fetchval(
+                    "SELECT count(*) FROM gate_activation_events WHERE activation_id = %s",
+                    (scope["activation_id"],),
+                )
+                == 1
+            )  # exactly one DECIDED event
+    finally:
+        LockTestHandler.entered = None
+        LockTestHandler.park = None
+
+
+def test_same_key_concurrent_decide_replays_the_stored_response(db: Database, world) -> None:
+    scope = _seed(db, world)
+    LockTestHandler.entered = threading.Event()
+    LockTestHandler.park = threading.Event()
+    try:
+        first_out: list = []
+        first_err: list = []
+        second_out: list = []
+        second_err: list = []
+        first = threading.Thread(
+            target=_run,
+            args=(
+                scope["service"],
+                scope,
+                _command(scope, action=ApprovalAction.APPROVE, key="same-key-0001"),
+                first_out,
+                first_err,
+            ),
+        )
+        first.start()
+        assert LockTestHandler.entered.wait(timeout=10)
+        second = threading.Thread(
+            target=_run,
+            args=(
+                scope["service"],
+                scope,
+                _command(scope, action=ApprovalAction.APPROVE, key="same-key-0001"),
+                second_out,
+                second_err,
+            ),
+        )
+        second.start()
+        LockTestHandler.park.set()
+        first.join(timeout=15)
+        second.join(timeout=15)
+        assert first_err == [] and second_err == []
+        # The same-key loser replays the winner's stored response — never a second
+        # decision, never a GateNotReady.
+        assert first_out[0].replayed is False
+        assert second_out[0].replayed is True
+        assert first_out[0].body == second_out[0].body
+        with db.transaction(readonly=True) as tx:
+            assert (
+                tx.fetchval(
+                    "SELECT count(*) FROM approval_events WHERE entity_id = %s",
+                    (scope["season_id"],),
+                )
+                == 1
+            )
+    finally:
+        LockTestHandler.entered = None
+        LockTestHandler.park = None
+
+
+def test_decide_vs_advance_planning_serialized_by_the_track_lock(db: Database, world) -> None:
+    scope = _seed(db, world)
+    LockTestHandler.entered = threading.Event()
+    LockTestHandler.park = threading.Event()
+    try:
+        out: list = []
+        err: list = []
+        decider = threading.Thread(
+            target=_run,
+            args=(
+                scope["service"],
+                scope,
+                _command(scope, action=ApprovalAction.APPROVE, key="advance-race-001"),
+                out,
+                err,
+            ),
+        )
+        decider.start()
+        assert LockTestHandler.entered.wait(timeout=10)
+
+        def advance() -> None:
+            with world.db.transaction() as tx:
+                try:
+                    world.v3_tracks.advance_planning(
+                        tx,
+                        season_id=scope["season_id"],
+                        to="STORY_LOCKED",
+                        expected_revision=0,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    err.append(exc)
+
+        advancer = threading.Thread(target=advance)
+        advancer.start()
+        LockTestHandler.park.set()
+        decider.join(timeout=15)
+        advancer.join(timeout=15)
+        assert err and isinstance(err[0], StaleRevision)  # serialized: no lost bump
+        with db.transaction(readonly=True) as tx:
+            track = tx.fetchone(
+                "SELECT planning_state, revision FROM season_tracks WHERE season_id = %s",
+                (scope["season_id"],),
+            )
+            assert track["revision"] == 1  # exactly one bump — the decision's
+    finally:
+        LockTestHandler.entered = None
+        LockTestHandler.park = None
+
+
+def test_open_gate_vs_open_gate_yields_one_activation(db: Database, world) -> None:
+    scope = _seed(db, world)
+    season_id = scope["season_id"]
+    with db.transaction() as tx:
+        first = world.v3_tracks.open_gate(
+            tx,
+            gate=GateType.CAST_LOCK,
+            season_id=season_id,
+            binding_sha256=canonical_hash(season_scope()),
+        )
+        second = world.v3_tracks.open_gate(
+            tx,
+            gate=GateType.CAST_LOCK,
+            season_id=season_id,
+            binding_sha256=canonical_hash(season_scope()),
+        )
+    assert first == second  # idempotent under the track lock
+    with db.transaction(readonly=True) as tx:
+        assert (
+            tx.fetchval(
+                "SELECT count(*) FROM gate_activations WHERE season_id = %s "
+                "AND gate_type = 'CAST_LOCK'",
+                (season_id,),
+            )
+            == 1
+        )
+
+
+# --- the §8 admission protocol --------------------------------------------------------------------
+
+
+def _seed_v3_episode_scope(db: Database, world, *, season_id=None):
+    """A V3 season + PLANNED episode + tracks (the GPU admission scope)."""
+    with db.transaction() as tx:
+        sid = season_id or uuid.uuid4()
+        if season_id is None:
+            insert_row(
+                tx,
+                "seasons",
+                {
+                    "id": sid,
+                    "state": "PROPOSED",
+                    "title_th": "v3",
+                    "title_en": "v3",
+                    "approved_scope_hash": canonical_hash(season_scope()),
+                    "workflow_version": "v3",
+                },
+            )
+            insert_row(
+                tx,
+                "season_tracks",
+                {
+                    "id": uuid.uuid4(),
+                    "season_id": sid,
+                    "planning_state": "PLANNED",
+                    "release_state": "NOT_SCHEDULED",
+                },
+            )
+        episode_id = seed_episode(tx, sid)
+        insert_row(
+            tx,
+            "episode_tracks",
+            {
+                "id": uuid.uuid4(),
+                "episode_id": episode_id,
+                "production_state": "PLANNED",
+                "release_state": "UNSCHEDULED",
+            },
+        )
+    return sid, episode_id
+
+
+def _seed_lease(
+    db: Database,
+    episode_id: UUID,
+    *,
+    lease_state: str,
+    stop_verified: bool = False,
+    create_requested: bool = True,
+    pod_id: str | None = "pod-1",
+) -> UUID:
+    with db.transaction() as tx:
+        account_id = tx.fetchval(
+            "SELECT id FROM budget_accounts WHERE episode_id = %s LIMIT 1", (episode_id,)
+        )
+        if account_id is None:
+            account_id = uuid.uuid4()
+            season_id = tx.fetchval("SELECT season_id FROM episodes WHERE id = %s", (episode_id,))
+            insert_row(
+                tx,
+                "budget_accounts",
+                {
+                    "id": account_id,
+                    "scope_kind": "EPISODE",
+                    "season_id": season_id,
+                    "episode_id": episode_id,
+                    "cap_micro_usd": 10_000_000,
+                },
+            )
+        reservation_id = uuid.uuid4()
+        insert_row(
+            tx,
+            "reservations",
+            {
+                "id": reservation_id,
+                "account_id": account_id,
+                "request_id": uuid.uuid4(),
+                "semantic_key": f"lease:{uuid.uuid4().hex}",
+                "request_hash": uuid.uuid4().hex + uuid.uuid4().hex,
+                "category": "gpu_generation",
+                "queue": "production",
+                "provider": "fake-pods",
+                "operation_kind": "pod.lease",
+                "price": {"unit_price_micro_usd": 1, "currency": "USD", "units": "second"},
+                "ceilings": {"timeout_ms": 60_000, "max_units": 1},
+                "reserved_micro_usd": 1,
+                "state": "ACTIVE",
+                "expires_at": datetime.now(UTC),
+            },
+        )
+        lease_id = uuid.uuid4()
+        insert_row(
+            tx,
+            "pod_leases",
+            {
+                "id": lease_id,
+                "provider": "fake-pods",
+                "pod_id": pod_id,
+                "owned_tag": "md-test",
+                "client_token": f"tok-{uuid.uuid4().hex}",
+                "owner_episode_id": episode_id,
+                "reservation_id": reservation_id,
+                "lease_state": lease_state,
+                "pod_state": "STOPPED" if stop_verified else "RUNNING",
+                "gpu_type": "FAKE-GPU",
+                "hourly_price_micro_usd": 1,
+                "lease_expires_at": datetime.now(UTC),
+                "stop_verified_at": datetime.now(UTC) if stop_verified else None,
+                "create_requested_at": datetime.now(UTC) if create_requested else None,
+            },
+        )
+    return lease_id
+
+
+def test_open_gate_refused_while_a_lease_is_live(db: Database, world) -> None:
+    season_id, episode_id = _seed_v3_episode_scope(db, world)
+    _seed_lease(db, episode_id, lease_state="ACTIVE")
+    with pytest.raises(GateNotReady), db.transaction() as tx:
+        world.v3_tracks.open_gate(
+            tx,
+            gate=GateType.EPISODE_FINAL,
+            season_id=season_id,
+            episode_id=episode_id,
+            binding_sha256=canonical_hash(season_scope()),
+        )
+
+
+def test_open_gate_admitted_after_verified_shutdown(db: Database, world) -> None:
+    season_id, episode_id = _seed_v3_episode_scope(db, world)
+    _seed_lease(db, episode_id, lease_state="RELEASED", stop_verified=True)
+    with db.transaction() as tx:
+        activation = world.v3_tracks.open_gate(
+            tx,
+            gate=GateType.EPISODE_FINAL,
+            season_id=season_id,
+            episode_id=episode_id,
+            binding_sha256=canonical_hash(season_scope()),
+        )
+    assert activation is not None
+
+
+def test_transferred_away_lease_does_not_block_after_final_holder_stop(db: Database, world) -> None:
+    season_id, episode_id = _seed_v3_episode_scope(db, world)
+    # The transferred-away root has NO verified stop of its own; the chain's final
+    # holder does (N1R-9 — ownership of termination follows the transfer chain).
+    root = _seed_lease(db, episode_id, lease_state="RELEASED", stop_verified=False)
+    with db.transaction() as tx:
+        final = _seed_lease(
+            db, episode_id, lease_state="RELEASED", stop_verified=True, pod_id="pod-2"
+        )
+        tx.execute("UPDATE pod_leases SET transferred_from = %s WHERE id = %s", (root, final))
+    with db.transaction() as tx:
+        activation = world.v3_tracks.open_gate(
+            tx,
+            gate=GateType.EPISODE_FINAL,
+            season_id=season_id,
+            episode_id=episode_id,
+            binding_sha256=canonical_hash(season_scope()),
+        )
+    assert activation is not None
+
+
+def test_unverified_shutdown_of_a_created_pod_blocks(db: Database, world) -> None:
+    season_id, episode_id = _seed_v3_episode_scope(db, world)
+    _seed_lease(db, episode_id, lease_state="RELEASED", stop_verified=False)
+    with pytest.raises(GateNotReady), db.transaction() as tx:
+        world.v3_tracks.open_gate(
+            tx,
+            gate=GateType.EPISODE_FINAL,
+            season_id=season_id,
+            episode_id=episode_id,
+            binding_sha256=canonical_hash(season_scope()),
+        )
+
+
+def test_durably_proven_no_create_never_blocks(db: Database, world) -> None:
+    season_id, episode_id = _seed_v3_episode_scope(db, world)
+    _seed_lease(
+        db,
+        episode_id,
+        lease_state="RELEASED",
+        stop_verified=False,
+        create_requested=False,
+        pod_id=None,
+    )
+    with db.transaction() as tx:
+        activation = world.v3_tracks.open_gate(
+            tx,
+            gate=GateType.EPISODE_FINAL,
+            season_id=season_id,
+            episode_id=episode_id,
+            binding_sha256=canonical_hash(season_scope()),
+        )
+    assert activation is not None
+
+
+def test_lease_admission_refused_while_an_episode_gate_is_open(db: Database, world) -> None:
+    season_id, episode_id = _seed_v3_episode_scope(db, world)
+    with db.transaction() as tx:
+        world.v3_tracks.open_gate(
+            tx,
+            gate=GateType.EPISODE_FINAL,
+            season_id=season_id,
+            episode_id=episode_id,
+            binding_sha256=canonical_hash(season_scope()),
+        )
+    from microdrama.rendering.leases import PodLeaseClaimRequest
+
+    with pytest.raises(GateNotReady):
+        world.leases.claim(
+            PodLeaseClaimRequest(
+                episode_id=episode_id,
+                semantic_key=f"pod.lease:{episode_id}:blocked",
+                gpu_type="FAKE-GPU-24GB",
+                host_ram_gb=32,
+            )
+        )
+
+
+def test_season_gate_blocks_episode_admission_anywhere_in_the_season(db: Database, world) -> None:
+    season_id, episode_id = _seed_v3_episode_scope(db, world)
+    other_season, other_episode = _seed_v3_episode_scope(db, world)
+    with db.transaction() as tx:
+        world.v3_tracks.open_gate(
+            tx,
+            gate=GateType.TEASER_FINAL,
+            season_id=season_id,
+            binding_sha256=canonical_hash(season_scope()),
+        )
+    from microdrama.rendering.leases import PodLeaseClaimRequest
+
+    with pytest.raises(GateNotReady):
+        # A season-scope gate stops admission for ANY episode of the season (N1R-8)...
+        world.leases.claim(
+            PodLeaseClaimRequest(
+                episode_id=episode_id,
+                semantic_key=f"pod.lease:{episode_id}:season-wait",
+                gpu_type="FAKE-GPU-24GB",
+                host_ram_gb=32,
+            )
+        )
+    # ...while an unrelated season's claim proceeds past the admission guard (any
+    # later failure would be the pilot single-live-lease rule, never the gate).
+    try:
+        world.leases.claim(
+            PodLeaseClaimRequest(
+                episode_id=other_episode,
+                semantic_key=f"pod.lease:{other_episode}:unaffected",
+                gpu_type="FAKE-GPU-24GB",
+                host_ram_gb=32,
+            )
+        )
+    except GateNotReady as exc:
+        if "gate activation" in str(exc):
+            pytest.fail(f"unrelated season must not see the season gate wait: {exc}")
+    except Exception:  # noqa: BLE001 - pilot-rule failures are fine here
+        pass
+
+
+def test_open_gate_races_a_claim_on_two_connections(db_dsn, db: Database, world) -> None:
+    """The §8 two-connection race: whichever mutation gets the scope's track lock
+    first wins; the other is refused — never both live (N1-8/17)."""
+    season_id, episode_id = _seed_v3_episode_scope(db, world)
+    from microdrama.rendering.leases import PodLeaseClaimRequest
+
+    # Order 1: the gate opens first (committed), then the claim → admission refused.
+    with db.transaction() as tx:
+        world.v3_tracks.open_gate(
+            tx,
+            gate=GateType.EPISODE_FINAL,
+            season_id=season_id,
+            episode_id=episode_id,
+            binding_sha256=canonical_hash(season_scope()),
+        )
+    with pytest.raises(GateNotReady):
+        world.leases.claim(
+            PodLeaseClaimRequest(
+                episode_id=episode_id,
+                semantic_key=f"pod.lease:{episode_id}:after-gate",
+                gpu_type="FAKE-GPU-24GB",
+                host_ram_gb=32,
+            )
+        )
+
+    # Order 2 (a fresh scope): conn A holds the scope's track lock while making a
+    # lease live; the gate's open (the service, conn B) waits on the track lock and
+    # then sees the live lease -> refused until verified resolution.
+    season2, episode2 = _seed_v3_episode_scope(db, world)
+    lease_id = _seed_lease(db, episode2, lease_state="RELEASED", stop_verified=False)
+    blocker = threading.Event()
+    released = threading.Event()
+    gate_errors: list[Exception] = []
+
+    def hold_and_flip() -> None:
+        with psycopg.connect(db_dsn) as conn:
+            conn.execute("SET lock_timeout = '2s'")
+            with conn.transaction():
+                conn.execute(
+                    "SELECT id FROM episode_tracks WHERE episode_id = %s FOR UPDATE",
+                    (episode2,),
+                )
+                blocker.set()
+                released.wait(timeout=10)
+                conn.execute(
+                    "UPDATE pod_leases SET lease_state = 'CLAIMED' WHERE id = %s", (lease_id,)
+                )
+
+    holder = threading.Thread(target=hold_and_flip)
+    holder.start()
+    assert blocker.wait(timeout=10)
+
+    def open_the_gate() -> None:
+        try:
+            with db.transaction() as tx:
+                world.v3_tracks.open_gate(
+                    tx,
+                    gate=GateType.STORY_LOCK,
+                    season_id=season2,
+                    binding_sha256=canonical_hash(season_scope()),
+                )
+        except Exception as exc:  # noqa: BLE001
+            gate_errors.append(exc)
+
+    opener = threading.Thread(target=open_the_gate)
+    opener.start()
+    import time
+
+    time.sleep(0.3)  # let the opener block on the track row
+    released.set()
+    holder.join(timeout=10)
+    opener.join(timeout=10)
+    assert gate_errors and isinstance(gate_errors[0], GateNotReady), gate_errors

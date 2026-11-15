@@ -117,6 +117,12 @@ class GateNotReady(Conflict):
     code = "GATE_NOT_READY"
 
 
+class NotAvailable(Conflict):
+    """A V3 command whose dependencies have not shipped (AR-6): refused before any write."""
+
+    code = "NOT_AVAILABLE"
+
+
 # --- Budget ------------------------------------------------------------------
 
 

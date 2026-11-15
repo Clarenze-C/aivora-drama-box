@@ -345,6 +345,14 @@ class BudgetService:
         request is cleanup.
         """
         with self._db.transaction() as tx:
+            # A1 §8 (N1R-8): the LEASE reservation transaction takes the scope's track
+            # rows FOR UPDATE first and re-checks the gate-activation admission
+            # predicate before its INSERT. A V1 scope (no tracks, workflow 'v1')
+            # passes untouched; only pod-lease reservations reach this arm.
+            if request.episode_id is not None and request.operation_kind == "pod.lease":
+                from microdrama.core.v3_gates import v3_lease_admission_guard
+
+                v3_lease_admission_guard(tx, episode_id=request.episode_id)
             return self.reserve_in_transaction(tx, request)
 
     def reserve_in_transaction(self, tx: Tx, request: BudgetReservationRequest) -> Reservation:

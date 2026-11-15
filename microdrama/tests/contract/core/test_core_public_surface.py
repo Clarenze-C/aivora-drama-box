@@ -190,7 +190,17 @@ def test_provider_operation_and_idempotency_surface() -> None:
     assert list(_params(provider_ops.needs_reconcile))[0] == "op"
     assert list(_params(provider_ops.resubmit_allowed))[:2] == ["tx", "operation_id"]
     execute = _params(idempotency.IdempotencyService.execute)
-    assert list(execute) == ["self", "scope", "key", "principal_id", "request_hash", "action"]
+    # A1 §5 step 1 (N1-12): the optional preflight callable (registry lookup) runs
+    # after the replay lookup, before the idempotency-record INSERT.
+    assert list(execute) == [
+        "self",
+        "scope",
+        "key",
+        "principal_id",
+        "request_hash",
+        "action",
+        "preflight",
+    ]
     assert all(execute[n].kind.name == "KEYWORD_ONLY" for n in list(execute)[1:])
 
 

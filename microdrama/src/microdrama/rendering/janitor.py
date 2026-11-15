@@ -241,7 +241,21 @@ class Janitor:
             "LEFT JOIN episodes e ON e.id = l.owner_episode_id "
             "WHERE l.lease_state IN ('CLAIMED', 'ACTIVE', 'TRANSFERRING') "
             "AND (l.lease_expires_at <= %s OR COALESCE(l.heartbeat_at, l.created_at) < %s "
-            "OR e.state = %s OR l.pod_state = 'RELEASING') ORDER BY l.created_at",
+            "OR e.state = %s OR l.pod_state = 'RELEASING' "
+            # A1 §8: the V3 arm — a live lease whose scope has an open gate
+            # activation is a candidate with cause 'human_wait' (the V1
+            # AWAITING_FINAL_REVIEW arm stays untouched).
+            "OR EXISTS (SELECT 1 FROM seasons s3 WHERE s3.id = e.season_id "
+            "  AND s3.workflow_version = 'v3' "
+            "  AND (EXISTS (SELECT 1 FROM gate_activations ga WHERE ga.season_id = s3.id "
+            "    AND ga.episode_id IS NOT DISTINCT FROM l.owner_episode_id "
+            "    AND NOT EXISTS (SELECT 1 FROM gate_activation_events ge "
+            "      WHERE ge.activation_id = ga.id)) "
+            "   OR EXISTS (SELECT 1 FROM gate_activations gs WHERE gs.season_id = s3.id "
+            "    AND gs.episode_id IS NULL "
+            "    AND NOT EXISTS (SELECT 1 FROM gate_activation_events ges "
+            "      WHERE ges.activation_id = gs.id))))) "
+            "ORDER BY l.created_at",
             (now, stale_before, EpisodeState.AWAITING_FINAL_REVIEW.value),
         )
         report.lease_candidates = len(rows)
@@ -273,6 +287,10 @@ class Janitor:
         """Why this live lease has no live worker — or None when it is still protected."""
         if row["episode_state"] == EpisodeState.AWAITING_FINAL_REVIEW.value:
             return "human_wait"
+        # A1 §8: a live lease whose V3 scope holds an open gate activation — the
+        # janitor is the cleaner (an ACTIVE V3 lease cannot heartbeat through a wait).
+        if self._v3_wait_open(row):
+            return "human_wait"
         if row["lease_expires_at"] <= now:
             return "lease_expired"
         if row["pod_state"] == PodState.RELEASING.value and self._stop_failed(row["id"]):
@@ -298,6 +316,25 @@ class Janitor:
             return any(
                 event.event_type == "pod_lease.stop_failed" for event in list_events(tx, lease_id)
             )
+
+    def _v3_wait_open(self, row: dict[str, Any]) -> bool:
+        """A1 §8: the lease's scope holds an open gate activation (episode or season)."""
+        with self._db.transaction(readonly=True) as tx:
+            season = tx.fetchone(
+                "SELECT s.id FROM episodes e JOIN seasons s ON s.id = e.season_id "
+                "WHERE e.id = %s AND s.workflow_version = 'v3'",
+                (row["owner_episode_id"],),
+            )
+            if season is None:
+                return False
+            from microdrama.core.v3_gates import (
+                open_activation_exists,
+                season_open_activation_exists,
+            )
+
+            return open_activation_exists(
+                tx, season_id=season["id"], episode_id=row["owner_episode_id"]
+            ) or season_open_activation_exists(tx, season["id"])
 
     def _clean_lease(
         self, row: dict[str, Any], cause: str, now: datetime, report: JanitorReport

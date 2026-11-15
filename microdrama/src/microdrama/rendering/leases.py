@@ -68,6 +68,7 @@ from microdrama.contracts.hashing import sha256_hex
 from microdrama.contracts.infra import Clock, IdGenerator
 from microdrama.contracts.providers import PodInfo
 from microdrama.core.events import append_event, list_events
+from microdrama.core.v3_gates import v3_lease_admission_guard
 from microdrama.persistence.db import Database, Tx, update_with_revision
 from microdrama.rendering.finality import (
     LeaseBillingFinality,
@@ -766,6 +767,10 @@ class LeaseService:
                     semantic_key=request.semantic_key,
                 )
             return LeaseHandle(self._contract(existing), replayed=True)
+        # A1 §8: an early read-only refusal before the reservation (the in-transaction
+        # guards — budget.reserve and the lease insert — are the authoritative ones).
+        with self._db.transaction(readonly=True) as tx:
+            v3_lease_admission_guard(tx, episode_id=request.episode_id, lock_scope=False)
         ttl = request.lease_ttl_ms or self._config.lease_ttl_ms
         reservation, adopted = self._reserve_for_lease(request, ttl)
         try:
@@ -932,6 +937,9 @@ class LeaseService:
         lease_id = self._new_id()
         try:
             with self._db.transaction() as tx:
+                # A1 §8 (N1R-8): the lease-insert transaction takes the scope track
+                # lock first and re-checks the activation predicate before the INSERT.
+                v3_lease_admission_guard(tx, episode_id=request.episode_id)
                 inserted = tx.fetchone(
                     "INSERT INTO pod_leases (id, schema_version, provider, pod_id, owned_tag, "
                     "client_token, owner_episode_id, owner_job_id, reservation_id, lease_state, "
@@ -1072,6 +1080,9 @@ class LeaseService:
             row = tx.fetchone("SELECT * FROM pod_leases WHERE id = %s FOR UPDATE", (lease_id,))
             if row is None:
                 raise NotFound("pod lease not found", lease_id=str(lease_id))
+            # A1 §8 (N1R3-3): the pod-binding transaction reacquires the scope lock
+            # and re-checks admission before its write.
+            v3_lease_admission_guard(tx, episode_id=row["owner_episode_id"])
             if row["pod_id"] == pod_id:
                 return
             if row["pod_id"] is not None:
@@ -1098,6 +1109,13 @@ class LeaseService:
         """
         now = self._now()
         with self._db.transaction() as tx:
+            # A1 §8 (N1R3-3): the create-request transaction reacquires the scope
+            # lock and re-checks admission before its write.
+            lease_scope = tx.fetchone(
+                "SELECT owner_episode_id FROM pod_leases WHERE id = %s", (lease_id,)
+            )
+            if lease_scope is not None:
+                v3_lease_admission_guard(tx, episode_id=lease_scope["owner_episode_id"])
             row = tx.fetchone(
                 "SELECT create_requested_at, compute_window_start_at, revision "
                 "FROM pod_leases WHERE id = %s FOR UPDATE",
@@ -1128,6 +1146,9 @@ class LeaseService:
             row = tx.fetchone("SELECT * FROM pod_leases WHERE id = %s FOR UPDATE", (lease_id,))
             if row is None:
                 raise NotFound("pod lease not found", lease_id=str(lease_id))
+            # A1 §8 (N1R3-3): the activation transaction reacquires the scope lock
+            # and re-checks admission before its write.
+            v3_lease_admission_guard(tx, episode_id=row["owner_episode_id"])
             if row["lease_state"] not in LIVE_LEASE_STATES:
                 raise Conflict(
                     "lease is not live", lease_id=str(lease_id), state=row["lease_state"]
@@ -1198,6 +1219,24 @@ class LeaseService:
                     "only an ACTIVE lease has a worker to heartbeat",
                     state=row["lease_state"],
                 )
+            # A1 §8: an ACTIVE V3 lease cannot be kept alive through a wait — the
+            # janitor is the cleaner. Re-checked under the lease lock.
+            wait_scope = tx.fetchone(
+                "SELECT s.id AS season_id, s.workflow_version FROM episodes e "
+                "JOIN seasons s ON s.id = e.season_id WHERE e.id = %s",
+                (row["owner_episode_id"],),
+            )
+            if wait_scope is not None and wait_scope["workflow_version"] == "v3":
+                from microdrama.core.v3_gates import open_activation_exists
+
+                if open_activation_exists(
+                    tx, season_id=wait_scope["season_id"], episode_id=row["owner_episode_id"]
+                ):
+                    raise PolicyDenied(
+                        "the episode's scope holds an open gate activation; the janitor "
+                        "must release this lease, not a heartbeat",
+                        lease_id=str(lease_id),
+                    )
             update_with_revision(
                 tx, "pod_leases", lease_id, row["revision"], {"heartbeat_at": now}, now=now
             )
@@ -1530,6 +1569,10 @@ class LeaseService:
                 raise Conflict(
                     "lease is no longer ACTIVE", lease_id=str(lease_id), state=old["lease_state"]
                 )
+            # A1 §8 (N1R-8): the final transfer transaction takes the DESTINATION
+            # scope's track lock first and re-checks the activation predicate before
+            # the release + new-lease insert.
+            v3_lease_admission_guard(tx, episode_id=to_episode_id)
             update_with_revision(
                 tx,
                 "pod_leases",

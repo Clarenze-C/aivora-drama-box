@@ -1,0 +1,146 @@
+"""V3 gate decision routes (A1 §5): one JSON command route and a minimal HTML form.
+
+The full V3 UI is A5; A1 ships the minimal form under ``/ui/v3`` so both surfaces go
+through the same session/CSRF machinery as V1 (A-T3's JSON+HTML coverage). The
+service-credential refusal, human-session rule and CSRF enforcement are the existing
+ones: the router reuses core's ``human_session`` dependency (CSRF checked on unsafe
+methods) and the route-level non-human bearer refusal.
+"""
+
+# NOTE: no ``from __future__ import annotations`` here — FastAPI resolves route
+# annotations with ``get_type_hints`` (module globals only), so a stringified
+# ``Depends(human_session)`` referencing this factory's closure parameter would not
+# resolve and the parameter would silently degrade to a query parameter.
+
+from typing import Annotated, Any
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, Form, Request
+from fastapi.responses import HTMLResponse, JSONResponse
+from pydantic import ValidationError
+
+from microdrama.contracts.enums import GateType
+from microdrama.contracts.errors import SchemaInvalid
+from microdrama.contracts.principals import Principal
+from microdrama.contracts.v3 import V3DecisionCommand
+from microdrama.core.http import Dependency
+
+_DECISION_FORM = """<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>V3 gate decision — {gate}</title></head>
+<body>
+<h1>Season {season_id} — {gate}</h1>
+<form method="post" action="/ui/v3/seasons/{season_id}/gates/{gate}/decision">
+  <input type="hidden" name="csrf_token" value="{csrf}">
+  <label>action
+    <select name="action">
+      <option>APPROVE</option><option>REVISE</option><option>REJECT</option>
+    </select></label><br>
+  <label>activation id <input name="activation_id" value="{activation_id}" required></label><br>
+  <label>expected revision <input name="expected_revision" type="number" min="0" value="{revision}" required></label><br>
+  <label>expected content revision <input name="expected_content_revision" type="number" min="0" value="{content_revision}" required></label><br>
+  <label>binding sha256 <input name="binding_sha256" value="{binding}" size="70" required></label><br>
+  <label>idempotency key <input name="idempotency_key" required></label><br>
+  <label>note key (revise) <input name="note_key"></label>
+  <label>note body (revise) <input name="note_body"></label><br>
+  <label>reason <input name="reason" size="70"></label><br>
+  <button type="submit">Decide</button>
+</form>
+</body>
+</html>
+"""
+
+
+def _command_response(result: Any) -> JSONResponse:
+    return JSONResponse(status_code=result.status_code, content=result.body)
+
+
+def build_v3_router(
+    service: Any,
+    *,
+    human_session: Dependency,
+    csrf_token_for: Any = None,
+) -> APIRouter:
+    """The V3 decision surface: JSON + a minimal HTML form (both human-session + CSRF)."""
+    router = APIRouter(tags=["v3"])
+
+    def _csrf(request: Request) -> str | None:
+        if csrf_token_for is None:
+            return request.cookies.get("md_csrf")
+        return csrf_token_for(request)
+
+    @router.post("/v3/seasons/{season_id}/gates/{gate}/decision", response_model=None)
+    def decide(
+        season_id: UUID,
+        gate: GateType,
+        command: V3DecisionCommand,
+        principal: Annotated[Principal, Depends(human_session)],
+    ) -> JSONResponse:
+        if command.season_id != season_id or command.gate is not gate:
+            raise SchemaInvalid("the command must name the route's season and gate")
+        return _command_response(service.decide(principal, season_id, command))
+
+    @router.get("/ui/v3/seasons/{season_id}/gates/{gate}", response_class=HTMLResponse)
+    def decision_form(
+        season_id: UUID,
+        gate: GateType,
+        request: Request,
+        principal: Annotated[Principal, Depends(human_session)],
+    ) -> HTMLResponse:
+        csrf = _csrf(request)
+        page = _DECISION_FORM.format(
+            gate=gate.value,
+            season_id=season_id,
+            csrf=csrf or "",
+            activation_id="",
+            revision=0,
+            content_revision=0,
+            binding="",
+        )
+        return HTMLResponse(page)
+
+    @router.post("/ui/v3/seasons/{season_id}/gates/{gate}/decision", response_model=None)
+    def decide_form(
+        season_id: UUID,
+        gate: GateType,
+        principal: Annotated[Principal, Depends(human_session)],
+        action: Annotated[str, Form()],
+        activation_id: Annotated[UUID, Form()],
+        expected_revision: Annotated[int, Form(ge=0)],
+        expected_content_revision: Annotated[int, Form(ge=0)],
+        binding_sha256: Annotated[str, Form(min_length=64, max_length=64)],
+        idempotency_key: Annotated[str, Form(min_length=8, max_length=200)],
+        note_key: Annotated[str | None, Form(max_length=80)] = None,
+        note_body: Annotated[str | None, Form(max_length=2000)] = None,
+        reason: Annotated[str | None, Form(max_length=2000)] = None,
+    ) -> JSONResponse:
+        payload: dict[str, Any] = {
+            "gate": gate.value,
+            "action": action,
+            "season_id": str(season_id),
+            "activation_id": str(activation_id),
+            "expected_revision": expected_revision,
+            "expected_content_revision": expected_content_revision,
+            "binding_sha256": binding_sha256,
+            "idempotency_key": idempotency_key,
+        }
+        if note_key and note_body:
+            payload["notes"] = [{"note_key": note_key, "body": note_body}]
+        if reason:
+            payload["reason"] = reason
+        try:
+            command = V3DecisionCommand.model_validate(payload)
+        except ValidationError as exc:
+            raise SchemaInvalid(
+                "the decision form does not build a valid command",
+                errors=[
+                    {"loc": list(e.get("loc", ())), "msg": e.get("msg", "")}
+                    for e in exc.errors()[:5]
+                ],
+            ) from exc
+        return _command_response(service.decide(principal, season_id, command))
+
+    return router
+
+
+__all__ = ["build_v3_router"]

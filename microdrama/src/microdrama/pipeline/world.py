@@ -36,6 +36,8 @@ from microdrama.core.idempotency import IdempotencyService
 from microdrama.core.jobs import JobService
 from microdrama.core.registry.presets import PresetRegistry
 from microdrama.core.registry.rights import RightsRegistry
+from microdrama.core.v3_gates import build_v3_decision_service
+from microdrama.core.v3_tracks import TrackService
 from microdrama.editing import EditingService, build_editing_service
 from microdrama.editing.variants_service import VariantsService, build_variants_service
 from microdrama.memberships import MembershipServices, build_membership_services
@@ -156,6 +158,11 @@ class PipelineWorld:
     workers_janitor: WorkersJanitor
     gpu_janitor: GpuJanitor
     speech_observer: object
+    # A1: the V3 surface. The decision service is the NORMAL composition (zero
+    # production handlers, OQ-5 — every gate answers NOT_AVAILABLE); tests build
+    # their own test-registry service beside it.
+    v3_decision: object
+    v3_tracks: object
 
     # --- principals / auth (the real path; no test seeding in runtime code) -------------
 
@@ -567,6 +574,10 @@ def build_pipeline_world(
         workers_janitor=workers_janitor,
         gpu_janitor=gpu_janitor,
         speech_observer=speech_observer,
+        v3_decision=build_v3_decision_service(
+            db, clock=fake_clock, ids=fake_ids, idempotency=idempotency
+        ),
+        v3_tracks=TrackService(db, clock=fake_clock, ids=fake_ids),
     )
 
 

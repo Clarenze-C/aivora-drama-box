@@ -50,6 +50,7 @@ class IdempotencyService:
         principal_id: str,
         request_hash: str,
         action: Callable[[Tx], tuple[int, dict[str, Any]]],
+        preflight: Callable[[Tx], None] | None = None,
     ) -> CommandResult:
         if not scope or not key or not principal_id:
             raise SchemaInvalid("scope, key and principal_id are required")
@@ -57,7 +58,9 @@ class IdempotencyService:
             raise SchemaInvalid("request_hash must be a 64-character SHA-256 hex digest")
         for _ in range(_RACE_ATTEMPTS):
             try:
-                return self._first_execution(scope, key, principal_id, request_hash, action)
+                return self._first_execution(
+                    scope, key, principal_id, request_hash, action, preflight=preflight
+                )
             except DuplicateSemanticKey as exc:
                 if exc.details.get("constraint") != _KEY_CONSTRAINT:
                     raise
@@ -79,6 +82,8 @@ class IdempotencyService:
         principal_id: str,
         request_hash: str,
         action: Callable[[Tx], tuple[int, dict[str, Any]]],
+        *,
+        preflight: Callable[[Tx], None] | None = None,
     ) -> CommandResult:
         with self._db.transaction() as tx:
             existing = tx.fetchone(
@@ -87,6 +92,11 @@ class IdempotencyService:
             )
             if existing is not None:
                 return _replay_or_conflict(existing, principal_id, request_hash)
+            if preflight is not None:
+                # A1 §5 step 1 (N1-12): an unavailable command raises here — after the
+                # replay lookup, before the idempotency-record INSERT — so a refusal
+                # leaves no idempotency write behind.
+                preflight(tx)
             record_id = uuid.uuid4()
             tx.execute(
                 "INSERT INTO idempotency_records (id, scope, idempotency_key, principal_id, request_hash) "

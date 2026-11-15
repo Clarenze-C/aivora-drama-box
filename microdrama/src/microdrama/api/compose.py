@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from fastapi import APIRouter, Request
 
@@ -31,11 +32,14 @@ from microdrama.core.http import (
 )
 from microdrama.core.idempotency import IdempotencyService
 from microdrama.core.jobs import JobService
+from microdrama.core.v3_gates import build_v3_decision_service
+from microdrama.core.v3_tracks import TrackService
 from microdrama.persistence.db import Database
 from microdrama.persistence.object_store import FilesystemObjectStore
 from microdrama.review import IntakeService, ReviewService, not_configured_release_conditions
 from microdrama.review import build_router as build_review_router
 from microdrama.review.gate_conditions import ReleaseConditionsFn
+from microdrama.review.v3_api import build_v3_router
 
 from .app import AppComponents
 
@@ -56,6 +60,10 @@ class Services:
     # has not composed the research/script-maker services simply gets no intake
     # routes, exactly like the review service itself without an object store.
     intake: IntakeService | None = None
+    # A1: the V3 decision surface (normal composition: zero production handlers,
+    # OQ-5 — every V3 gate answers NOT_AVAILABLE until its phase ships).
+    v3_decision: Any = None
+    v3_tracks: TrackService | None = None
 
 
 def build_services(
@@ -109,6 +117,10 @@ def build_services(
         store=store,
         review=review,
         intake=intake,
+        # A1: the V3 decision surface — the normal composition (zero production
+        # handlers, OQ-5) whose wiring-time boundary rejects test injection.
+        v3_decision=build_v3_decision_service(db, clock=clock, ids=ids, idempotency=idempotency),
+        v3_tracks=TrackService(db, clock=clock, ids=ids),
     )
 
 
@@ -171,6 +183,13 @@ def build_routers(services: Services, *, cookie_secure: bool = True) -> list[API
                 auth=auth,
                 cookie_secure=cookie_secure,
                 intake=services.intake,
+            )
+        )
+    if services.v3_decision is not None:
+        routers.append(
+            build_v3_router(
+                services.v3_decision,
+                human_session=human_session_dependency(auth),
             )
         )
     return routers
