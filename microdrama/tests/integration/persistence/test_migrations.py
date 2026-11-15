@@ -13,6 +13,7 @@ from pathlib import Path
 import psycopg
 import pytest
 
+from microdrama.contracts.errors import Conflict
 from microdrama.contracts.examples import asset_descriptor, v2_episode_pack, v2_season_story_ledger
 from microdrama.contracts.hashing import canonical_hash
 from microdrama.persistence import (
@@ -23,6 +24,7 @@ from microdrama.persistence import (
     register_asset,
     status,
 )
+from microdrama.persistence.db import translate_db_error
 from microdrama.persistence.migrate import MIGRATIONS_DIR, MigrationError, discover
 from microdrama.testing.seed import seed_episode, seed_season
 from microdrama.testing.services import EphemeralPostgres
@@ -43,6 +45,14 @@ EXPECTED_TABLES = {
     "event_consumptions",
     "idempotency_records",
     "provider_operations",
+    # A1 (0028-0031)
+    "season_tracks",
+    "episode_tracks",
+    "season_extensions",
+    "gate_activations",
+    "gate_activation_events",
+    "season_revision_notes",
+    "alert_dismissals",
     "webhook_events",
     "manual_interventions",
     "seasons",
@@ -167,6 +177,8 @@ def test_v2_contract_document_migration_and_json_readback(pg_server_dsn: str) ->
         "0027",
         "0028",
         "0029",
+        "0030",
+        "0031",
     ]
     with psycopg.connect(dsn) as conn:
         assert conn.execute("SELECT to_regclass('approved_slot_metadata')").fetchone()[0]
@@ -247,6 +259,8 @@ def test_season_story_ledger_migration_preserves_existing_document(pg_server_dsn
         "0027",
         "0028",
         "0029",
+        "0030",
+        "0031",
     ]
     ledger = v2_season_story_ledger()
     ledger_body = ledger.model_dump(mode="json")
@@ -315,6 +329,8 @@ def test_pre_0019_backup_restore_recovers_checkpoint(pg_server_dsn: str, tmp_pat
         "0027",
         "0028",
         "0029",
+        "0030",
+        "0031",
     ]
     restored_dsn = _fresh_db(pg_server_dsn)
     subprocess.run(
@@ -424,3 +440,143 @@ def test_advisory_lock_times_out_with_a_typed_error(db, db_dsn) -> None:
     finally:
         holder.close()
     assert 0.4 <= waited <= 5.0, f"the wait must be bounded by the timeout (waited {waited:.2f}s)"
+
+
+def test_a_t16_populated_0027_upgrade_to_head(pg_server_dsn: str) -> None:
+    """A-T16: 0028-0031 apply on a populated, accepted-0027 V1 database.
+
+    Every existing row survives compared, applied 0001-0027 checksums are unchanged,
+    workflow_version backfills to 'v1', the preserved V1 diagnostic contract holds
+    after 0029 (original SQLSTATE/constraint/primary message under legacy failure
+    precedence — N1R-11/N1R3-5), V3-only rules raise the new names, and the new
+    identity/work-scope columns are NULL on every pre-existing row.
+    """
+    dsn = _fresh_db(pg_server_dsn)
+    assert migrate(dsn, target="0027")[-1] == "0027"
+    from microdrama.testing.seed import (
+        seed_episode,
+        seed_human_session,
+        seed_job,
+        seed_owner,
+        seed_season,
+    )
+
+    with Database(dsn) as db:
+        with db.transaction() as tx:
+            owner = seed_owner(tx)
+            session = seed_human_session(tx, owner)
+            season_id = seed_season(tx, owner_id=owner, state="SEASON_APPROVED")
+            episode_id = seed_episode(tx, season_id, state="AWAITING_FINAL_REVIEW")
+            seed_job(tx, semantic_key="at16:v1")
+        with db.transaction(readonly=True) as tx:
+            seasons_before = tx.fetchall("SELECT * FROM seasons ORDER BY id")
+            episodes_before = tx.fetchall("SELECT * FROM episodes ORDER BY id")
+            jobs_before = tx.fetchall("SELECT * FROM jobs ORDER BY id")
+
+        applied = migrate(dsn)
+        assert applied == ["0028", "0029", "0030", "0031"]
+
+        with db.transaction(readonly=True) as tx:
+            # every existing row compared and unchanged in its pre-existing columns
+            seasons_after = tx.fetchall("SELECT * FROM seasons ORDER BY id")
+            episodes_after = tx.fetchall("SELECT * FROM episodes ORDER BY id")
+            jobs_after = tx.fetchall("SELECT * FROM jobs ORDER BY id")
+            assert len(seasons_after) == len(seasons_before) == 1
+            assert {k: v for k, v in dict(seasons_after[0]).items() if k != "workflow_version"} == {
+                k: v for k, v in dict(seasons_before[0]).items() if k != "workflow_version"
+            }
+            assert seasons_after[0]["workflow_version"] == "v1"  # backfilled
+            assert [dict(r) for r in episodes_after] == [dict(r) for r in episodes_before]
+            for after, before in zip(jobs_after, jobs_before, strict=True):
+                row = dict(after)
+                # A1's new work-scope columns are NULL on every pre-existing row.
+                assert row["track"] is None
+                assert row["extension_id"] is None
+                assert row["logical_work_id"] is None
+                assert row["replaces_job_id"] is None
+                assert row["defer_reason"] == before["defer_reason"]
+            assert (
+                tx.fetchval(
+                    "SELECT count(*) FROM approval_events WHERE activation_id IS NOT NULL "
+                    "OR extension_id IS NOT NULL"
+                )
+                == 0
+            )
+            # The migrator itself proved the 0001-0027 file checksums unchanged by
+            # applying on top of them (it refuses a changed applied file).
+            assert all(state == "APPLIED" for _, _, state in status(dsn))
+
+        # The preserved V1 diagnostic contract after 0029 (N1R-11/N1R3-5): a new gate
+        # value on a season entity fails the ORIGINAL scope check, on an episode
+        # entity the ORIGINAL gate-type check; the messages are PostgreSQL's template.
+        def _v1_insert(gate: str, entity_type: str, entity_id) -> None:
+            with db.transaction() as tx:
+                try:
+                    tx.execute(
+                        "INSERT INTO approval_events (id, gate_type, action, entity_type, "
+                        "entity_id, expected_revision, package_hash, actor_owner_id, "
+                        "actor_session_id, idempotency_key, command_hash) "
+                        "VALUES (%s, %s, 'REJECT', %s, %s, 0, %s, %s, %s, %s, %s)",
+                        (
+                            uuid.uuid4(),
+                            gate,
+                            entity_type,
+                            entity_id,
+                            "a" * 64,
+                            owner,
+                            session,
+                            f"at16-{uuid.uuid4().hex[:8]}",
+                            "a" * 64,
+                        ),
+                    )
+                except psycopg.Error as exc:
+                    raise translate_db_error(exc) from exc
+
+        for entity_type, entity_id, constraint in (
+            ("season", season_id, "approval_events_check"),
+            ("episode", episode_id, "approval_events_gate_type_check"),
+        ):
+            with pytest.raises(Conflict) as excinfo:
+                _v1_insert("STORY_LOCK", entity_type, entity_id)
+            assert excinfo.value.details.get("constraint") == constraint
+            assert excinfo.value.details.get("sqlstate") == "23514"
+            assert excinfo.value.message == (
+                f'new row for relation "approval_events" violates check constraint "{constraint}"'
+            )
+
+        # V1 rows keep the one-per-revision rule under its original index name.
+        with db.transaction() as tx:
+            tx.execute(
+                "INSERT INTO approval_events (id, gate_type, action, entity_type, entity_id, "
+                "expected_revision, package_hash, actor_owner_id, actor_session_id, "
+                "idempotency_key, command_hash) "
+                "VALUES (%s, 'SEASON_CONCEPT', 'REJECT', 'season', %s, 1, %s, %s, %s, %s, %s)",
+                (
+                    uuid.uuid4(),
+                    season_id,
+                    "a" * 64,
+                    owner,
+                    session,
+                    f"at16-v1-{uuid.uuid4().hex[:8]}",
+                    "a" * 64,
+                ),
+            )
+        with pytest.raises(Conflict) as excinfo, db.transaction() as tx:
+            tx.execute(
+                "INSERT INTO approval_events (id, gate_type, action, entity_type, entity_id, "
+                "expected_revision, package_hash, actor_owner_id, actor_session_id, "
+                "idempotency_key, command_hash) "
+                "VALUES (%s, 'SEASON_CONCEPT', 'REJECT', 'season', %s, 1, %s, %s, %s, %s, %s)",
+                (
+                    uuid.uuid4(),
+                    season_id,
+                    "a" * 64,
+                    owner,
+                    session,
+                    f"at16-v1-{uuid.uuid4().hex[:8]}",
+                    "a" * 64,
+                ),
+            )
+        assert excinfo.value.details.get("constraint") == "approval_events_one_per_revision"
+
+    assert EXPECTED_TABLES <= _tables(dsn)

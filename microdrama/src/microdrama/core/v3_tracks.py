@@ -16,6 +16,7 @@ proven no-create never do.
 
 from __future__ import annotations
 
+import uuid
 from datetime import datetime
 from typing import Any
 from uuid import UUID
@@ -646,6 +647,101 @@ class TrackService:
         raise NotAvailable(_UNAVAILABLE["create_extension"])
 
 
+def track_waits(
+    tx: Tx,
+    *,
+    season_id: UUID,
+    track: str,
+    episode_id: UUID | None = None,
+    extension_id: UUID | None = None,
+) -> list[dict[str, Any]]:
+    """The scope's current waits, read from the 0031 view (spec §3, AR-4).
+
+    Operation rows carry ``operation_id`` only; the operation's job is joined here for
+    display (N1-11). A dismissal only marks ``dismissed`` — nothing is completed.
+    """
+    rows = tx.fetchall(
+        "SELECT * FROM track_waits WHERE season_id = %s AND track = %s "
+        "AND (%s::uuid IS NULL OR episode_id = %s) "
+        "AND (%s::uuid IS NULL OR extension_id = %s) "
+        "ORDER BY effective_at NULLS LAST, job_id, operation_id",
+        (season_id, track, episode_id, episode_id, extension_id, extension_id),
+    )
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        item = dict(row)
+        if row["operation_id"] is not None and row["job_id"] is None:
+            item["display_job_id"] = tx.fetchval(
+                "SELECT job_id FROM provider_operations WHERE id = %s", (row["operation_id"],)
+            )
+        out.append(item)
+    return out
+
+
+def dismiss_alert(
+    tx: Tx,
+    *,
+    season_id: UUID,
+    track: str,
+    alert_kind: str,
+    actor_owner_id: UUID,
+    actor_session_id: UUID,
+    episode_id: UUID | None = None,
+    extension_id: UUID | None = None,
+    subject_job_id: UUID | None = None,
+    subject_operation_id: UUID | None = None,
+    reason: str | None = None,
+    ids: Any = None,
+) -> UUID:
+    """Record one alert dismissal — visibility only, never completion (AR-4).
+
+    The canonical subject representation (N1-11/N1R-6): an operation dismissal stores
+    NULL ``subject_job_id`` (a supplied context is dropped, never persisted); job
+    dismissals key on the job; scope dismissals on neither. Extension scope is part
+    of every key.
+    """
+    if subject_operation_id is not None:
+        subject_job_id = None  # canonical: display context is derived, never stored
+    existing = tx.fetchval(
+        "SELECT id FROM alert_dismissals WHERE season_id = %s AND track = %s "
+        "AND alert_kind = %s AND episode_id IS NOT DISTINCT FROM %s "
+        "AND extension_id IS NOT DISTINCT FROM %s "
+        "AND subject_job_id IS NOT DISTINCT FROM %s "
+        "AND subject_operation_id IS NOT DISTINCT FROM %s",
+        (
+            season_id,
+            track,
+            alert_kind,
+            episode_id,
+            extension_id,
+            subject_job_id,
+            subject_operation_id,
+        ),
+    )
+    if existing is not None:
+        return existing  # idempotent per subject; the unique index is the race backstop
+    dismissal_id = ids.new_id() if ids is not None else uuid.uuid4()
+    insert_row(
+        tx,
+        "alert_dismissals",
+        {
+            "id": dismissal_id,
+            "season_id": season_id,
+            "episode_id": episode_id,
+            "extension_id": extension_id,
+            "track": track,
+            "alert_kind": alert_kind,
+            "subject_job_id": subject_job_id,
+            "subject_operation_id": subject_operation_id,
+            "actor_owner_id": actor_owner_id,
+            "actor_session_id": actor_session_id,
+            "reason": reason,
+        },
+        returning="id",
+    )
+    return dismissal_id
+
+
 __all__ = [
     "AVAILABLE_EPISODE_RELEASE_EDGES",
     "AVAILABLE_PRODUCTION_EDGES",
@@ -657,6 +753,8 @@ __all__ = [
     "PRODUCTION_STATES",
     "SEASON_RELEASE_STATES",
     "TrackService",
+    "dismiss_alert",
     "season_live_lease_count",
     "scope_leases_resolved",
+    "track_waits",
 ]

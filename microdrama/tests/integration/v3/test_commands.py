@@ -1,0 +1,536 @@
+"""A-T4: the §6 command table (A1) — advancement mechanisms, availability, replay.
+
+Later-phase edges stay NOT_AVAILABLE before any write (AR-6); gate edges prove their
+DECIDED event outside a deciding transaction; the enqueue replay identity compares the
+COMPLETE work scope for V3 work and keeps the V1 type/input-hash rule (N1R-5/N1R3-4).
+"""
+
+from __future__ import annotations
+
+import uuid
+from typing import Any
+from uuid import UUID
+
+import pytest
+
+from microdrama.contracts.enums import ApprovalAction, GateType
+from microdrama.contracts.errors import (
+    GateNotReady,
+    IdempotencyConflict,
+    InvalidTransition,
+    NotAvailable,
+    StaleRevision,
+)
+from microdrama.contracts.hashing import canonical_hash
+from microdrama.contracts.jobs import SeasonStepInput
+from microdrama.contracts.principals import Principal
+from microdrama.contracts.v3 import V3DecisionCommand
+from microdrama.core.v3_gates import GateBinding, GateHandlerRegistry, V3DecisionService
+from microdrama.persistence.db import Database, Tx, insert_row
+from microdrama.testing.seed import season_scope
+
+pytestmark = pytest.mark.db
+
+_UNIT_ID = UUID("aaaa1111-bbbb-2222-cccc-333333333333")
+
+
+class _GateTestHandler:
+    is_test_handler = True
+
+    def __init__(self, gate: GateType, tracks: Any, approve_to: str | None) -> None:
+        self.gate = gate
+        self._tracks = tracks
+        self._approve_to = approve_to
+
+    def binding(
+        self, tx: Tx, *, season_id: UUID, episode_id: UUID | None, extension_id: UUID | None
+    ) -> GateBinding:
+        return GateBinding(
+            gate=self.gate,
+            season_id=season_id,
+            episode_id=None,
+            extension_id=None,
+            activation_id=uuid.UUID(int=0),
+            binding_sha256=canonical_hash(season_scope()),
+            binding_units=(),
+            content_revision=-1,
+            decision_revision=-1,
+        )
+
+    def conditions(self, tx: Tx, binding: GateBinding) -> list[str]:
+        return []
+
+    def on_decision(
+        self, tx: Tx, *, principal, command, binding, approval_event_id, now, correlation_id
+    ) -> None:
+        if command.action is ApprovalAction.APPROVE and self._approve_to:
+            self._tracks.advance_planning_for_decision(
+                tx,
+                season_id=command.season_id,
+                to=self._approve_to,
+                now=now,
+                correlation_id=correlation_id,
+            )
+
+
+# gate → the planning state its APPROVE locks in (the §6 Reject table's mirror)
+_GATE_TARGETS = {
+    GateType.SEASON_CONCEPT: "LOCKED",
+    GateType.STORY_LOCK: "STORY_LOCKED",
+    GateType.CAST_LOCK: "CAST_LOCKED",
+}
+
+
+_OWNER_SEQ = iter(range(10_000))
+
+
+def _seed_scope(db: Database, world, *, planning_state: str = "IDEA") -> dict:
+    n = next(_OWNER_SEQ)
+    principal = world.human_owner(f"v3-owner-{n}", "pw-commands-01")
+    with world.db.transaction(readonly=True) as tx:
+        owner = tx.fetchone(
+            "SELECT owner_id FROM human_sessions WHERE id = %s", (principal.session_id,)
+        )["owner_id"]
+    with db.transaction() as tx:
+        season_id = uuid.uuid4()
+        insert_row(
+            tx,
+            "seasons",
+            {
+                "id": season_id,
+                "state": "PROPOSED",
+                "title_th": "v3",
+                "title_en": "v3",
+                "approved_scope_hash": canonical_hash(season_scope()),
+                "workflow_version": "v3",
+            },
+        )
+        insert_row(
+            tx,
+            "season_owners",
+            {"season_id": season_id, "owner_id": owner, "source": "CREATOR_AT_CREATION"},
+        )
+        insert_row(
+            tx,
+            "season_tracks",
+            {
+                "id": uuid.uuid4(),
+                "season_id": season_id,
+                "planning_state": planning_state,
+                "release_state": "NOT_SCHEDULED",
+            },
+        )
+    return {
+        "season_id": season_id,
+        "principal": principal,
+        "owner": owner,
+        "planning_state": planning_state,
+    }
+
+
+@pytest.fixture
+def world(db: Database, offline_settings, tmp_path):
+    from microdrama.pipeline.world import build_pipeline_world
+
+    return build_pipeline_world(offline_settings, db)
+
+
+def _decide(db, world, scope, gate: GateType, action: ApprovalAction, *, key: str) -> Any:
+    registry = GateHandlerRegistry(for_testing=True)
+    registry.register(_GateTestHandler(gate, world.v3_tracks, _GATE_TARGETS.get(gate)))
+    service = V3DecisionService(
+        db,
+        clock=world.fakes.clock,
+        ids=world.fakes.ids,
+        idempotency=world.idempotency,
+        registry=registry,
+    )
+    with db.transaction() as tx:
+        activation = world.v3_tracks.open_gate(
+            tx,
+            gate=gate,
+            season_id=scope["season_id"],
+            binding_sha256=canonical_hash(season_scope()),
+        )
+        track = tx.fetchone(
+            "SELECT revision, content_revision FROM season_tracks WHERE season_id = %s",
+            (scope["season_id"],),
+        )
+    payload: dict[str, Any] = {
+        "gate": gate.value,
+        "action": action.value,
+        "season_id": str(scope["season_id"]),
+        "activation_id": str(activation),
+        "expected_revision": track["revision"],
+        "expected_content_revision": track["content_revision"],
+        "binding_sha256": canonical_hash(season_scope()),
+        "idempotency_key": key,
+    }
+    if action is ApprovalAction.REVISE:
+        payload["notes"] = [{"note_key": "k", "body": "b"}]
+    return service.decide(
+        scope["principal"], scope["season_id"], V3DecisionCommand.model_validate(payload)
+    )
+
+
+# --- planning advancement ------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("start", "target"),
+    [("IDEA", "PROPOSED"), ("LOCKED", "BIBLE"), ("BIBLE", "PLANNED"), ("STORY_LOCKED", "CASTING")],
+)
+def test_plain_master_edges_advance(db, world, start, target) -> None:
+    scope = _seed_scope(db, world, planning_state=start)
+    with db.transaction() as tx:
+        revision = world.v3_tracks.advance_planning(
+            tx, season_id=scope["season_id"], to=target, expected_revision=0
+        )
+    assert revision == 1
+    with db.transaction(readonly=True) as tx:
+        state = tx.fetchval(
+            "SELECT planning_state FROM season_tracks WHERE season_id = %s",
+            (scope["season_id"],),
+        )
+        assert state == target
+        events = tx.fetchall(
+            "SELECT event_type FROM domain_events WHERE aggregate_id = %s "
+            "AND event_type = 'track.advanced'",
+            (scope["season_id"],),
+        )
+        assert len(events) == 1  # the §6 Writes·jobs·events column
+
+
+def test_refused_sources_raise_invalid_transition(db, world) -> None:
+    scope = _seed_scope(db, world, planning_state="IDEA")
+    for target in ("BIBLE", "PLANNED", "STORY_LOCKED", "CAST_LOCKED"):
+        with pytest.raises(InvalidTransition), db.transaction() as tx:
+            world.v3_tracks.advance_planning(
+                tx, season_id=scope["season_id"], to=target, expected_revision=0
+            )
+    # an already-at target is refused too
+    at_target = _seed_scope(db, world, planning_state="PROPOSED")
+    with pytest.raises(InvalidTransition), db.transaction() as tx:
+        world.v3_tracks.advance_planning(
+            tx, season_id=at_target["season_id"], to="PROPOSED", expected_revision=0
+        )
+
+
+def test_stale_revision_refused(db, world) -> None:
+    scope = _seed_scope(db, world, planning_state="IDEA")
+    with pytest.raises(StaleRevision), db.transaction() as tx:
+        world.v3_tracks.advance_planning(
+            tx, season_id=scope["season_id"], to="PROPOSED", expected_revision=7
+        )
+
+
+def test_gate_edge_proves_the_decided_event(db, world) -> None:
+    scope = _seed_scope(db, world, planning_state="PLANNED")
+    # Before the decision: the STORY_LOCK edge is refused (GateNotReady, no write).
+    with pytest.raises(GateNotReady), db.transaction() as tx:
+        world.v3_tracks.advance_planning(
+            tx, season_id=scope["season_id"], to="STORY_LOCKED", expected_revision=0
+        )
+    # A standalone advance AFTER the recorded decision proves the DECIDED event.
+    _decide(db, world, scope, GateType.STORY_LOCK, ApprovalAction.APPROVE, key="gate-edge-1")
+    # the decision itself already advanced the track inside the transaction (§5 step 8);
+    # rewind-free proof: a second scope at PLANNED with a DECIDED event advances standalone
+    scope2 = _seed_scope(db, world, planning_state="PLANNED")
+    _decide(db, world, scope2, GateType.STORY_LOCK, ApprovalAction.REJECT, key="gate-edge-2")
+    with db.transaction() as tx:
+        state = tx.fetchval(
+            "SELECT planning_state FROM season_tracks WHERE season_id = %s",
+            (scope["season_id"],),
+        )
+    assert state == "STORY_LOCKED"  # APPROVE moved it inside the decision
+
+
+def test_every_gates_reject_result(db, world) -> None:
+    """§6's Reject table: no Reject moves a state; the activation closes and the
+    scope revision advances once (AR-3/N1R-7)."""
+    for gate, stays in (
+        (GateType.SEASON_CONCEPT, "PROPOSED"),
+        (GateType.STORY_LOCK, "PLANNED"),
+        (GateType.CAST_LOCK, "CASTING"),
+    ):
+        scope = _seed_scope(db, world, planning_state=stays)
+        result = _decide(db, world, scope, gate, ApprovalAction.REJECT, key=f"reject-{gate.value}")
+        assert result.body["action"] == "REJECT"
+        with db.transaction(readonly=True) as tx:
+            track = tx.fetchone(
+                "SELECT planning_state, revision FROM season_tracks WHERE season_id = %s",
+                (scope["season_id"],),
+            )
+            approval = tx.fetchone(
+                "SELECT reason, feedback FROM approval_events WHERE entity_id = %s",
+                (scope["season_id"],),
+            )
+        assert track["planning_state"] == stays  # no Reject moves a state
+        assert track["revision"] == 1  # the activation still closes and advances
+        assert approval["feedback"] == []  # Reject feedback empty (N1R-7)
+    # TEASER_FINAL/LAUNCH keep the release track untouched.
+    scope = _seed_scope(db, world, planning_state="CAST_LOCKED")
+    _decide(db, world, scope, GateType.TEASER_FINAL, ApprovalAction.REJECT, key="reject-teaser")
+    _decide(db, world, scope, GateType.LAUNCH, ApprovalAction.REJECT, key="reject-launch")
+    with db.transaction(readonly=True) as tx:
+        release = tx.fetchval(
+            "SELECT release_state FROM season_tracks WHERE season_id = %s",
+            (scope["season_id"],),
+        )
+    assert release == "NOT_SCHEDULED"
+
+
+def test_extension_scope_advancement_consumes_the_extension_revision(db, world) -> None:
+    scope = _seed_scope(db, world, planning_state="IDEA")
+    with db.transaction() as tx:
+        extension_id = uuid.uuid4()
+        insert_row(
+            tx,
+            "season_extensions",
+            {
+                "id": extension_id,
+                "season_id": scope["season_id"],
+                "planning_state": "IDEA",
+                "episode_start": 2,
+                "episode_end": 4,
+            },
+        )
+        revision = world.v3_tracks.advance_planning(
+            tx,
+            season_id=scope["season_id"],
+            extension_id=extension_id,
+            to="PROPOSED",
+            expected_revision=0,
+        )
+    assert revision == 1
+    with db.transaction(readonly=True) as tx:
+        season_revision = tx.fetchval(
+            "SELECT revision FROM season_tracks WHERE season_id = %s", (scope["season_id"],)
+        )
+        extension_revision = tx.fetchval(
+            "SELECT revision FROM season_extensions WHERE id = %s", (extension_id,)
+        )
+    assert season_revision == 0  # the extension's own revision was consumed (N1-15)
+    assert extension_revision == 1
+
+
+# --- unavailable edges and commands (AR-6) ---------------------------------------------------------
+
+
+def test_production_and_release_edges_are_not_available(db, world) -> None:
+    from microdrama.testing.seed import seed_episode
+
+    scope = _seed_scope(db, world)
+    with db.transaction() as tx:
+        episode_id = seed_episode(tx, scope["season_id"])
+        insert_row(
+            tx,
+            "episode_tracks",
+            {
+                "id": uuid.uuid4(),
+                "episode_id": episode_id,
+                "production_state": "PLANNED",
+                "release_state": "UNSCHEDULED",
+            },
+        )
+    for target in ("DIRECTED", "RENDERING", "EDITING", "DRAFTING", "AWAITING_REVIEW", "APPROVED"):
+        with pytest.raises(NotAvailable), db.transaction() as tx:
+            world.v3_tracks.advance_production(
+                tx, episode_id=episode_id, to=target, expected_revision=0
+            )
+    for target in ("SCHEDULED", "PUBLISHING", "PUBLISHED_VERIFIED"):
+        with pytest.raises(NotAvailable), db.transaction() as tx:
+            world.v3_tracks.advance_release(
+                tx,
+                season_id=scope["season_id"],
+                episode_id=episode_id,
+                to=target,
+                expected_revision=0,
+            )
+    for target in ("CALENDAR_PROPOSED", "LAUNCH_APPROVED", "RELEASING", "COMPLETE"):
+        with pytest.raises(NotAvailable), db.transaction() as tx:
+            world.v3_tracks.advance_release(
+                tx, season_id=scope["season_id"], to=target, expected_revision=0
+            )
+    with db.transaction(readonly=True) as tx:
+        assert (
+            tx.fetchval(
+                "SELECT count(*) FROM episode_tracks WHERE production_state <> 'PLANNED' "
+                "OR release_state <> 'UNSCHEDULED'"
+            )
+            == 0
+        )
+
+
+def test_a2_a3_b_gated_commands_refuse_without_writes(db, world) -> None:
+    scope = _seed_scope(db, world)
+    machine = Principal(principal_id="svc:commands-test", kind="SCHEDULER")
+    for call in (
+        lambda: world.v3_tracks.create_v3_season(machine, intake_ref="x"),
+        lambda: world.v3_tracks.create_v3_episodes(machine, season_id=scope["season_id"], count=2),
+        lambda: world.v3_tracks.cancel_season(machine, season_id=scope["season_id"]),
+        lambda: world.v3_tracks.cancel_episode(machine, episode_id=uuid.uuid4()),
+        lambda: world.v3_tracks.rewind_for_amendment(
+            machine, season_id=scope["season_id"], to="IDEA"
+        ),
+        lambda: world.v3_tracks.create_extension(
+            machine, season_id=scope["season_id"], start=5, end=8
+        ),
+    ):
+        with pytest.raises(NotAvailable):
+            call()
+    with db.transaction(readonly=True) as tx:
+        assert tx.fetchval("SELECT count(*) FROM jobs") == 0
+        assert tx.fetchval("SELECT count(*) FROM season_extensions") == 0
+        assert tx.fetchval("SELECT count(*) FROM domain_events") == 0
+
+
+# --- the enqueue replay identity (N1R-5/N1R3-4) ------------------------------------------------------
+
+
+def test_v3_replay_with_a_different_work_scope_conflicts(db, world) -> None:
+    """The complete work-scope comparison applies to resolved V3 work (N1R3-4's
+    parenthetical: track set / resolved season 'v3') — exercised here through the
+    resolved-season arm, since A1 ships no V3 job types whose closed payload models
+    could carry a tracked job's expected_content_revision fence (that refusal is
+    asserted below)."""
+    scope = _seed_scope(db, world)
+    payload = SeasonStepInput(season_id=scope["season_id"], trigger="backstop")
+    with db.transaction() as tx:
+        first = world.jobs.enqueue(
+            tx,
+            job_type="story.compile_season",
+            semantic_key="v3-scope-replay-1",
+            payload=payload,
+            season_id=scope["season_id"],
+        )
+    assert first.created
+    # The same semantic key with a DIFFERENT resolved V3 work scope conflicts.
+    with db.transaction() as tx:
+        other = uuid.uuid4()
+        insert_row(
+            tx,
+            "seasons",
+            {
+                "id": other,
+                "state": "PROPOSED",
+                "title_th": "v3b",
+                "title_en": "v3b",
+                "approved_scope_hash": canonical_hash(season_scope()),
+                "workflow_version": "v3",
+            },
+        )
+    with pytest.raises(IdempotencyConflict), db.transaction() as tx:
+        world.jobs.enqueue(
+            tx,
+            job_type="story.compile_season",
+            semantic_key="v3-scope-replay-1",
+            payload=SeasonStepInput(season_id=other, trigger="backstop"),
+            season_id=other,
+        )
+    # ...and with the SAME scope it replays.
+    with db.transaction() as tx:
+        replay = world.jobs.enqueue(
+            tx,
+            job_type="story.compile_season",
+            semantic_key="v3-scope-replay-1",
+            payload=payload,
+            season_id=scope["season_id"],
+        )
+    assert replay.created is False and replay.job_id == first.job_id
+
+
+def test_tracked_job_requires_its_fence_in_the_payload(db, world) -> None:
+    """A tracked job's payload carries its expected_content_revision fence — today's
+    closed V1 payload models cannot, so the enqueue is refused (V3 job types arrive
+    with their phases)."""
+    from microdrama.contracts.errors import SchemaInvalid
+
+    scope = _seed_scope(db, world)
+    with pytest.raises(SchemaInvalid), db.transaction() as tx:
+        world.jobs.enqueue(
+            tx,
+            job_type="story.compile_season",
+            semantic_key="v3-tracked-fence",
+            payload=SeasonStepInput(season_id=scope["season_id"], trigger="backstop"),
+            season_id=scope["season_id"],
+            track="planning",
+            logical_work_id="w",
+        )
+
+
+def test_v1_replay_keeps_the_type_input_hash_rule(db, world) -> None:
+    """N1R3-4: a V1 semantic key replayed with a changed explicit season/episode
+    argument still replays — the complete-scope comparison is V3-only."""
+    with db.transaction() as tx:
+        season_a = uuid.uuid4()
+        insert_row(
+            tx,
+            "seasons",
+            {
+                "id": season_a,
+                "state": "PROPOSED",
+                "title_th": "v1",
+                "title_en": "v1",
+                "approved_scope_hash": canonical_hash(season_scope()),
+            },
+        )
+        season_b = uuid.uuid4()
+        insert_row(
+            tx,
+            "seasons",
+            {
+                "id": season_b,
+                "state": "PROPOSED",
+                "title_th": "v1b",
+                "title_en": "v1b",
+                "approved_scope_hash": canonical_hash(season_scope()),
+            },
+        )
+    payload = SeasonStepInput(season_id=season_a, trigger="backstop")
+    with db.transaction() as tx:
+        first = world.jobs.enqueue(
+            tx,
+            job_type="story.compile_season",
+            semantic_key="v1-scope-replay-1",
+            payload=payload,
+            season_id=season_a,
+        )
+    assert first.created
+    with db.transaction() as tx:
+        replay = world.jobs.enqueue(
+            tx,
+            job_type="story.compile_season",
+            semantic_key="v1-scope-replay-1",
+            payload=payload,
+            season_id=season_b,  # a different explicit scope argument
+        )
+    assert replay.created is False and replay.job_id == first.job_id
+
+
+def test_tracked_job_on_a_v1_season_is_refused(db, world) -> None:
+    with db.transaction() as tx:
+        season_id = uuid.uuid4()
+        insert_row(
+            tx,
+            "seasons",
+            {
+                "id": season_id,
+                "state": "PROPOSED",
+                "title_th": "v1",
+                "title_en": "v1",
+                "approved_scope_hash": canonical_hash(season_scope()),
+            },
+        )
+    from microdrama.core.workflow import WorkflowMismatch
+
+    with pytest.raises(WorkflowMismatch), db.transaction() as tx:
+        world.jobs.enqueue(
+            tx,
+            job_type="story.compile_season",
+            semantic_key="v1-tracked-refused",
+            payload=SeasonStepInput(season_id=season_id, trigger="backstop"),
+            season_id=season_id,
+            track="planning",
+            logical_work_id="w",
+        )

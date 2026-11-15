@@ -159,6 +159,11 @@ def test_job_service_surface() -> None:
         "run_after",
         "max_attempts",
         "priority",
+        # A1 §2.4 (N1-9): the typed V3 work-scope parameters.
+        "track",
+        "extension_id",
+        "logical_work_id",
+        "replaces_job_id",
     ]
     assert _params(jobs.JobService.claim)["lease_ms"].kind.name == "KEYWORD_ONLY"
     assert _params(jobs.JobService.finish)["outcome"].kind.name == "KEYWORD_ONLY"

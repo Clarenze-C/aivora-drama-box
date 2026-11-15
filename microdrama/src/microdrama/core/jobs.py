@@ -41,7 +41,7 @@ from microdrama.contracts.routes import JobStatusView
 from microdrama.contracts.states import JOB_TRANSITIONS
 from microdrama.core.auth import OWNER_OR_OPERATOR_KINDS, require_principal_kind
 from microdrama.core.events import append_event
-from microdrama.core.workflow import require_job_workflow
+from microdrama.core.workflow import WorkflowMismatch, require_job_workflow
 from microdrama.persistence.db import Database, Tx, jsonb, update_with_revision
 
 _MAX_TEXT = 2000
@@ -190,6 +190,11 @@ class Job:
     created_at: datetime
     updated_at: datetime
     revision: int
+    # A1 §2.4 (N1-9): the V3 work-scope identity — NULL for every V1 job.
+    track: str | None = None
+    extension_id: UUID | None = None
+    logical_work_id: str | None = None
+    replaces_job_id: UUID | None = None
 
 
 @dataclass(frozen=True)
@@ -232,6 +237,10 @@ def _job(row: Mapping[str, Any]) -> Job:
         created_at=row["created_at"],
         updated_at=row["updated_at"],
         revision=row["revision"],
+        track=row.get("track"),
+        extension_id=row.get("extension_id"),
+        logical_work_id=row.get("logical_work_id"),
+        replaces_job_id=row.get("replaces_job_id"),
     )
 
 
@@ -436,6 +445,10 @@ class JobService:
         run_after: datetime | None = None,
         max_attempts: int = 3,
         priority: int = 100,
+        track: str | None = None,
+        extension_id: UUID | None = None,
+        logical_work_id: str | None = None,
+        replaces_job_id: UUID | None = None,
     ) -> EnqueueResult:
         """Insert a durable job inside ``tx``, or return the existing job for ``semantic_key``."""
         spec = JOB_SPECS_BY_TYPE.get(job_type)
@@ -455,14 +468,100 @@ class JobService:
         # A payload that names its episode links the job to it, so episode-scoped recovery
         # (the outcome clearance check) sees the job even when the caller omits episode_id.
         episode_id = episode_id or getattr(payload, "episode_id", None)
+        # A1 §2.4 (N1-9/N1R-5): the typed work scope, validated inside the caller's
+        # transaction against the RESOLVED season's workflow version.
+        resolved_season_id = season_id
+        if episode_id is not None:
+            episode_season = tx.fetchval(
+                "SELECT season_id FROM episodes WHERE id = %s", (episode_id,)
+            )
+            if (
+                season_id is not None
+                and episode_season is not None
+                and str(episode_season) != str(season_id)
+            ):
+                raise Conflict(
+                    "the episode does not belong to the named season",
+                    episode_id=str(episode_id),
+                )
+            # An unresolvable episode keeps V1's exact behaviour (the job persists
+            # with its episode id; the workflow check is a version check, never an
+            # existence check).
+            resolved_season_id = resolved_season_id or episode_season
+        is_v3 = False
+        if resolved_season_id is not None:
+            version = tx.fetchval(
+                "SELECT workflow_version FROM seasons WHERE id = %s", (resolved_season_id,)
+            )
+            is_v3 = version == "v3"
+        if track is not None:
+            if track not in ("planning", "production", "release"):
+                raise SchemaInvalid("track must be planning, production or release")
+            if not is_v3:
+                raise WorkflowMismatch(
+                    "a tracked job belongs to a v3 season; this scope is not one",
+                    expected="v3",
+                )
+            if season_id is None:
+                raise SchemaInvalid("a tracked job names its season")
+            if logical_work_id is None:
+                raise SchemaInvalid("a tracked job carries its logical work id")
+            if extension_id is not None:
+                ext_season = tx.fetchval(
+                    "SELECT season_id FROM season_extensions WHERE id = %s", (extension_id,)
+                )
+                if ext_season is None or str(ext_season) != str(season_id):
+                    raise Conflict(
+                        "the extension does not belong to this job's season",
+                        extension_id=str(extension_id),
+                    )
+                if track != "planning":
+                    raise Conflict("extension work rides the planning track only")
+            if replaces_job_id is not None:
+                replaced = tx.fetchone(
+                    "SELECT season_id, episode_id, extension_id, track, logical_work_id, "
+                    "created_at FROM jobs WHERE id = %s",
+                    (replaces_job_id,),
+                )
+                if replaced is None:
+                    raise Conflict(
+                        "the replaced job does not exist", replaces_job_id=str(replaces_job_id)
+                    )
+                if (
+                    str(replaced["season_id"]) != str(season_id)
+                    or (replaced["episode_id"] is None) != (episode_id is None)
+                    or (
+                        replaced["episode_id"] is not None
+                        and episode_id is not None
+                        and str(replaced["episode_id"]) != str(episode_id)
+                    )
+                    or ((replaced["extension_id"] is None) != (extension_id is None))
+                    or (
+                        replaced["extension_id"] is not None
+                        and extension_id is not None
+                        and str(replaced["extension_id"]) != str(extension_id)
+                    )
+                    or replaced["track"] != track
+                    or replaced["logical_work_id"] != logical_work_id
+                ):
+                    raise Conflict(
+                        "the replaced job must share the new job's scope, track and logical work",
+                        replaces_job_id=str(replaces_job_id),
+                    )
+            if "expected_content_revision" not in payload.model_dump(mode="json"):
+                raise SchemaInvalid(
+                    "a tracked job's payload carries its expected_content_revision fence"
+                )
         input_hash = canonical_hash(payload)
         job_id = self._ids.new_id()
 
         inserted = tx.fetchone(
             "INSERT INTO jobs (id, job_type, job_version, queue, semantic_key, input_hash, input, "
             "status, priority, attempt, max_attempts, run_after, season_id, episode_id, "
-            "correlation_id, causation_id, created_at, updated_at) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s, 'QUEUED', %s, 0, %s, %s, %s, %s, %s, %s, %s, %s) "
+            "correlation_id, causation_id, created_at, updated_at, track, extension_id, "
+            "logical_work_id, replaces_job_id) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, 'QUEUED', %s, 0, %s, %s, %s, %s, %s, %s, %s, %s, "
+            "%s, %s, %s, %s) "
             "ON CONFLICT (semantic_key) DO NOTHING "
             "RETURNING id, correlation_id, causation_id",
             (
@@ -482,6 +581,10 @@ class JobService:
                 causation_id,
                 now,
                 now,
+                track,
+                extension_id,
+                logical_work_id,
+                replaces_job_id,
             ),
         )
         if inserted is not None:
@@ -499,7 +602,9 @@ class JobService:
             return EnqueueResult(job_id=job_id, created=True)
 
         existing = tx.fetchone(
-            "SELECT id, job_type, input_hash FROM jobs WHERE semantic_key = %s", (key,)
+            "SELECT id, job_type, input_hash, season_id, episode_id, extension_id, track, "
+            "logical_work_id, replaces_job_id FROM jobs WHERE semantic_key = %s",
+            (key,),
         )
         if existing is None:  # pragma: no cover - only if a concurrent delete were possible
             raise Conflict("semantic key changed during enqueue; retry")
@@ -508,6 +613,36 @@ class JobService:
                 "semantic key was already used for a different job or input",
                 semantic_key=key,
             )
+        # A1 §2.4 (N1R-5/N1R3-4): the COMPLETE work-scope replay comparison applies to
+        # resolved V3 work only (track set / resolved season 'v3') — the same semantic
+        # key re-used for a different V3 work scope conflicts exactly as a different
+        # input does. The V1 rule above stays type/input-hash only.
+        if track is not None or is_v3:
+            same_scope = (
+                (existing["season_id"] is None) == (season_id is None)
+                and (existing["season_id"] is None or str(existing["season_id"]) == str(season_id))
+                and (existing["episode_id"] is None) == (episode_id is None)
+                and (
+                    existing["episode_id"] is None or str(existing["episode_id"]) == str(episode_id)
+                )
+                and (existing["extension_id"] is None) == (extension_id is None)
+                and (
+                    existing["extension_id"] is None
+                    or str(existing["extension_id"]) == str(extension_id)
+                )
+                and existing["track"] == track
+                and existing["logical_work_id"] == logical_work_id
+                and (existing["replaces_job_id"] is None) == (replaces_job_id is None)
+                and (
+                    existing["replaces_job_id"] is None
+                    or str(existing["replaces_job_id"]) == str(replaces_job_id)
+                )
+            )
+            if not same_scope:
+                raise IdempotencyConflict(
+                    "semantic key was already used for a different v3 work scope",
+                    semantic_key=key,
+                )
         return EnqueueResult(job_id=existing["id"], created=False)
 
     # -- claim / heartbeat / lease ----------------------------------------------------
