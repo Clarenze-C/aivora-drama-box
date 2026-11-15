@@ -233,3 +233,78 @@ def test_missing_csrf_is_refused_before_the_service(db, world, v3) -> None:
         json=payload,
     )
     assert response.status_code in (401, 403)
+
+
+# --- A1V-6 (fix round 1): gate-specific command shapes on both surfaces -------------------------
+
+
+def test_a1v6_every_gate_and_action_builds_a_valid_command_on_both_surfaces(
+    db: Database, world, v3
+) -> None:
+    """A1V-6: the HTML form could not carry episode_id or timecoded feedback, so
+    every EPISODE_FINAL action died in command validation (SCHEMA_INVALID). Each
+    gate x action must BUILD a valid command on both surfaces and reach the
+    service - NOT_AVAILABLE under the normal composition, never a form error."""
+    client = _client(world)
+    csrf = _sign_in(client, world, v3)
+    for gate in GATES:
+        for action in ApprovalAction:
+            key = f"a1v6-{gate.value}-{action.value}"
+            payload = _payload(v3, gate, action, key)
+            form = {
+                "csrf_token": csrf,
+                "action": action.value,
+                "activation_id": str(v3["activations"][gate]),
+                "expected_revision": 0,
+                "expected_content_revision": 0,
+                "binding_sha256": v3["binding"],
+                "idempotency_key": f"{key}-html",
+            }
+            if action is ApprovalAction.REVISE:
+                if gate is GateType.EPISODE_FINAL:
+                    payload["feedback"] = [
+                        {
+                            "category": "subtitles",
+                            "start_ms": 1000,
+                            "end_ms": 2000,
+                            "comment": "tighten the cold open",
+                        }
+                    ]
+                    form.update(
+                        feedback_category="subtitles",
+                        feedback_start_ms=1000,
+                        feedback_end_ms=2000,
+                        feedback_comment="tighten the cold open",
+                    )
+                else:
+                    payload["notes"] = [{"note_key": "k", "body": "land the reversal"}]
+                    form.update(note_key="k", note_body="land the reversal")
+            if gate is GateType.EPISODE_FINAL:
+                form["episode_id"] = str(v3["episode_id"])
+            json_response = client.post(
+                f"/v3/seasons/{v3['season_id']}/gates/{gate.value}/decision",
+                json=payload,
+                headers={"X-CSRF-Token": csrf},
+            )
+            assert json_response.status_code == 409, (gate, action, json_response.text)
+            assert json_response.json()["code"] == "NOT_AVAILABLE", (gate, action)
+            form_response = client.post(
+                f"/ui/v3/seasons/{v3['season_id']}/gates/{gate.value}/decision",
+                data=form,
+            )
+            assert form_response.status_code == 409, (gate, action, form_response.text)
+            assert form_response.json()["code"] == "NOT_AVAILABLE", (gate, action)
+
+
+def test_a1v6_the_form_page_renders_the_gate_specific_fields(db: Database, world, v3) -> None:
+    client = _client(world)
+    _sign_in(client, world, v3)
+    page = client.get(f"/ui/v3/seasons/{v3['season_id']}/gates/{GateType.EPISODE_FINAL.value}")
+    for field in (
+        "episode_id",
+        "feedback_category",
+        "feedback_start_ms",
+        "feedback_end_ms",
+        "feedback_comment",
+    ):
+        assert f'name="{field}"' in page.text, field

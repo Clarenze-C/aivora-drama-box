@@ -37,12 +37,22 @@ _DECISION_FORM = """<!doctype html>
       <option>APPROVE</option><option>REVISE</option><option>REJECT</option>
     </select></label><br>
   <label>activation id <input name="activation_id" value="{activation_id}" required></label><br>
+  <label>episode id (episode final) <input name="episode_id" value="{episode_id}" size="40"></label><br>
   <label>expected revision <input name="expected_revision" type="number" min="0" value="{revision}" required></label><br>
   <label>expected content revision <input name="expected_content_revision" type="number" min="0" value="{content_revision}" required></label><br>
   <label>binding sha256 <input name="binding_sha256" value="{binding}" size="70" required></label><br>
   <label>idempotency key <input name="idempotency_key" required></label><br>
-  <label>note key (revise) <input name="note_key"></label>
-  <label>note body (revise) <input name="note_body"></label><br>
+  <label>note key (season revise) <input name="note_key"></label>
+  <label>note body (season revise) <input name="note_body"></label><br>
+  <label>feedback category (episode-final revise)
+    <select name="feedback_category">
+      <option>identity_voice</option><option>thai_dialogue</option><option>subtitles</option>
+      <option>motivation</option><option>continuity_props</option><option>pacing</option>
+      <option>sound</option><option selected>other</option>
+    </select></label>
+  <label>feedback start ms (episode-final revise) <input name="feedback_start_ms" type="number" min="0"></label>
+  <label>feedback end ms (episode-final revise) <input name="feedback_end_ms" type="number" min="0"></label><br>
+  <label>feedback comment (episode-final revise) <input name="feedback_comment" size="70"></label><br>
   <label>reason <input name="reason" size="70"></label><br>
   <button type="submit">Decide</button>
 </form>
@@ -93,6 +103,7 @@ def build_v3_router(
             season_id=season_id,
             csrf=csrf or "",
             activation_id="",
+            episode_id="",
             revision=0,
             content_revision=0,
             binding="",
@@ -110,10 +121,19 @@ def build_v3_router(
         expected_content_revision: Annotated[int, Form(ge=0)],
         binding_sha256: Annotated[str, Form(min_length=64, max_length=64)],
         idempotency_key: Annotated[str, Form(min_length=8, max_length=200)],
+        episode_id: Annotated[UUID | None, Form()] = None,
         note_key: Annotated[str | None, Form(max_length=80)] = None,
         note_body: Annotated[str | None, Form(max_length=2000)] = None,
+        feedback_category: Annotated[str | None, Form(max_length=40)] = None,
+        feedback_start_ms: Annotated[int | None, Form(ge=0)] = None,
+        feedback_end_ms: Annotated[int | None, Form(ge=0)] = None,
+        feedback_comment: Annotated[str | None, Form(max_length=2000)] = None,
         reason: Annotated[str | None, Form(max_length=2000)] = None,
     ) -> JSONResponse:
+        # A1V-6: the form carries the gate-specific command shapes — the episode id
+        # (exactly when the gate is EPISODE_FINAL) and one timecoded feedback item
+        # (EPISODE_FINAL REVISE requires nonempty feedback); the command model's
+        # own polarity rules stay the single validator.
         payload: dict[str, Any] = {
             "gate": gate.value,
             "action": action,
@@ -124,8 +144,19 @@ def build_v3_router(
             "binding_sha256": binding_sha256,
             "idempotency_key": idempotency_key,
         }
+        if episode_id is not None:
+            payload["episode_id"] = str(episode_id)
         if note_key and note_body:
             payload["notes"] = [{"note_key": note_key, "body": note_body}]
+        if feedback_comment:
+            payload["feedback"] = [
+                {
+                    "category": feedback_category or "other",
+                    "start_ms": feedback_start_ms or 0,
+                    "end_ms": feedback_end_ms or 0,
+                    "comment": feedback_comment,
+                }
+            ]
         if reason:
             payload["reason"] = reason
         try:
