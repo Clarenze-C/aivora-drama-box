@@ -1013,3 +1013,215 @@ def test_a1v2_transfer_takes_the_destination_track_before_the_old_lease(
             )
             == 1
         )
+
+
+# --- A1V-5 (fix round 1): the complete scope predicate ---------------------------------------------
+
+
+def _seed_extension_scope(db: Database, world):
+    """A V3 season with episodes 1..4 and an extension covering 2..4."""
+    with db.transaction() as tx:
+        season_id = uuid.uuid4()
+        insert_row(
+            tx,
+            "seasons",
+            {
+                "id": season_id,
+                "state": "PROPOSED",
+                "title_th": "v3",
+                "title_en": "v3",
+                "approved_scope_hash": canonical_hash(season_scope()),
+                "workflow_version": "v3",
+            },
+        )
+        insert_row(
+            tx,
+            "season_tracks",
+            {
+                "id": uuid.uuid4(),
+                "season_id": season_id,
+                "planning_state": "PLANNED",
+                "release_state": "NOT_SCHEDULED",
+            },
+        )
+        episodes = {number: seed_episode(tx, season_id, number=number) for number in (1, 2, 3, 4)}
+        for episode_id in episodes.values():
+            insert_row(
+                tx,
+                "episode_tracks",
+                {
+                    "id": uuid.uuid4(),
+                    "episode_id": episode_id,
+                    "production_state": "PLANNED",
+                    "release_state": "UNSCHEDULED",
+                },
+            )
+        extension_id = uuid.uuid4()
+        insert_row(
+            tx,
+            "season_extensions",
+            {
+                "id": extension_id,
+                "season_id": season_id,
+                "planning_state": "PLANNED",
+                "episode_start": 2,
+                "episode_end": 4,
+            },
+        )
+    return season_id, episodes, extension_id
+
+
+def test_a1v5_extension_gate_checks_every_episode_in_its_range(db: Database, world) -> None:
+    """An unresolved stopped lease on ANY episode of the extension's range blocks
+    the extension gate — not just the first episode the old LIMIT 1 probe found."""
+    season_id, episodes, extension_id = _seed_extension_scope(db, world)
+    # Episode 4 is the LAST of the range; the old probe looked at episode 2 only.
+    _seed_lease(db, episodes[4], lease_state="RELEASED", stop_verified=False)
+    with pytest.raises(GateNotReady), db.transaction() as tx:
+        world.v3_tracks.open_gate(
+            tx,
+            gate=GateType.STORY_LOCK,
+            season_id=season_id,
+            extension_id=extension_id,
+            binding_sha256=canonical_hash(season_scope()),
+        )
+
+
+def test_a1v5_extension_wait_covers_only_its_range(db: Database, world) -> None:
+    """An open extension activation refuses admission inside its range and leaves
+    every other scope of the season unaffected."""
+    from microdrama.rendering.leases import PodLeaseClaimRequest
+
+    season_id, episodes, extension_id = _seed_extension_scope(db, world)
+    other_season, other_episode = _seed_v3_episode_scope(db, world)
+    with db.transaction() as tx:
+        world.v3_tracks.open_gate(
+            tx,
+            gate=GateType.STORY_LOCK,
+            season_id=season_id,
+            extension_id=extension_id,
+            binding_sha256=canonical_hash(season_scope()),
+        )
+    # In range (episode 3): refused.
+    with pytest.raises(GateNotReady):
+        world.leases.claim(
+            PodLeaseClaimRequest(
+                episode_id=episodes[3],
+                semantic_key=f"pod.lease:{episodes[3]}:ext-wait",
+                gpu_type="FAKE-GPU-24GB",
+                host_ram_gb=32,
+            )
+        )
+    # Outside the range (episode 1): the extension wait never reaches it — any
+    # refusal here must be the pilot rule, never the gate.
+    try:
+        world.leases.claim(
+            PodLeaseClaimRequest(
+                episode_id=episodes[1],
+                semantic_key=f"pod.lease:{episodes[1]}:outside-range",
+                gpu_type="FAKE-GPU-24GB",
+                host_ram_gb=32,
+            )
+        )
+    except GateNotReady as exc:
+        if "gate activation" in str(exc) or "extension" in str(exc):
+            pytest.fail(f"episode 1 is outside the extension's range: {exc}")
+    except Exception:  # noqa: BLE001 - pilot-rule failures are fine here
+        pass
+    # An unrelated season is unaffected too.
+    try:
+        world.leases.claim(
+            PodLeaseClaimRequest(
+                episode_id=other_episode,
+                semantic_key=f"pod.lease:{other_episode}:other-season",
+                gpu_type="FAKE-GPU-24GB",
+                host_ram_gb=32,
+            )
+        )
+    except GateNotReady as exc:
+        if "gate activation" in str(exc) or "extension" in str(exc):
+            pytest.fail(f"an unrelated season must not see the extension wait: {exc}")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def test_a1v5_heartbeat_refused_during_a_season_wait(db: Database, world) -> None:
+    """An ACTIVE lease cannot heartbeat through a SEASON-scope wait (the old check
+    covered the episode's own activation only)."""
+    season_id, episode_id = _seed_v3_episode_scope(db, world)
+    # The gate opens first (§8 admits it only at zero live exposure); the live
+    # lease below is the raced/stale state the heartbeat guard defends against,
+    # seeded directly rather than through the refused claim path.
+    with db.transaction() as tx:
+        world.v3_tracks.open_gate(
+            tx,
+            gate=GateType.TEASER_FINAL,
+            season_id=season_id,
+            binding_sha256=canonical_hash(season_scope()),
+        )
+    lease_id = _seed_lease(db, episode_id, lease_state="ACTIVE")
+    from microdrama.contracts.errors import PolicyDenied
+
+    with pytest.raises(PolicyDenied):
+        world.leases.heartbeat(lease_id)
+
+
+def test_a1v5_heartbeat_refused_during_a_covering_extension_wait(db: Database, world) -> None:
+    """An ACTIVE lease cannot heartbeat through an extension-scope wait whose
+    range covers its episode."""
+    season_id, episodes, extension_id = _seed_extension_scope(db, world)
+    # Gate first (zero live exposure), then the raced live lease on episode 2 —
+    # inside the extension's 2..4 range.
+    with db.transaction() as tx:
+        world.v3_tracks.open_gate(
+            tx,
+            gate=GateType.STORY_LOCK,
+            season_id=season_id,
+            extension_id=extension_id,
+            binding_sha256=canonical_hash(season_scope()),
+        )
+    lease_id = _seed_lease(db, episodes[2], lease_state="ACTIVE")
+    from microdrama.contracts.errors import PolicyDenied
+
+    with pytest.raises(PolicyDenied):
+        world.leases.heartbeat(lease_id)
+
+
+def test_a1v5_janitor_cause_follows_the_complete_predicate(db: Database, world) -> None:
+    """The janitor's human_wait cause covers an in-range extension wait and never
+    an out-of-range episode of the same season."""
+    from datetime import UTC, datetime, timedelta
+
+    season_id, episodes, extension_id = _seed_extension_scope(db, world)
+    # Gate first (zero live exposure). The pilot rule allows ONE live lease at a
+    # time (pod_leases_single_live_lease_idx), so the in-range and out-of-range
+    # leases are seeded sequentially, resolving the first before the second.
+    with db.transaction() as tx:
+        world.v3_tracks.open_gate(
+            tx,
+            gate=GateType.STORY_LOCK,
+            season_id=season_id,
+            extension_id=extension_id,
+            binding_sha256=canonical_hash(season_scope()),
+        )
+    janitor = world.gpu_janitor
+    now = datetime.now(UTC) + timedelta(hours=1)
+
+    def cause_of(lease_id: UUID) -> str | None:
+        with db.transaction(readonly=True) as tx:
+            row = tx.fetchone(
+                "SELECT l.*, e.state AS episode_state FROM pod_leases l "
+                "LEFT JOIN episodes e ON e.id = l.owner_episode_id WHERE l.id = %s",
+                (lease_id,),
+            )
+        return janitor._cause(dict(row), now)  # noqa: SLF001 - the audited predicate
+
+    in_range = _seed_lease(db, episodes[3], lease_state="ACTIVE", pod_id="pod-a1v5-in")
+    assert cause_of(in_range) == "human_wait"
+    with db.transaction() as tx:
+        tx.execute(
+            "UPDATE pod_leases SET lease_state = 'RELEASED', stop_verified_at = %s WHERE id = %s",
+            (datetime.now(UTC), in_range),
+        )
+    out_range = _seed_lease(db, episodes[1], lease_state="ACTIVE", pod_id="pod-a1v5-out")
+    assert cause_of(out_range) != "human_wait"

@@ -136,41 +136,51 @@ def _final_holder_stop_verified(tx: Tx, lease_id: UUID) -> bool:
         current = successor
 
 
-def scope_leases_resolved(tx: Tx, *, season_id: UUID, episode_id: UUID | None = None) -> None:
+def scope_leases_resolved(
+    tx: Tx,
+    *,
+    season_id: UUID,
+    episode_id: UUID | None = None,
+    extension_id: UUID | None = None,
+) -> None:
     """Refuse unless the scope has zero live leases and every prior lease is resolved.
 
     Resolved means exactly one of: a verified shutdown of its own; transferred away
     with the final holder's stop verified; durably proven no-create (no pod was ever
     requested or recorded). Only an unverified shutdown of a potentially created pod
     blocks.
+
+    A1V-5: an EXTENSION scope resolves through its COMPLETE episode range — every
+    episode between the extension's start and end, never just the first one.
     """
     if episode_id is not None:
-        live_row = tx.fetchone(
-            "SELECT count(*) AS n FROM pod_leases WHERE owner_episode_id = %s "
-            "AND lease_state IN ('CLAIMED', 'ACTIVE', 'TRANSFERRING')",
-            (episode_id,),
+        scope_filter, params = "e.id = %s", (episode_id,)
+    elif extension_id is not None:
+        scope_filter, params = (
+            "e.season_id = %s AND e.episode_number BETWEEN "
+            "(SELECT episode_start FROM season_extensions WHERE id = %s) "
+            "AND (SELECT episode_end FROM season_extensions WHERE id = %s)",
+            (season_id, extension_id, extension_id),
         )
     else:
-        live_row = tx.fetchone(
-            "SELECT count(*) AS n FROM pod_leases l "
-            "JOIN episodes e ON e.id = l.owner_episode_id "
-            "WHERE e.season_id = %s AND l.lease_state IN ('CLAIMED', 'ACTIVE', 'TRANSFERRING')",
-            (season_id,),
-        )
+        scope_filter, params = "e.season_id = %s", (season_id,)
+    live_row = tx.fetchone(
+        "SELECT count(*) AS n FROM pod_leases l "
+        "JOIN episodes e ON e.id = l.owner_episode_id "
+        f"WHERE {scope_filter} AND l.lease_state IN ('CLAIMED', 'ACTIVE', 'TRANSFERRING')",
+        params,
+    )
     if live_row and int(live_row["n"]) > 0:
         raise GateNotReady(
             "a gate opens only with zero live GPU exposure in scope",
             live_leases=int(live_row["n"]),
         )
 
-    if episode_id is not None:
-        rows = tx.fetchall("SELECT * FROM pod_leases WHERE owner_episode_id = %s", (episode_id,))
-    else:
-        rows = tx.fetchall(
-            "SELECT l.* FROM pod_leases l JOIN episodes e ON e.id = l.owner_episode_id "
-            "WHERE e.season_id = %s",
-            (season_id,),
-        )
+    rows = tx.fetchall(
+        "SELECT l.* FROM pod_leases l JOIN episodes e ON e.id = l.owner_episode_id "
+        f"WHERE {scope_filter}",
+        params,
+    )
     for lease in rows:
         if lease["stop_verified_at"] is not None:
             continue  # (i) a verified shutdown of its own
@@ -250,18 +260,9 @@ class TrackService:
             track = dict(episode_track)
 
         # §8 admission (N1R-9): the scope's episode leases must be fully resolved.
-        scope_episode = episode_id
-        if scope_episode is None and extension_id is not None:
-            # An extension scope resolves through its episode range.
-            scope_episode = tx.fetchval(
-                "SELECT e.id FROM episodes e WHERE e.season_id = %s "
-                "AND e.episode_number BETWEEN (SELECT episode_start FROM season_extensions "
-                "  WHERE id = %s) AND (SELECT episode_end FROM season_extensions WHERE id = %s) "
-                "LIMIT 1",
-                (season_id, extension_id, extension_id),
-            )
+        # An extension scope resolves through its COMPLETE episode range (A1V-5).
         scope_leases_resolved(
-            tx, season_id=season_id, episode_id=scope_episode if scope_episode else None
+            tx, season_id=season_id, episode_id=episode_id, extension_id=extension_id
         )
 
         existing = tx.fetchone(
@@ -276,8 +277,9 @@ class TrackService:
             return existing["id"]  # idempotent under the track lock
 
         # Season-scope waits stop new leases anywhere in the season (N1R-8): a
-        # season gate opens only when the whole season's exposure is resolved.
-        if episode_id is None:
+        # season gate opens only when the whole season's exposure is resolved. An
+        # extension gate resolves through its range only (A1V-5).
+        if episode_id is None and extension_id is None:
             season_live = season_live_lease_count(tx, season_id)
             if season_live:
                 raise GateNotReady(

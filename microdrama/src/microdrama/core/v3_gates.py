@@ -532,29 +532,20 @@ def v3_lease_admission_guard(tx: Tx, *, episode_id: UUID, lock_scope: bool = Tru
     if lock_scope:
         tx.fetchone("SELECT id FROM season_tracks WHERE season_id = %s FOR UPDATE", (season_id,))
         tx.fetchone("SELECT id FROM episode_tracks WHERE episode_id = %s FOR UPDATE", (episode_id,))
-    if open_activation_exists(tx, season_id=season_id, episode_id=episode_id):
+    wait = v3_scope_wait(tx, season_id=season_id, episode_id=episode_id)
+    if wait == "episode":
         raise GateNotReady(
             "an open gate activation holds this episode's scope; no lease may be "
             "admitted until it is decided",
             episode_id=str(episode_id),
         )
-    if season_open_activation_exists(tx, season_id):
+    if wait == "season":
         raise GateNotReady(
             "a season-scope gate activation is open; no lease anywhere in the season "
             "may be admitted until it is decided",
             season_id=str(season_id),
         )
-    extension_open = tx.fetchval(
-        "SELECT 1 FROM gate_activations a "
-        "JOIN season_extensions x ON x.id = a.extension_id "
-        "WHERE a.season_id = %s AND a.extension_id IS NOT NULL "
-        "AND a.episode_id IS NULL "
-        "AND NOT EXISTS (SELECT 1 FROM gate_activation_events e WHERE e.activation_id = a.id) "
-        "AND EXISTS (SELECT 1 FROM episodes e2 WHERE e2.id = %s "
-        "  AND e2.episode_number BETWEEN x.episode_start AND x.episode_end)",
-        (season_id, episode_id),
-    )
-    if extension_open is not None:
+    if wait == "extension":
         raise GateNotReady(
             "an open extension-scope activation covers this episode; no lease may be "
             "admitted until it is decided",
@@ -566,17 +557,59 @@ def season_open_activation_exists(tx: Tx, season_id: UUID) -> bool:
     """A season-scope gate (SEASON_CONCEPT..LAUNCH) is open anywhere in the season.
 
     Season-scope waits are season-wide for GPU admission (N1R-8): TEASER_FINAL/LAUNCH
-    must stop new leases anywhere in the season, episode admission included.
+    must stop new leases anywhere in the season, episode admission included. An
+    EXTENSION-scope activation is not a season wait — it covers exactly its own
+    episode range (A1V-5).
     """
     return (
         tx.fetchval(
             "SELECT 1 FROM gate_activations a WHERE a.season_id = %s "
-            "AND a.episode_id IS NULL "
+            "AND a.episode_id IS NULL AND a.extension_id IS NULL "
             "AND NOT EXISTS (SELECT 1 FROM gate_activation_events e WHERE e.activation_id = a.id)",
             (season_id,),
         )
         is not None
     )
+
+
+def v3_scope_wait(
+    tx: Tx, *, season_id: UUID, episode_id: UUID | None = None, extension_id: UUID | None = None
+) -> str | None:
+    """The complete §8 scope predicate (A1V-5), shared by admission (claim,
+    reservation, pod binding/activation), heartbeat and the janitor: which open
+    gate activation covers this scope?
+
+    Returns ``"episode"``, ``"season"``, ``"extension"`` — the kind of the
+    covering wait — or None when nothing covers it. Coverage (N1R-8): the scope's
+    own activation (an episode gate covers that episode; a season gate covers the
+    season; an extension activation covers the extension scope); a season-scope
+    activation covers EVERY scope of the season; an extension-scope activation
+    covers exactly the episodes inside its episode range — never the whole
+    season, never an episode outside it.
+    """
+    if open_activation_exists(
+        tx, season_id=season_id, episode_id=episode_id, extension_id=extension_id
+    ):
+        if episode_id is not None:
+            return "episode"
+        return "extension" if extension_id is not None else "season"
+    if season_open_activation_exists(tx, season_id):
+        return "season"
+    if episode_id is not None:
+        covered = tx.fetchval(
+            "SELECT 1 FROM gate_activations a "
+            "JOIN season_extensions x ON x.id = a.extension_id "
+            "WHERE a.season_id = %s AND a.extension_id IS NOT NULL "
+            "AND a.episode_id IS NULL "
+            "AND NOT EXISTS (SELECT 1 FROM gate_activation_events e "
+            "  WHERE e.activation_id = a.id) "
+            "AND EXISTS (SELECT 1 FROM episodes e2 WHERE e2.id = %s "
+            "  AND e2.episode_number BETWEEN x.episode_start AND x.episode_end)",
+            (season_id, episode_id),
+        )
+        if covered is not None:
+            return "extension"
+    return None
 
 
 def v3_require_gate_approval(
@@ -705,4 +738,5 @@ __all__ = [
     "v3_human_wait",
     "v3_lease_admission_guard",
     "v3_require_gate_approval",
+    "v3_scope_wait",
 ]

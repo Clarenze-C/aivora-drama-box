@@ -1235,18 +1235,25 @@ class LeaseService:
                     "only an ACTIVE lease has a worker to heartbeat",
                     state=row["lease_state"],
                 )
-            # A1 §8: an ACTIVE V3 lease cannot be kept alive through a wait — the
-            # janitor is the cleaner. Re-checked under the lease lock.
+            # A1 §8 (A1V-5): an ACTIVE V3 lease cannot be kept alive through a wait —
+            # the janitor is the cleaner. The complete scope predicate covers the
+            # episode's own activation, a season-scope wait and an extension-scope
+            # wait whose range covers the episode. Re-checked under the lease lock.
             wait_scope = tx.fetchone(
                 "SELECT s.id AS season_id, s.workflow_version FROM episodes e "
                 "JOIN seasons s ON s.id = e.season_id WHERE e.id = %s",
                 (row["owner_episode_id"],),
             )
             if wait_scope is not None and wait_scope["workflow_version"] == "v3":
-                from microdrama.core.v3_gates import open_activation_exists
+                from microdrama.core.v3_gates import v3_scope_wait
 
-                if open_activation_exists(
-                    tx, season_id=wait_scope["season_id"], episode_id=row["owner_episode_id"]
+                if (
+                    v3_scope_wait(
+                        tx,
+                        season_id=wait_scope["season_id"],
+                        episode_id=row["owner_episode_id"],
+                    )
+                    is not None
                 ):
                     raise PolicyDenied(
                         "the episode's scope holds an open gate activation; the janitor "

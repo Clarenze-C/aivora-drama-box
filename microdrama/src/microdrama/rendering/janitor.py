@@ -252,9 +252,16 @@ class Janitor:
             "    AND NOT EXISTS (SELECT 1 FROM gate_activation_events ge "
             "      WHERE ge.activation_id = ga.id)) "
             "   OR EXISTS (SELECT 1 FROM gate_activations gs WHERE gs.season_id = s3.id "
-            "    AND gs.episode_id IS NULL "
+            "    AND gs.episode_id IS NULL AND gs.extension_id IS NULL "
             "    AND NOT EXISTS (SELECT 1 FROM gate_activation_events ges "
-            "      WHERE ges.activation_id = gs.id))))) "
+            "      WHERE ges.activation_id = gs.id)) "
+            "   OR EXISTS (SELECT 1 FROM gate_activations gx "
+            "    JOIN season_extensions sx ON sx.id = gx.extension_id "
+            "    WHERE gx.season_id = s3.id AND gx.extension_id IS NOT NULL "
+            "    AND gx.episode_id IS NULL "
+            "    AND NOT EXISTS (SELECT 1 FROM gate_activation_events gxs "
+            "      WHERE gxs.activation_id = gx.id) "
+            "    AND e.episode_number BETWEEN sx.episode_start AND sx.episode_end)))) "
             "ORDER BY l.created_at",
             (now, stale_before, EpisodeState.AWAITING_FINAL_REVIEW.value),
         )
@@ -318,7 +325,9 @@ class Janitor:
             )
 
     def _v3_wait_open(self, row: dict[str, Any]) -> bool:
-        """A1 §8: the lease's scope holds an open gate activation (episode or season)."""
+        """A1 §8 (A1V-5): the complete scope predicate — an open activation covers
+        the lease's episode (its own gate, a season-scope wait, or an extension-scope
+        wait whose range covers the episode)."""
         with self._db.transaction(readonly=True) as tx:
             season = tx.fetchone(
                 "SELECT s.id FROM episodes e JOIN seasons s ON s.id = e.season_id "
@@ -327,14 +336,12 @@ class Janitor:
             )
             if season is None:
                 return False
-            from microdrama.core.v3_gates import (
-                open_activation_exists,
-                season_open_activation_exists,
-            )
+            from microdrama.core.v3_gates import v3_scope_wait
 
-            return open_activation_exists(
-                tx, season_id=season["id"], episode_id=row["owner_episode_id"]
-            ) or season_open_activation_exists(tx, season["id"])
+            return (
+                v3_scope_wait(tx, season_id=season["id"], episode_id=row["owner_episode_id"])
+                is not None
+            )
 
     def _clean_lease(
         self, row: dict[str, Any], cause: str, now: datetime, report: JanitorReport
