@@ -83,7 +83,9 @@ _GATE_TARGETS = {
 _OWNER_SEQ = iter(range(10_000))
 
 
-def _seed_scope(db: Database, world, *, planning_state: str = "IDEA") -> dict:
+def _seed_scope(
+    db: Database, world, *, planning_state: str = "IDEA", release_state: str = "NOT_SCHEDULED"
+) -> dict:
     n = next(_OWNER_SEQ)
     principal = world.human_owner(f"v3-owner-{n}", "pw-commands-01")
     with world.db.transaction(readonly=True) as tx:
@@ -116,7 +118,7 @@ def _seed_scope(db: Database, world, *, planning_state: str = "IDEA") -> dict:
                 "id": uuid.uuid4(),
                 "season_id": season_id,
                 "planning_state": planning_state,
-                "release_state": "NOT_SCHEDULED",
+                "release_state": release_state,
             },
         )
     return {
@@ -878,3 +880,211 @@ def test_a1v2_1_equal_timestamps_order_by_the_persisted_sequence(db, world) -> N
         world.v3_tracks.advance_planning(
             tx, season_id=scope["season_id"], to="STORY_LOCKED", expected_revision=1
         )
+
+
+# --- A1V2-2 (fix round 2): the event's track/state column is selected by gate --------------------
+#
+# finalize_scope_revision classified EVERY ordinary season decision as planning, so
+# LAUNCH and TEASER_FINAL — the season release gates — emitted track.advanced with
+# the planning from→to while the callback had just moved release_state. The event's
+# column is now selected by gate: the release gates report the release track.
+
+
+class _ReleaseTestHandler(_GateTestHandler):
+    """A release-gate handler whose APPROVE runs the §6 in-decision release edge
+    (CALENDAR_PROPOSED → LAUNCH_APPROVED on LAUNCH) — the STATE only: step 9 owns
+    the revision and the event (the advance_planning_for_decision discipline)."""
+
+    fail_callback = False  # a test flips this to prove full rollback
+
+    def __init__(self, gate: GateType, release_to: str | None) -> None:
+        super().__init__(gate, None, None)
+        self._release_to = release_to
+
+    def on_decision(
+        self, tx, *, principal, command, binding, approval_event_id, now, correlation_id
+    ) -> None:
+        if type(self).fail_callback:
+            raise RuntimeError("injected release-callback failure")
+        if command.action is ApprovalAction.APPROVE and self._release_to:
+            track = tx.fetchone(
+                "SELECT id FROM season_tracks WHERE season_id = %s FOR UPDATE",
+                (command.season_id,),
+            )
+            tx.execute(
+                "UPDATE season_tracks SET release_state = %s, updated_at = %s WHERE id = %s",
+                (self._release_to, now, track["id"]),
+            )
+
+
+def _decide_release(
+    db,
+    world,
+    scope,
+    gate: GateType,
+    action: ApprovalAction,
+    *,
+    key: str,
+    release_to=None,
+    command: V3DecisionCommand | None = None,
+):
+    """Decide through the release handler; returns (result, command) so a replay
+    can re-send the IDENTICAL command (the same activation and key)."""
+    registry = GateHandlerRegistry(for_testing=True)
+    registry.register(_ReleaseTestHandler(gate, release_to))
+    service = V3DecisionService(
+        db,
+        clock=world.fakes.clock,
+        ids=world.fakes.ids,
+        idempotency=world.idempotency,
+        registry=registry,
+    )
+    if command is None:
+        with db.transaction() as tx:
+            activation = world.v3_tracks.open_gate(
+                tx,
+                gate=gate,
+                season_id=scope["season_id"],
+                binding_sha256=canonical_hash(season_scope()),
+            )
+            track = tx.fetchone(
+                "SELECT revision, content_revision FROM season_tracks WHERE season_id = %s",
+                (scope["season_id"],),
+            )
+        payload: dict[str, Any] = {
+            "gate": gate.value,
+            "action": action.value,
+            "season_id": str(scope["season_id"]),
+            "activation_id": str(activation),
+            "expected_revision": track["revision"],
+            "expected_content_revision": track["content_revision"],
+            "binding_sha256": canonical_hash(season_scope()),
+            "idempotency_key": key,
+        }
+        if action is ApprovalAction.REVISE:
+            payload["notes"] = [{"note_key": "k", "body": "b"}]
+        command = V3DecisionCommand.model_validate(payload)
+    result = service.decide(scope["principal"], scope["season_id"], command)
+    return result, command
+
+
+def _track_advanced_payloads(db, season_id) -> list[dict]:
+    with db.transaction(readonly=True) as tx:
+        return [
+            row["payload"]
+            for row in tx.fetchall(
+                "SELECT payload FROM domain_events WHERE aggregate_id = %s "
+                "AND event_type = 'track.advanced' ORDER BY sequence",
+                (season_id,),
+            )
+        ]
+
+
+def test_a1v2_2_a_launch_approve_reports_the_release_track(db, world) -> None:
+    """The LAUNCH APPROVE's in-decision edge moves release_state; its track.advanced
+    event must carry the release track's from→to, not the planning states."""
+    scope = _seed_scope(db, world, planning_state="CAST_LOCKED", release_state="CALENDAR_PROPOSED")
+    result, _ = _decide_release(
+        db,
+        world,
+        scope,
+        GateType.LAUNCH,
+        ApprovalAction.APPROVE,
+        key="a1v2-2-launch",
+        release_to="LAUNCH_APPROVED",
+    )
+    assert result.body["revision"] == 1 and result.body["content_revision"] == 0
+    with db.transaction(readonly=True) as tx:
+        track = tx.fetchone(
+            "SELECT planning_state, release_state, revision, content_revision "
+            "FROM season_tracks WHERE season_id = %s",
+            (scope["season_id"],),
+        )
+    assert track["release_state"] == "LAUNCH_APPROVED"  # the callback's edge
+    assert track["planning_state"] == "CAST_LOCKED"  # planning untouched
+    (payload,) = _track_advanced_payloads(db, scope["season_id"])
+    assert payload == {
+        "track": "release",
+        "from": "CALENDAR_PROPOSED",
+        "to": "LAUNCH_APPROVED",
+        "gate": "LAUNCH",
+        "action": "APPROVE",
+        "episode_id": None,
+        "extension_id": None,
+        "revision": 1,
+        "content_revision": 0,
+    }
+
+
+def test_a1v2_2_a_teaser_final_decision_reports_the_release_track(db, world) -> None:
+    """TEASER_FINAL ships no teaser edge in A1 — no state moves — but the decision
+    is still a release-gate decision: the event reports the release track."""
+    scope = _seed_scope(db, world, planning_state="CAST_LOCKED", release_state="NOT_SCHEDULED")
+    _decide_release(db, world, scope, GateType.TEASER_FINAL, ApprovalAction.REJECT, key="teas-rel")
+    (payload,) = _track_advanced_payloads(db, scope["season_id"])
+    assert payload["track"] == "release"
+    assert payload["from"] == "NOT_SCHEDULED" and payload["to"] == "NOT_SCHEDULED"
+    assert payload["gate"] == "TEASER_FINAL" and payload["action"] == "REJECT"
+
+
+def test_a1v2_2_planning_gates_keep_reporting_the_planning_track(db, world) -> None:
+    """The classification is by gate: the planning gates' events keep the planning
+    from→to (with the lock APPROVE's fence in the same payload)."""
+    scope = _seed_scope(db, world, planning_state="PLANNED")
+    _decide(db, world, scope, GateType.STORY_LOCK, ApprovalAction.APPROVE, key="a1v2-2-planning")
+    (payload,) = _track_advanced_payloads(db, scope["season_id"])
+    assert payload["track"] == "planning"
+    assert payload["from"] == "PLANNED" and payload["to"] == "STORY_LOCKED"
+    assert payload["revision"] == 1 and payload["content_revision"] == 1  # the lock fence
+
+
+def test_a1v2_2_release_events_replay_and_rollback(db, world) -> None:
+    """Replay keeps ONE release event (the stored response, never a second append);
+    a failing callback rolls the whole decision back — no event, no state move."""
+    scope = _seed_scope(db, world, planning_state="CAST_LOCKED", release_state="CALENDAR_PROPOSED")
+    _, command = _decide_release(
+        db,
+        world,
+        scope,
+        GateType.LAUNCH,
+        ApprovalAction.APPROVE,
+        key="a1v2-2-replay",
+        release_to="LAUNCH_APPROVED",
+    )
+    _decide_release(
+        db,
+        world,
+        scope,
+        GateType.LAUNCH,
+        ApprovalAction.APPROVE,
+        key="a1v2-2-replay",
+        release_to="LAUNCH_APPROVED",
+        command=command,
+    )  # the replay: the IDENTICAL command, same idempotency key
+    payloads = _track_advanced_payloads(db, scope["season_id"])
+    assert len(payloads) == 1 and payloads[0]["track"] == "release"
+
+    scope2 = _seed_scope(db, world, planning_state="CAST_LOCKED", release_state="CALENDAR_PROPOSED")
+    _ReleaseTestHandler.fail_callback = True
+    try:
+        with pytest.raises(RuntimeError, match="injected release-callback failure"):
+            _decide_release(
+                db,
+                world,
+                scope2,
+                GateType.LAUNCH,
+                ApprovalAction.APPROVE,
+                key="a1v2-2-rollback",
+                release_to="LAUNCH_APPROVED",
+            )
+    finally:
+        _ReleaseTestHandler.fail_callback = False
+    assert _track_advanced_payloads(db, scope2["season_id"]) == []
+    with db.transaction(readonly=True) as tx:
+        track = tx.fetchone(
+            "SELECT release_state, revision, content_revision FROM season_tracks "
+            "WHERE season_id = %s",
+            (scope2["season_id"],),
+        )
+    assert track["release_state"] == "CALENDAR_PROPOSED"  # nothing moved, nothing advanced
+    assert track["revision"] == 0 and track["content_revision"] == 0

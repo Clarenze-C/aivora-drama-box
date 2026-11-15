@@ -230,6 +230,13 @@ class GateHandlerRegistry:
 # bumps only on amendments and lock decisions"). Every other decision bumps only `revision`.
 LOCK_FENCE_GATES = (GateType.STORY_LOCK, GateType.CAST_LOCK)
 
+# §6/§2.2: the season gates that govern the RELEASE track (LAUNCH's APPROVE runs the
+# →LAUNCH_APPROVED edge inside the decision; TEASER_FINAL ships no teaser edge in A1).
+# Their track.advanced events report release_state — A1V2-2: classifying every
+# ordinary season decision as planning made a LAUNCH callback that moved
+# release_state emit a planning→planning event.
+RELEASE_STATE_GATES = (GateType.TEASER_FINAL, GateType.LAUNCH)
+
 
 def lock_scope_track(tx: Tx, command: V3DecisionCommand) -> dict[str, Any]:
     """Lock the scope's track rows FOR UPDATE in the §6 order and return the leaf row.
@@ -277,7 +284,8 @@ def finalize_scope_revision(
     content fence with it on a lock-gate APPROVE (STORY_LOCK/CAST_LOCK — A1V-3),
     and appends the decision's ``track.advanced`` event (A1V-9). Neither the
     recorder nor the handler writes the revision: the handler's authorised
-    transition (§5 step 8) has already written the planning/production state when
+    transition (§5 step 8) has already written the planning/production/release
+    state when
     this runs, so the from→to states are read from the locked row here — the
     event carries the revision advance even when no state moved (REJECT/REVISE).
     Returns ``(revision, content_revision)`` — the scope's new authoritative pair.
@@ -290,6 +298,11 @@ def finalize_scope_revision(
         aggregate_type, aggregate_id = "episode", command.episode_id
     elif command.extension_id is not None:
         table, state_column, track_name = "season_extensions", "planning_state", "planning"
+        aggregate_type, aggregate_id = "season", command.season_id
+    elif command.gate in RELEASE_STATE_GATES:
+        # A1V2-2: the event's state column is selected BY GATE — the season release
+        # gates report the release track even when no edge ships yet (TEASER_FINAL).
+        table, state_column, track_name = "season_tracks", "release_state", "release"
         aggregate_type, aggregate_id = "season", command.season_id
     else:
         table, state_column, track_name = "season_tracks", "planning_state", "planning"
@@ -741,6 +754,7 @@ __all__ = [
     "GateHandler",
     "GateHandlerRegistry",
     "LOCK_FENCE_GATES",
+    "RELEASE_STATE_GATES",
     "V3DecisionService",
     "build_v3_decision_service",
     "lock_scope_track",
