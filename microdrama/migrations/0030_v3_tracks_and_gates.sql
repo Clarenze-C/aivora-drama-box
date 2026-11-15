@@ -88,6 +88,15 @@ CREATE INDEX gate_activations_scope_idx ON gate_activations
 CREATE TRIGGER gate_activations_append_only BEFORE UPDATE OR DELETE ON gate_activations
   FOR EACH ROW EXECUTE FUNCTION md_forbid_mutation();
 
+-- A1V2-1: terminal facts carry a persisted monotonic sequence allocated under the
+-- scope lock (every writer holds the scope's track row FOR UPDATE when it appends,
+-- §6), so seq order is real write order. created_at alone cannot order them: it
+-- defaults to the TRANSACTION-START now(), so a superseding transaction that
+-- started earlier but superseded AFTER an APPROVE sorted its SUPERSEDED fact before
+-- the DECIDED one, and equal timestamps fell to the random-UUID tiebreak — a
+-- superseded approval kept authorising the standalone gate edge.
+CREATE SEQUENCE md_gate_activation_events_seq;
+
 CREATE TABLE gate_activation_events (
   id                      uuid PRIMARY KEY,
   schema_version          text NOT NULL DEFAULT '1.0',
@@ -95,6 +104,7 @@ CREATE TABLE gate_activation_events (
   kind                    text NOT NULL CHECK (kind IN ('DECIDED','SUPERSEDED')),
   approval_event_id       uuid REFERENCES approval_events(id),     -- required iff DECIDED
   successor_activation_id uuid REFERENCES gate_activations(id),    -- optional; SUPERSEDED only
+  seq                     bigint NOT NULL DEFAULT nextval('md_gate_activation_events_seq'),
   created_at              timestamptz NOT NULL DEFAULT now(),
   CHECK ((kind = 'DECIDED') = (approval_event_id IS NOT NULL))
 );

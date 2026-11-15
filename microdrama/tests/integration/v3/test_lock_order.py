@@ -1225,3 +1225,88 @@ def test_a1v5_janitor_cause_follows_the_complete_predicate(db: Database, world) 
         )
     out_range = _seed_lease(db, episodes[1], lease_state="ACTIVE", pod_id="pod-a1v5-out")
     assert cause_of(out_range) != "human_wait"
+
+
+# --- A1V2-1 (fix round 2): terminal facts order by the persisted sequence, not tx-start now() --
+#
+# 0030 defaulted gate_activation_events.created_at to now() — the TRANSACTION-START
+# instant. A superseding transaction that started before the deciding transaction but
+# superseded the replacement AFTER the APPROVE committed therefore persisted a
+# SUPERSEDED fact with an EARLIER created_at: the §6 proof read the DECIDED fact as
+# the scope's latest terminal fact, and since supersession leaves the revision and
+# the fence untouched, the superseded approval still authorised the standalone edge.
+# Equal timestamps failed the same way through the random-UUID tiebreak. The fix
+# persists a monotonic sequence allocated under the scope lock (every writer holds
+# the scope's track row FOR UPDATE when it appends), so seq order is real write
+# order; the proof orders by it.
+
+
+def test_a1v2_1_reversed_tx_start_superseding_after_the_approve_never_authorises(
+    db_dsn, db: Database, world
+) -> None:
+    """Two real connections: conn B pins its transaction start (now()) FIRST, the
+    decide commits its APPROVE in between, and only then does B run the replacement
+    cycle — so the SUPERSEDED fact carries the earlier created_at yet is the later
+    terminal fact. The standalone edge must refuse."""
+    scope = _seed(db, world)
+    parked = threading.Event()  # B's transaction has started; its now() is pinned
+    approve_committed = threading.Event()
+    supersede_errors: list[Exception] = []
+
+    def earlier_start_later_supersede() -> None:
+        try:
+            conn = _connect(db_dsn)
+            try:
+                tx = Tx(conn)
+                tx.execute("SELECT now()")  # pin B's tx-start timestamp
+                parked.set()
+                assert approve_committed.wait(timeout=10)
+                # The decide committed: the scope's track lock is free. Both facts
+                # below land with created_at = B's EARLIER transaction start.
+                replacement = world.v3_tracks.open_gate(
+                    tx,
+                    gate=GateType.STORY_LOCK,
+                    season_id=scope["season_id"],
+                    binding_sha256=scope["binding"],
+                )
+                world.v3_tracks.supersede_gate(tx, activation_id=replacement)
+                conn.commit()
+            finally:
+                conn.close()
+        except Exception as exc:  # noqa: BLE001 - recorded and asserted by the test
+            supersede_errors.append(exc)
+
+    replacer = threading.Thread(target=earlier_start_later_supersede)
+    replacer.start()
+    assert parked.wait(timeout=10)
+
+    # The deciding transaction starts strictly AFTER B pinned its now(), so its
+    # DECIDED fact carries the LATER created_at — and commits before the supersede.
+    result = scope["service"].decide(
+        scope["principal"],
+        scope["season_id"],
+        _command(scope, action=ApprovalAction.APPROVE, key="a1v2-1-reversed-start"),
+    )
+    assert result.status_code == 202
+    approve_committed.set()
+    replacer.join(timeout=12)
+    assert supersede_errors == [], supersede_errors
+
+    with db.transaction(readonly=True) as tx:
+        stamps = {
+            row["kind"]: row["created_at"]
+            for row in tx.fetchall(
+                "SELECT e.kind, e.created_at FROM gate_activation_events e "
+                "JOIN gate_activations a ON a.id = e.activation_id "
+                "WHERE a.season_id = %s",
+                (scope["season_id"],),
+            )
+        }
+    assert set(stamps) == {"DECIDED", "SUPERSEDED"}
+    assert stamps["DECIDED"] > stamps["SUPERSEDED"]  # the persisted order is INVERTED
+
+    # The proof must still refuse: the supersession is the later terminal fact.
+    with pytest.raises(GateNotReady), db.transaction() as tx:
+        world.v3_tracks.advance_planning(
+            tx, season_id=scope["season_id"], to="STORY_LOCKED", expected_revision=1
+        )

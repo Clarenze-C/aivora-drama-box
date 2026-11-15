@@ -821,3 +821,60 @@ def test_tracked_job_on_a_v1_season_is_refused(db, world) -> None:
             track="planning",
             logical_work_id="w",
         )
+
+
+def test_a1v2_1_equal_timestamps_order_by_the_persisted_sequence(db, world) -> None:
+    """A1V2-1's second face: when the DECIDED and SUPERSEDED facts carry the SAME
+    created_at, the old (created_at, id) ordering fell to the random-UUID
+    tiebreak — a SUPERSEDED id below the DECIDED id let the superseded approval
+    stay 'latest' and authorise the standalone edge. The persisted monotonic
+    sequence keeps the real write order regardless of the timestamps."""
+    scope = _seed_scope(db, world, planning_state="PLANNED")
+    _decide_standalone_ready(
+        db, world, scope, GateType.STORY_LOCK, ApprovalAction.APPROVE, key="a1v2-1-equal-ts"
+    )
+    with db.transaction(readonly=True) as tx:
+        decided = tx.fetchone(
+            "SELECT e.id, e.created_at, a.binding_sha256, a.decision_revision, "
+            "a.content_revision "
+            "FROM gate_activation_events e "
+            "JOIN gate_activations a ON a.id = e.activation_id "
+            "WHERE a.season_id = %s AND e.kind = 'DECIDED'",
+            (scope["season_id"],),
+        )
+    assert decided is not None
+    superseded_id = UUID("00000000-0000-0000-0000-000000000001")
+    assert str(superseded_id) < str(decided["id"])  # the adversarial UUID tiebreak
+    # The replacement activation over unchanged content (N1-15), closed AFTER the
+    # approve with the SAME created_at as the DECIDED fact.
+    with db.transaction() as tx:
+        replacement = insert_row(
+            tx,
+            "gate_activations",
+            {
+                "id": uuid.uuid4(),
+                "gate_type": GateType.STORY_LOCK.value,
+                "season_id": scope["season_id"],
+                "episode_id": None,
+                "extension_id": None,
+                "binding_sha256": decided["binding_sha256"],
+                "content_revision": decided["content_revision"],
+                "decision_revision": decided["decision_revision"],
+            },
+        )
+        insert_row(
+            tx,
+            "gate_activation_events",
+            {
+                "id": superseded_id,
+                "activation_id": replacement["id"],
+                "kind": "SUPERSEDED",
+                "approval_event_id": None,
+                "successor_activation_id": None,
+                "created_at": decided["created_at"],
+            },
+        )
+    with pytest.raises(GateNotReady), db.transaction() as tx:
+        world.v3_tracks.advance_planning(
+            tx, season_id=scope["season_id"], to="STORY_LOCKED", expected_revision=1
+        )

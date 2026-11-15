@@ -658,13 +658,16 @@ def v3_require_gate_approval(
     if track is None:
         raise GateNotReady("the season has no workflow track yet")
 
+    # A1V2-1: order by the persisted monotonic sequence, never by created_at (the
+    # transaction-start now() inverts against an earlier-started transaction that
+    # superseded after this APPROVE, and equal timestamps fall to the random UUID).
     latest = tx.fetchone(
         "SELECT e.kind, e.approval_event_id, a.gate_type, a.id AS activation_id "
         "FROM gate_activation_events e "
         "JOIN gate_activations a ON a.id = e.activation_id "
         "WHERE a.season_id = %s AND a.episode_id IS NOT DISTINCT FROM %s "
         "AND a.extension_id IS NOT DISTINCT FROM %s "
-        "ORDER BY e.created_at DESC, e.id DESC LIMIT 1",
+        "ORDER BY e.seq DESC LIMIT 1",
         (season_id, episode_id, extension_id),
     )
     if (
