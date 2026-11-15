@@ -55,7 +55,7 @@ from microdrama.contracts.v2 import (
     SceneWardrobeAssignment,
     verify_v2_record_hash,
 )
-from microdrama.core.workflow import require_workflow
+from microdrama.core.workflow import WorkflowMismatch, require_workflow
 from microdrama.persistence.db import Database
 from microdrama.review.gate_conditions import episode_findings, finding_blocks
 
@@ -582,6 +582,15 @@ class ProgressProjection:
     def season_view(
         self, season: dict[str, Any], episodes: Sequence[dict[str, Any]]
     ) -> SeasonProgressView:
+        # A1V-11: the projection refuses V3 rows before projecting (§7/N1R-10) —
+        # an empty V3 season never yields a V1 SeasonProgressView, whatever the
+        # caller did. A row without the column (hand-built V1 dicts) keeps V1.
+        if season.get("workflow_version", "v1") == "v3":
+            raise WorkflowMismatch(
+                "this projection serves v1 seasons only; the season runs v3",
+                expected="v1",
+                actual="v3",
+            )
         return SeasonProgressView(
             season_id=season["id"],
             state=season["state"],

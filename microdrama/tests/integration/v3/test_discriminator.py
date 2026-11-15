@@ -556,3 +556,53 @@ def test_v1_rows_pass_the_guarded_direct_reads(world, db: Database) -> None:
         pytest.fail("a V1 episode must pass the guarded read")
     except Exception:  # noqa: BLE001 - any V1-native failure is fine (no package yet)
         pass
+
+
+# --- A1V-11 (fix round 1): direct legacy isolation survives the empty-row paths -----------------
+
+
+def test_a1v11_current_lock_row_refuses_v3_before_the_empty_answer(world, v3) -> None:
+    """A1V-11: current_lock_row answered None for a V3 season with no lock row —
+    indistinguishable from a lockless V1 season. The refusal now precedes the
+    empty-result handling."""
+    from microdrama.core.workflow import WorkflowMismatch
+    from microdrama.references.identity_lock import IdentityLocks
+
+    with world.db.transaction(readonly=True) as tx:
+        with pytest.raises(WorkflowMismatch):
+            IdentityLocks.current_lock_row(tx, v3["season_id"])
+
+
+def test_a1v11_a_v1_season_without_a_lock_still_answers_none(world, v3) -> None:
+    """The V1 missing-row behaviour is preserved: a lockless V1 season answers
+    None exactly as before (and the public surface with it)."""
+    from microdrama.references.identity_lock import IdentityLocks
+
+    season_id = uuid.uuid4()
+    with world.db.transaction() as tx:
+        insert_row(
+            tx,
+            "seasons",
+            {
+                "id": season_id,
+                "state": "PROPOSED",
+                "title_th": "v1",
+                "title_en": "v1",
+                "approved_scope_hash": canonical_hash(season_scope()),
+            },
+        )
+    with world.db.transaction(readonly=True) as tx:
+        assert IdentityLocks.current_lock_row(tx, season_id) is None
+    assert world.references.current_lock(season_id) is None
+
+
+def test_a1v11_progress_projection_refuses_a_v3_season_before_projecting(world, v3) -> None:
+    """A1V-11: ProgressProjection.season_view built a V1 SeasonProgressView for an
+    empty V3 season. The projection itself refuses V3 rows now, whatever the
+    caller did."""
+    from microdrama.core.workflow import WorkflowMismatch
+
+    with world.db.transaction(readonly=True) as tx:
+        season = dict(tx.fetchone("SELECT * FROM seasons WHERE id = %s", (v3["season_id"],)))
+    with pytest.raises(WorkflowMismatch):
+        world.review._progress.season_view(season, [])  # noqa: SLF001 - the audited projection

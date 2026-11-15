@@ -275,13 +275,13 @@ class IdentityLocks:
 
     @staticmethod
     def current_lock_row(tx: Tx, season_id: UUID) -> dict[str, Any] | None:
-        row = tx.fetchone(
+        # A1V-11: the refusal precedes the empty-result handling — a V3 season
+        # must never answer "no lock" the way a lockless V1 season does.
+        require_workflow(tx, season_id=season_id, expected="v1")  # A1 §7 lock authority
+        return tx.fetchone(
             "SELECT * FROM identity_locks WHERE season_id = %s ORDER BY version DESC LIMIT 1",
             (season_id,),
         )
-        if row is not None:
-            require_workflow(tx, season_id=season_id, expected="v1")  # A1 §7 lock authority
-        return row
 
     @staticmethod
     def members(tx: Tx, lock_id: UUID) -> list[dict[str, Any]]:
