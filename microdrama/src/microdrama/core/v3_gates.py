@@ -377,11 +377,21 @@ class V3DecisionService:
         now = self._clock.now()
         correlation_id = self._ids.new_id()
 
+        # A1V-8: the access check precedes every track error. A foreign or missing
+        # scope answers NotFound here — before lock_scope_track can expose the
+        # scope's workflow state (untracked season, missing episode track, named
+        # extension) to a stranger. Plain read; the authoritative recheck stays
+        # under the locks below (step 3).
+        probe = tx.fetchone("SELECT id FROM seasons WHERE id = %s", (season_id,))
+        if probe is None or not season_is_owned_by(tx, season_id, scoped_owner_id(tx, principal)):
+            raise NotFound(f"season {season_id} not found")
+
         # Step 2: the scope track lock (§6 #2/#3).
         track = lock_scope_track(tx, command)
 
         # Step 3: owner scope FIRST (N1-6) — a foreign scope answers like a missing
-        # one before any workflow or state error is exposed.
+        # one before any workflow or state error is exposed; the authoritative
+        # recheck under the locks (ownership cannot flip mid-transaction unnoticed).
         season = tx.fetchone("SELECT * FROM seasons WHERE id = %s FOR UPDATE", (season_id,))
         if season is None or not season_is_owned_by(tx, season_id, scoped_owner_id(tx, principal)):
             raise NotFound(f"season {season_id} not found")

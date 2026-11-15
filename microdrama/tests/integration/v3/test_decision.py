@@ -617,3 +617,101 @@ def test_a_test_registry_never_reaches_production_through_the_factory(db, world)
     )
     with pytest.raises(NotAvailable):
         service._registry.register(StoryLockTestHandler(world.v3_tracks))
+
+
+# --- A1V-8 (fix round 1): track errors never precede owner-scoped NotFound -----------------------
+
+
+def _seed_untracked_v3_season(db: Database, world) -> dict:
+    """A V3 season with an owner but NO season_tracks row — the scope whose track
+    errors used to leak its workflow state to a foreign owner (A1V-8)."""
+    principal = world.human_owner(f"v3-owner-{next(_OWNER_SEQ)}", "pw-a1v8-test-1")
+    with world.db.transaction(readonly=True) as tx:
+        owner_id = tx.fetchone(
+            "SELECT owner_id FROM human_sessions WHERE id = %s", (principal.session_id,)
+        )["owner_id"]
+    with db.transaction() as tx:
+        season_id = uuid.uuid4()
+        insert_row(
+            tx,
+            "seasons",
+            {
+                "id": season_id,
+                "state": "PROPOSED",
+                "title_th": "ฤดูกาล v3",
+                "title_en": "V3 season",
+                "approved_scope_hash": canonical_hash(season_scope()),
+                "workflow_version": "v3",
+            },
+        )
+        insert_row(
+            tx,
+            "season_owners",
+            {"season_id": season_id, "owner_id": owner_id, "source": "CREATOR_AT_CREATION"},
+        )
+    registry = GateHandlerRegistry(for_testing=True)
+    registry.register(StoryLockTestHandler(world.v3_tracks))
+    service = V3DecisionService(
+        db,
+        clock=world.fakes.clock,
+        ids=world.fakes.ids,
+        idempotency=world.idempotency,
+        registry=registry,
+    )
+    return {
+        "season_id": season_id,
+        "principal": principal,
+        "activation_id": uuid.uuid4(),  # never reached: the track errors fire first
+        "service": service,
+        "binding": canonical_hash(season_scope()),
+    }
+
+
+def test_a1v8_a_foreign_scope_without_a_track_is_not_found(db, world) -> None:
+    """The untracked-scope GateNotReady used to fire before the ownership check,
+    exposing the scope's track existence to a stranger (A1V-8)."""
+    scope = _seed_untracked_v3_season(db, world)
+    stranger = world.human_owner("v3-stranger-a1v8", "pw-stranger-a1v8-1")
+    with pytest.raises(NotFound):
+        scope["service"].decide(
+            stranger, scope["season_id"], _command(scope, action=ApprovalAction.APPROVE)
+        )
+
+
+def test_a1v8_an_owner_without_a_track_still_gets_gate_not_ready(db, world) -> None:
+    """The rightful owner keeps the honest state error once no existence can leak."""
+    scope = _seed_untracked_v3_season(db, world)
+    with pytest.raises(GateNotReady):
+        scope["service"].decide(
+            scope["principal"], scope["season_id"], _command(scope, action=ApprovalAction.APPROVE)
+        )
+
+
+def test_a1v8_a_foreign_named_extension_is_not_found(db, world) -> None:
+    """A tracked foreign scope plus a nonexistent extension used to answer
+    GateNotReady("the named extension does not exist") — a track-shaped leak."""
+    scope = _seed_v3_scope(db, world)
+    stranger = world.human_owner("v3-stranger-a1v8-x", "pw-stranger-a1v8-x-1")
+    with pytest.raises(NotFound):
+        scope["service"].decide(
+            stranger,
+            scope["season_id"],
+            _command(scope, action=ApprovalAction.APPROVE, extension_id=str(uuid.uuid4())),
+        )
+
+
+def test_a1v8_a_missing_season_is_not_found_before_any_track_error(db, world) -> None:
+    """A nonexistent season answers NotFound, never a track error."""
+    scope = _seed_untracked_v3_season(db, world)
+    ghost = uuid.uuid4()
+    with pytest.raises(NotFound):
+        scope["service"].decide(
+            scope["principal"],
+            ghost,
+            _command(
+                scope,
+                action=ApprovalAction.APPROVE,
+                season_id=str(ghost),
+                idempotency_key=f"a1v8-{uuid.uuid4().hex[:12]}",
+            ),
+        )
