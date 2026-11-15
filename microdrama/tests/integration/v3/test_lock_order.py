@@ -688,3 +688,328 @@ def test_open_gate_races_a_claim_on_two_connections(db_dsn, db: Database, world)
     holder.join(timeout=10)
     opener.join(timeout=10)
     assert gate_errors and isinstance(gate_errors[0], GateNotReady), gate_errors
+
+
+# --- A1V-2 (fix round 1): the leaf never locks before the scope track -----------------------------
+#
+# Each mutation below takes its scope's track locks FIRST and its leaf row (the
+# lease / the activation) after. The proof: while a competing connection HOLDS the
+# track and therefore parks the mutation before its leaf, the competitor can still
+# take the leaf FOR UPDATE — the mutation holds no leaf lock while it waits for the
+# track. The pre-fix order (leaf first) deadlocks or times out the competitor's
+# probe instead. Two real connections; every wait is bounded by lock_timeout.
+
+
+def _connect(db_dsn: str) -> psycopg.Connection:
+    conn = psycopg.connect(db_dsn)
+    conn.execute("SET lock_timeout = '2s'")
+    return conn
+
+
+def _seed_v3_activation_scope(db: Database, world) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID]:
+    """A V3 season + PLANNED episode + tracks + one open EPISODE_FINAL activation."""
+    season_id, episode_id = _seed_v3_episode_scope(db, world)
+    with db.transaction() as tx:
+        activation_id = world.v3_tracks.open_gate(
+            tx,
+            gate=GateType.EPISODE_FINAL,
+            season_id=season_id,
+            episode_id=episode_id,
+            binding_sha256=canonical_hash(season_scope()),
+        )
+    return season_id, episode_id, activation_id  # type: ignore[return-value]
+
+
+def test_a1v2_pod_binding_never_holds_the_lease_before_the_track(db_dsn, db, world) -> None:
+    season_id, episode_id = _seed_v3_episode_scope(db, world)
+    lease_id = _seed_lease(db, episode_id, lease_state="CLAIMED", pod_id=None)
+    holder = threading.Event()
+    released = threading.Event()
+    bind_errors: list[Exception] = []
+
+    def hold_tracks_and_probe_leaf() -> None:
+        with _connect(db_dsn) as conn:
+            with conn.transaction():
+                conn.execute(
+                    "SELECT id FROM season_tracks WHERE season_id = %s FOR UPDATE",
+                    (season_id,),
+                )
+                conn.execute(
+                    "SELECT id FROM episode_tracks WHERE episode_id = %s FOR UPDATE",
+                    (episode_id,),
+                )
+                holder.set()
+                released.wait(timeout=10)
+                # The probe: while the binding waits for the track, the lease row
+                # must be free (the pre-fix order held it → deadlock/timeout here).
+                conn.execute("SELECT id FROM pod_leases WHERE id = %s FOR UPDATE", (lease_id,))
+
+    probe = threading.Thread(target=hold_tracks_and_probe_leaf)
+    probe.start()
+    assert holder.wait(timeout=10)
+
+    def bind() -> None:
+        try:
+            world.leases._record_pod_id(lease_id, "pod-a1v2")  # noqa: SLF001 - the audited tx
+        except Exception as exc:  # noqa: BLE001
+            bind_errors.append(exc)
+
+    binder = threading.Thread(target=bind)
+    binder.start()
+    import time
+
+    time.sleep(0.4)  # the binder parks on the episode track lock
+    released.set()
+    probe.join(timeout=12)
+    binder.join(timeout=12)
+    assert bind_errors == [], bind_errors
+    with db.transaction(readonly=True) as tx:
+        assert tx.fetchval("SELECT pod_id FROM pod_leases WHERE id = %s", (lease_id,)) == (
+            "pod-a1v2"
+        )
+
+
+def test_a1v2_activation_never_holds_the_lease_before_the_track(db_dsn, db, world) -> None:
+    season_id, episode_id = _seed_v3_episode_scope(db, world)
+    lease_id = _seed_lease(db, episode_id, lease_state="CLAIMED", pod_id="pod-a1v2-b")
+    holder = threading.Event()
+    released = threading.Event()
+    activate_errors: list[Exception] = []
+
+    def hold_tracks_and_probe_leaf() -> None:
+        with _connect(db_dsn) as conn:
+            with conn.transaction():
+                conn.execute(
+                    "SELECT id FROM season_tracks WHERE season_id = %s FOR UPDATE",
+                    (season_id,),
+                )
+                conn.execute(
+                    "SELECT id FROM episode_tracks WHERE episode_id = %s FOR UPDATE",
+                    (episode_id,),
+                )
+                holder.set()
+                released.wait(timeout=10)
+                conn.execute("SELECT id FROM pod_leases WHERE id = %s FOR UPDATE", (lease_id,))
+
+    probe = threading.Thread(target=hold_tracks_and_probe_leaf)
+    probe.start()
+    assert holder.wait(timeout=10)
+
+    def activate() -> None:
+        try:
+            from microdrama.contracts.enums import PodState, Provenance
+            from microdrama.contracts.providers import PodInfo
+
+            pod = PodInfo(
+                pod_id="pod-a1v2-b",
+                name="md-render-a1v2",
+                state=PodState.RUNNING,
+                gpu_type="FAKE-GPU",
+                hourly_price_micro_usd=1,
+                created_at=datetime.now(UTC),
+                provenance=Provenance.FAKE_SYNTHETIC,
+            )
+            world.leases._activate(lease_id, pod)  # noqa: SLF001 - the audited tx
+        except Exception as exc:  # noqa: BLE001
+            activate_errors.append(exc)
+
+    activator = threading.Thread(target=activate)
+    activator.start()
+    import time
+
+    time.sleep(0.4)
+    released.set()
+    probe.join(timeout=12)
+    activator.join(timeout=12)
+    assert activate_errors == [], activate_errors
+    with db.transaction(readonly=True) as tx:
+        assert (
+            tx.fetchval("SELECT lease_state FROM pod_leases WHERE id = %s", (lease_id,)) == "ACTIVE"
+        )
+
+
+def test_a1v2_supersede_never_holds_the_activation_before_the_track(db_dsn, db, world) -> None:
+    season_id, episode_id, activation_id = _seed_v3_activation_scope(db, world)
+    holder = threading.Event()
+    released = threading.Event()
+    supersede_errors: list[Exception] = []
+
+    def hold_track_and_probe_leaf() -> None:
+        with _connect(db_dsn) as conn:
+            with conn.transaction():
+                conn.execute(
+                    "SELECT id FROM season_tracks WHERE season_id = %s FOR UPDATE",
+                    (season_id,),
+                )
+                conn.execute(
+                    "SELECT id FROM episode_tracks WHERE episode_id = %s FOR UPDATE",
+                    (episode_id,),
+                )
+                holder.set()
+                released.wait(timeout=10)
+                # While supersede waits for the track, the activation row must be
+                # free (the pre-fix order locked it first → deadlock here).
+                conn.execute(
+                    "SELECT id FROM gate_activations WHERE id = %s FOR UPDATE",
+                    (activation_id,),
+                )
+
+    probe = threading.Thread(target=hold_track_and_probe_leaf)
+    probe.start()
+    assert holder.wait(timeout=10)
+
+    def supersede() -> None:
+        try:
+            with world.db.transaction() as tx:
+                world.v3_tracks.supersede_gate(tx, activation_id=activation_id)
+        except Exception as exc:  # noqa: BLE001
+            supersede_errors.append(exc)
+
+    superseder = threading.Thread(target=supersede)
+    superseder.start()
+    import time
+
+    time.sleep(0.4)
+    released.set()
+    probe.join(timeout=12)
+    superseder.join(timeout=12)
+    assert supersede_errors == [], supersede_errors
+    with db.transaction(readonly=True) as tx:
+        assert (
+            tx.fetchval(
+                "SELECT kind FROM gate_activation_events WHERE activation_id = %s",
+                (activation_id,),
+            )
+            == "SUPERSEDED"
+        )
+
+
+def test_a1v2_transfer_takes_the_destination_track_before_the_old_lease(
+    db_dsn, db, world, monkeypatch
+) -> None:
+    """The final transfer transaction takes the DESTINATION track locks before the
+    old lease row. The proof parks the transfer at its admission guard — the moment
+    its final transaction starts taking locks — and shows the old lease is still
+    free: the pre-fix order had already locked the lease by then, and a competitor
+    holding the track deadlocked against it."""
+    from microdrama.contracts.season import CostPolicy
+    from microdrama.rendering import leases as leases_module
+    from microdrama.rendering.leases import PodLeaseClaimRequest
+
+    with db.transaction() as tx:
+        season_id = uuid.uuid4()
+        insert_row(
+            tx,
+            "seasons",
+            {
+                "id": season_id,
+                "state": "PROPOSED",
+                "title_th": "v3",
+                "title_en": "v3",
+                "approved_scope_hash": canonical_hash(season_scope()),
+                "workflow_version": "v3",
+            },
+        )
+        insert_row(
+            tx,
+            "season_tracks",
+            {
+                "id": uuid.uuid4(),
+                "season_id": season_id,
+                "planning_state": "PLANNED",
+                "release_state": "NOT_SCHEDULED",
+            },
+        )
+        from microdrama.testing.seed import seed_episode
+
+        source_id = seed_episode(tx, season_id, number=1)
+        dest_id = seed_episode(tx, season_id, number=2)
+        for episode_id in (source_id, dest_id):
+            insert_row(
+                tx,
+                "episode_tracks",
+                {
+                    "id": uuid.uuid4(),
+                    "episode_id": episode_id,
+                    "production_state": "PLANNED",
+                    "release_state": "UNSCHEDULED",
+                },
+            )
+        world.budget.open_episode_account(
+            tx, season_id=season_id, episode_id=source_id, policy=CostPolicy()
+        )
+        world.budget.open_episode_account(
+            tx, season_id=season_id, episode_id=dest_id, policy=CostPolicy()
+        )
+    handle = world.leases.claim(
+        PodLeaseClaimRequest(
+            episode_id=source_id,
+            semantic_key=f"pod.lease:{source_id}:a1v2-transfer",
+            gpu_type="FAKE-GPU-24GB",
+            host_ram_gb=32,
+        )
+    )
+    lease_id = handle.lease.lease_id
+    world.leases.ensure_pod(lease_id)
+
+    # Park the FINAL transfer transaction at its admission guard (the budget
+    # reserve's guard lives in budget.service and is not patched).
+    real_guard = leases_module.v3_lease_admission_guard
+    guard_entered = threading.Event()
+    guard_release = threading.Event()
+
+    def parked_guard(tx, **kwargs):
+        guard_entered.set()
+        assert guard_release.wait(timeout=10)
+        return real_guard(tx, **kwargs)
+
+    monkeypatch.setattr(leases_module, "v3_lease_admission_guard", parked_guard)
+
+    transfer_errors: list[Exception] = []
+
+    def do_transfer() -> None:
+        try:
+            world.leases.transfer(
+                lease_id,
+                to_episode_id=dest_id,
+                to_semantic_key=f"pod.lease:{dest_id}:a1v2-transfer",
+            )
+        except Exception as exc:  # noqa: BLE001
+            transfer_errors.append(exc)
+
+    transferrer = threading.Thread(target=do_transfer)
+    transferrer.start()
+    assert guard_entered.wait(timeout=15)  # the final tx starts taking locks now
+
+    with _connect(db_dsn) as conn:
+        with conn.transaction():
+            # Take the destination track in §6 order, then the old lease: while the
+            # parked transfer waits for the track it must hold NO lease lock (the
+            # pre-fix order held the lease here and deadlocked this probe).
+            conn.execute(
+                "SELECT id FROM season_tracks WHERE season_id = %s FOR UPDATE",
+                (season_id,),
+            )
+            conn.execute(
+                "SELECT id FROM episode_tracks WHERE episode_id = %s FOR UPDATE",
+                (dest_id,),
+            )
+            conn.execute("SELECT id FROM pod_leases WHERE id = %s FOR UPDATE", (lease_id,))
+
+    guard_release.set()
+    transferrer.join(timeout=15)
+    monkeypatch.undo()
+    assert transfer_errors == [], transfer_errors
+    with db.transaction(readonly=True) as tx:
+        assert (
+            tx.fetchval("SELECT lease_state FROM pod_leases WHERE id = %s", (lease_id,))
+            == "RELEASED"
+        )
+        assert (
+            tx.fetchval(
+                "SELECT count(*) FROM pod_leases WHERE owner_episode_id = %s "
+                "AND lease_state = 'ACTIVE'",
+                (dest_id,),
+            )
+            == 1
+        )

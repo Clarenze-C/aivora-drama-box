@@ -1077,12 +1077,21 @@ class LeaseService:
         """Bind the provider pod id to the lease immediately after create (T031
         defect 7). Idempotent; refuses a binding to a different pod."""
         with self._db.transaction() as tx:
-            row = tx.fetchone("SELECT * FROM pod_leases WHERE id = %s FOR UPDATE", (lease_id,))
-            if row is None:
+            # A1V-2 (§9 lock order): read the immutable scope identifier without
+            # locking, take the scope's track locks through the admission guard
+            # FIRST, then lock the leaf lease row and revalidate — never the
+            # lease row before the track.
+            scope = tx.fetchone(
+                "SELECT owner_episode_id FROM pod_leases WHERE id = %s", (lease_id,)
+            )
+            if scope is None:
                 raise NotFound("pod lease not found", lease_id=str(lease_id))
             # A1 §8 (N1R3-3): the pod-binding transaction reacquires the scope lock
             # and re-checks admission before its write.
-            v3_lease_admission_guard(tx, episode_id=row["owner_episode_id"])
+            v3_lease_admission_guard(tx, episode_id=scope["owner_episode_id"])
+            row = tx.fetchone("SELECT * FROM pod_leases WHERE id = %s FOR UPDATE", (lease_id,))
+            if row is None:
+                raise NotFound("pod lease not found", lease_id=str(lease_id))
             if row["pod_id"] == pod_id:
                 return
             if row["pod_id"] is not None:
@@ -1143,12 +1152,19 @@ class LeaseService:
     def _activate(self, lease_id: UUID, pod: PodInfo) -> None:
         now = self._now()
         with self._db.transaction() as tx:
-            row = tx.fetchone("SELECT * FROM pod_leases WHERE id = %s FOR UPDATE", (lease_id,))
-            if row is None:
+            # A1V-2 (§9 lock order): scope identifier read without locking, the
+            # admission guard's ordered track locks FIRST, then the leaf lease row.
+            scope = tx.fetchone(
+                "SELECT owner_episode_id FROM pod_leases WHERE id = %s", (lease_id,)
+            )
+            if scope is None:
                 raise NotFound("pod lease not found", lease_id=str(lease_id))
             # A1 §8 (N1R3-3): the activation transaction reacquires the scope lock
             # and re-checks admission before its write.
-            v3_lease_admission_guard(tx, episode_id=row["owner_episode_id"])
+            v3_lease_admission_guard(tx, episode_id=scope["owner_episode_id"])
+            row = tx.fetchone("SELECT * FROM pod_leases WHERE id = %s FOR UPDATE", (lease_id,))
+            if row is None:
+                raise NotFound("pod lease not found", lease_id=str(lease_id))
             if row["lease_state"] not in LIVE_LEASE_STATES:
                 raise Conflict(
                     "lease is not live", lease_id=str(lease_id), state=row["lease_state"]
@@ -1563,16 +1579,17 @@ class LeaseService:
         new_token = client_token_for(to_semantic_key)
         new_id = self._new_id()
         with self._db.transaction() as tx:
+            # A1V-2 (§9 lock order): the DESTINATION scope's track locks come FIRST
+            # (the admission guard takes them in §6 order and re-checks the gate
+            # predicate); the old lease row is locked and revalidated AFTER them —
+            # never the leaf before the track.
+            v3_lease_admission_guard(tx, episode_id=to_episode_id)
             old = tx.fetchone("SELECT * FROM pod_leases WHERE id = %s FOR UPDATE", (lease_id,))
             assert old is not None
             if old["lease_state"] != LeaseState.ACTIVE.value:
                 raise Conflict(
                     "lease is no longer ACTIVE", lease_id=str(lease_id), state=old["lease_state"]
                 )
-            # A1 §8 (N1R-8): the final transfer transaction takes the DESTINATION
-            # scope's track lock first and re-checks the activation predicate before
-            # the release + new-lease insert.
-            v3_lease_admission_guard(tx, episode_id=to_episode_id)
             update_with_revision(
                 tx,
                 "pod_leases",

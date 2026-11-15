@@ -334,19 +334,38 @@ class TrackService:
         (N1-5). Idempotent through gate_activation_events' UNIQUE(activation_id)."""
         instant = now or self._clock.now()
         correlation = correlation_id or self._ids.new_id()
+        # A1V-2 (§9 lock order): the activation's scope identifiers are immutable
+        # (N1-5) — read them WITHOUT locking, acquire the ordered track locks
+        # (§6 #2: season, then #3: episode/extension), and only then lock the leaf
+        # activation row and revalidate it. Decision transactions insert
+        # gate_activation_events (FK locks on this row) while holding the track
+        # locks — locking the activation first inverts that order.
+        scope = tx.fetchone(
+            "SELECT season_id, episode_id, extension_id FROM gate_activations WHERE id = %s",
+            (activation_id,),
+        )
+        if scope is None:
+            raise NotFound(f"activation {activation_id} not found")
+        _lock_season_track(tx, scope["season_id"])
+        if scope["extension_id"] is not None:
+            locked_extension = tx.fetchone(
+                "SELECT id FROM season_extensions WHERE id = %s FOR UPDATE",
+                (scope["extension_id"],),
+            )
+            if locked_extension is None:
+                raise NotFound(f"extension {scope['extension_id']} not found")
+        if scope["episode_id"] is not None:
+            episode_track = tx.fetchone(
+                "SELECT * FROM episode_tracks WHERE episode_id = %s FOR UPDATE",
+                (scope["episode_id"],),
+            )
+            if episode_track is None:
+                raise GateNotReady("the episode has no workflow track yet")
         activation = tx.fetchone(
             "SELECT * FROM gate_activations WHERE id = %s FOR UPDATE", (activation_id,)
         )
         if activation is None:
             raise NotFound(f"activation {activation_id} not found")
-        _lock_season_track(tx, activation["season_id"])
-        if activation["episode_id"] is not None:
-            episode_track = tx.fetchone(
-                "SELECT * FROM episode_tracks WHERE episode_id = %s FOR UPDATE",
-                (activation["episode_id"],),
-            )
-            if episode_track is None:
-                raise GateNotReady("the episode has no workflow track yet")
         already = tx.fetchval(
             "SELECT id FROM gate_activation_events WHERE activation_id = %s", (activation_id,)
         )
