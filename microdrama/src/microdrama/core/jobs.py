@@ -468,22 +468,18 @@ class JobService:
         # A payload that names its episode links the job to it, so episode-scoped recovery
         # (the outcome clearance check) sees the job even when the caller omits episode_id.
         episode_id = episode_id or getattr(payload, "episode_id", None)
+        input_hash = canonical_hash(payload)
         # A1 §2.4 (N1-9/N1R-5): the typed work scope, validated inside the caller's
-        # transaction against the RESOLVED season's workflow version.
+        # transaction against the RESOLVED season's workflow version. The episode's
+        # season is resolved WITHOUT refusing here — A1V-4: the V1 replay rule
+        # (same key + type + input hash returns the stored job) must not be
+        # preceded by ancestry refusals.
         resolved_season_id = season_id
+        episode_season = None
         if episode_id is not None:
             episode_season = tx.fetchval(
                 "SELECT season_id FROM episodes WHERE id = %s", (episode_id,)
             )
-            if (
-                season_id is not None
-                and episode_season is not None
-                and str(episode_season) != str(season_id)
-            ):
-                raise Conflict(
-                    "the episode does not belong to the named season",
-                    episode_id=str(episode_id),
-                )
             # An unresolvable episode keeps V1's exact behaviour (the job persists
             # with its episode id; the workflow check is a version check, never an
             # existence check).
@@ -494,6 +490,42 @@ class JobService:
                 "SELECT workflow_version FROM seasons WHERE id = %s", (resolved_season_id,)
             )
             is_v3 = version == "v3"
+        if not (is_v3 or track is not None):
+            # V1 scope (or unresolvable): the pre-A1 replay identity — type and
+            # input hash only, whatever explicit scope arguments the replay carries
+            # (A1V-4). A concurrent insert still lands in the post-insert
+            # comparison below, which applies the same V1 rule.
+            existing = tx.fetchone(
+                "SELECT id, job_type, input_hash FROM jobs WHERE semantic_key = %s", (key,)
+            )
+            if existing is not None:
+                if existing["job_type"] != spec.job_type or existing["input_hash"] != input_hash:
+                    raise IdempotencyConflict(
+                        "semantic key was already used for a different job or input",
+                        semantic_key=key,
+                    )
+                return EnqueueResult(job_id=existing["id"], created=False)
+        # Fresh work (or tracked/V3): the ancestry guard keeps its integrity role.
+        if (
+            episode_id is not None
+            and season_id is not None
+            and episode_season is not None
+            and str(episode_season) != str(season_id)
+        ):
+            raise Conflict(
+                "the episode does not belong to the named season",
+                episode_id=str(episode_id),
+            )
+        if is_v3 and track is None:
+            # A1V-4: work on a v3 season is TRACKED work — the fence and the
+            # track_waits projection ride the track columns. An untracked enqueue
+            # against a resolved v3 season would admit closed V1 payloads with
+            # neither; refused before any write.
+            raise WorkflowMismatch(
+                "work on a v3 season is tracked work; supply the track, logical "
+                "work id and content fence (v3 job types ship with their phases)",
+                expected="v3",
+            )
         if track is not None:
             if track not in ("planning", "production", "release"):
                 raise SchemaInvalid("track must be planning, production or release")
@@ -552,7 +584,6 @@ class JobService:
                 raise SchemaInvalid(
                     "a tracked job's payload carries its expected_content_revision fence"
                 )
-        input_hash = canonical_hash(payload)
         job_id = self._ids.new_id()
 
         inserted = tx.fetchone(

@@ -16,7 +16,6 @@ import pytest
 from microdrama.contracts.enums import ApprovalAction, GateType
 from microdrama.contracts.errors import (
     GateNotReady,
-    IdempotencyConflict,
     InvalidTransition,
     NotAvailable,
     StaleRevision,
@@ -638,56 +637,94 @@ def test_a2_a3_b_gated_commands_refuse_without_writes(db, world) -> None:
 # --- the enqueue replay identity (N1R-5/N1R3-4) ------------------------------------------------------
 
 
-def test_v3_replay_with_a_different_work_scope_conflicts(db, world) -> None:
-    """The complete work-scope comparison applies to resolved V3 work (N1R3-4's
-    parenthetical: track set / resolved season 'v3') — exercised here through the
-    resolved-season arm, since A1 ships no V3 job types whose closed payload models
-    could carry a tracked job's expected_content_revision fence (that refusal is
-    asserted below)."""
+# --- A1V-4 (fix round 1): the enqueue boundary follows the resolved workflow ---------------------
+
+
+def test_a1v4_untracked_work_on_a_v3_season_is_refused(db, world) -> None:
+    """A1V-4: requiring the fence only when `track` was supplied admitted resolved
+    V3 work with a closed V1 payload — no fence, no wait projection. Work on a v3
+    season is TRACKED work; untracked enqueue is refused before any write."""
+    from microdrama.core.workflow import WorkflowMismatch
+
     scope = _seed_scope(db, world)
-    payload = SeasonStepInput(season_id=scope["season_id"], trigger="backstop")
+    with pytest.raises(WorkflowMismatch), db.transaction() as tx:
+        world.jobs.enqueue(
+            tx,
+            job_type="story.compile_season",
+            semantic_key="v1v4-untracked-v3",
+            payload=SeasonStepInput(season_id=scope["season_id"], trigger="backstop"),
+            season_id=scope["season_id"],
+        )
+    with db.transaction(readonly=True) as tx:
+        rows = tx.fetchall("SELECT id FROM jobs WHERE season_id = %s", (scope["season_id"],))
+        assert rows == []  # zero writes
+
+
+def test_a1v4_a_v1_replay_with_mismatched_explicit_scope_args_still_replays(db, world) -> None:
+    """A1V-4: the episode-ancestry Conflict ran before workflow resolution and
+    rejected V1 replays whose explicit scope arguments differ. The V1 replay rule
+    (same key + type + input hash returns the stored job) is checked first."""
+    from microdrama.contracts.errors import Conflict
+
+    season_a, season_b, episode_a = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    with db.transaction() as tx:
+        for sid in (season_a, season_b):
+            insert_row(
+                tx,
+                "seasons",
+                {
+                    "id": sid,
+                    "state": "PROPOSED",
+                    "title_th": "v1",
+                    "title_en": "v1",
+                    "approved_scope_hash": canonical_hash(season_scope()),
+                },
+            )
+        insert_row(
+            tx,
+            "episodes",
+            {
+                "id": episode_a,
+                "season_id": season_a,
+                "episode_number": 1,
+                "state": "PLANNED",
+                "approved_scope_hash": canonical_hash(season_scope()),
+            },
+        )
+    payload = SeasonStepInput(season_id=season_a, trigger="backstop")
     with db.transaction() as tx:
         first = world.jobs.enqueue(
             tx,
             job_type="story.compile_season",
-            semantic_key="v3-scope-replay-1",
+            semantic_key="a1v4-v1-replay",
             payload=payload,
-            season_id=scope["season_id"],
+            season_id=season_a,
+            episode_id=episode_a,
         )
     assert first.created
-    # The same semantic key with a DIFFERENT resolved V3 work scope conflicts.
-    with db.transaction() as tx:
-        other = uuid.uuid4()
-        insert_row(
-            tx,
-            "seasons",
-            {
-                "id": other,
-                "state": "PROPOSED",
-                "title_th": "v3b",
-                "title_en": "v3b",
-                "approved_scope_hash": canonical_hash(season_scope()),
-                "workflow_version": "v3",
-            },
-        )
-    with pytest.raises(IdempotencyConflict), db.transaction() as tx:
-        world.jobs.enqueue(
-            tx,
-            job_type="story.compile_season",
-            semantic_key="v3-scope-replay-1",
-            payload=SeasonStepInput(season_id=other, trigger="backstop"),
-            season_id=other,
-        )
-    # ...and with the SAME scope it replays.
+    # The replay names season_b while the payload's episode belongs to season_a:
+    # pre-A1 this replayed; the A1 build raised Conflict before resolution.
     with db.transaction() as tx:
         replay = world.jobs.enqueue(
             tx,
             job_type="story.compile_season",
-            semantic_key="v3-scope-replay-1",
+            semantic_key="a1v4-v1-replay",
             payload=payload,
-            season_id=scope["season_id"],
+            season_id=season_b,
+            episode_id=episode_a,
         )
     assert replay.created is False and replay.job_id == first.job_id
+    # A NEW V1 job with mismatched explicit args is still refused — the ancestry
+    # guard keeps its integrity role for fresh inserts.
+    with pytest.raises(Conflict), db.transaction() as tx:
+        world.jobs.enqueue(
+            tx,
+            job_type="story.compile_season",
+            semantic_key="a1v4-v1-fresh-mismatch",
+            payload=payload,
+            season_id=season_b,
+            episode_id=episode_a,
+        )
 
 
 def test_tracked_job_requires_its_fence_in_the_payload(db, world) -> None:

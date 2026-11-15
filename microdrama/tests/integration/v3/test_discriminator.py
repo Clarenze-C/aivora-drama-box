@@ -421,20 +421,30 @@ def test_intake_select_refuses_v3(world, v3, db: Database) -> None:
 
 
 def test_replayed_job_refuses_v3_season(world, v3) -> None:
-    from microdrama.contracts.jobs import SeasonStepInput
-
+    """A1V-4 moved the first refusal to enqueue (untracked work on a v3 season
+    never reaches the queue); the RUNTIME boundary still refuses a V1 handler job
+    that reaches the queue by any other road — seeded directly here, as its
+    reconciliation sibling is."""
+    job_id = uuid.uuid4()
     with world.db.transaction() as tx:
-        enqueued = world.jobs.enqueue(
+        insert_row(
             tx,
-            job_type="story.compile_season",
-            semantic_key=f"v3-refusal:{v3['season_id']}",
-            payload=SeasonStepInput(season_id=v3["season_id"], trigger="backstop"),
-            season_id=v3["season_id"],
+            "jobs",
+            {
+                "id": job_id,
+                "job_type": "story.compile_season",
+                "queue": "production",
+                "semantic_key": f"v3-refusal:{v3['season_id']}",
+                "input_hash": canonical_hash({"season_id": str(v3["season_id"])}),
+                "input": {"season_id": str(v3["season_id"])},
+                "status": "QUEUED",
+                "season_id": v3["season_id"],
+                "run_after": world.fakes.clock.now(),
+            },
         )
-    assert enqueued.created
     runtime = world.runtime({})
     cycle = runtime.run_cycle(now=world.fakes.clock.now())
-    refusal = [r for r in cycle.reports if r.job_id == enqueued.job_id]
+    refusal = [r for r in cycle.reports if r.job_id == job_id]
     assert refusal and refusal[0].action == "FAILED"
     assert "WORKFLOW_MISMATCH" in refusal[0].detail
 
