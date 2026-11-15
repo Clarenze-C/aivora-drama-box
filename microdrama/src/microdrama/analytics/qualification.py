@@ -45,6 +45,7 @@ from uuid import UUID
 from microdrama.contracts.catalog import EpisodeQualification, QualificationResult
 from microdrama.contracts.enums import EpisodeState, Provenance, QualificationStatus
 from microdrama.contracts.infra import Clock, IdGenerator
+from microdrama.core.workflow import require_workflow
 from microdrama.persistence.db import Database, Tx, insert_row, jsonb
 
 from .cost import effective_cost, episode_spend, published_minutes_ms, season_cost
@@ -88,6 +89,7 @@ class EpisodeFacts:
 
 
 def _episode_facts(tx: Tx, season_id: UUID) -> list[EpisodeFacts]:
+    require_workflow(tx, season_id=season_id, expected="v1")  # A1 §7 qualification
     episodes = tx.fetchall(
         "SELECT id, episode_number, state, outcome FROM episodes WHERE season_id = %s "
         "ORDER BY episode_number",

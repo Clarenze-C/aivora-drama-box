@@ -66,6 +66,7 @@ from microdrama.contracts.providers import (
     SourceSearchResult,
 )
 from microdrama.contracts.season import SeasonScope
+from microdrama.core.workflow import require_workflow
 from microdrama.persistence.db import Database, insert_row, jsonb, update_with_revision
 from microdrama.research.dedupe import DedupeConfig, cluster_comments, extract_themes
 from microdrama.research.models import (
@@ -366,6 +367,7 @@ class ResearchService:
                 )
                 if season is None:
                     raise NotFound("season not found", season_id=str(season_id))
+                require_workflow(tx, season_id=season_id, expected="v1")  # A1 §7
                 existing = tx.fetchone(
                     "SELECT * FROM research_runs WHERE season_id = %s AND semantic_key = %s",
                     (season_id, request.trigger_key),
@@ -889,7 +891,13 @@ class ResearchService:
             season = tx.fetchone(
                 "SELECT * FROM seasons WHERE id = %s FOR UPDATE", (state.season_id,)
             )
-            if season is None or season["state"] != "PROPOSED":
+            if season is None:
+                raise Conflict(
+                    "season is no longer PROPOSED; the proposal cannot be written",
+                    season_id=str(state.season_id),
+                )
+            require_workflow(tx, season_id=state.season_id, expected="v1")  # A1 §7
+            if season["state"] != "PROPOSED":
                 raise Conflict(
                     "season is no longer PROPOSED; the proposal cannot be written",
                     season_id=str(state.season_id),

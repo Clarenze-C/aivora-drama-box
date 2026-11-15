@@ -243,7 +243,14 @@ class WorkerRuntime:
                 self._finish(job, defer, now=now)
             return RunReport(job.queue, job.id, job.job_type, action, defer.error_code)
         handler = self._deployment.handlers.get(job.job_type)
-        if handler is None:
+        if self._workflow_refused(job):
+            # A1 §7: unsupported V3 execution refuses before any effect — a V3 job
+            # never runs a V1 handler (V3 job types are distinct, registered per phase).
+            outcome = Failed(
+                error_code="WORKFLOW_MISMATCH",
+                detail=f"job {job.id} belongs to a v3 season; no v1 handler may run it",
+            )
+        elif handler is None:
             outcome = Failed(
                 error_code="NO_HANDLER",
                 detail=f"deployment {self._deployment.name} has no handler for {job.job_type}",
@@ -303,6 +310,18 @@ class WorkerRuntime:
         else:
             action, detail = "EXECUTED", type(outcome).__name__
         return RunReport(job.queue, job.id, job.job_type, action, detail)
+
+    def _workflow_refused(self, job: Job) -> bool:
+        """A1 §7: a V3 job must never run a V1 handler (plain read, no lock)."""
+        from microdrama.core.workflow import season_workflow_version
+
+        if job.season_id is None and job.episode_id is None:
+            return False
+        with self._db.transaction(readonly=True) as tx:
+            version = season_workflow_version(
+                tx, season_id=job.season_id, episode_id=job.episode_id
+            )
+        return version is not None and version != "v1"
 
     def _throttle(self, job: Job) -> RetryLater | None:
         """Shared-bucket admission for bound job types; None means run."""

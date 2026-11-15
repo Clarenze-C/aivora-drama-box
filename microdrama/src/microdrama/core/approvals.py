@@ -36,6 +36,7 @@ from microdrama.contracts.season import ApprovalCommand
 from microdrama.core.auth import owner_id_in_tx, require_human_owner
 from microdrama.core.events import append_event
 from microdrama.core.hooks import ApprovalHook
+from microdrama.core.workflow import require_workflow
 from microdrama.persistence.db import Tx, insert_row, jsonb, translate_db_error
 
 _ONE_PER_REVISION = "approval_events_one_per_revision"
@@ -66,6 +67,13 @@ def record_approval_event(
     )
     if row is None:
         raise NotFound(f"{entity_type} {command.entity_id} not found")
+    # A1 §7: this recorder is the V1 approval authority — a V3 entity is refused.
+    require_workflow(
+        tx,
+        season_id=command.entity_id if entity_type == "season" else None,
+        episode_id=command.entity_id if entity_type == "episode" else None,
+        expected="v1",
+    )
     if row["revision"] != command.expected_revision:
         raise StaleRevision(
             f"{entity_type} is at revision {row['revision']}, decision was made at "

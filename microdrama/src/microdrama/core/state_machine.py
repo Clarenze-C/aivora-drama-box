@@ -52,6 +52,7 @@ from microdrama.contracts.states import (
 from microdrama.core.auth import require_human_owner, require_state_actor
 from microdrama.core.events import append_event
 from microdrama.core.hooks import TransitionGuard
+from microdrama.core.workflow import require_workflow
 from microdrama.persistence.db import Tx, update_with_revision
 
 _DETAIL_MAX = 2000
@@ -168,6 +169,8 @@ def transition_season(
     target = SeasonState(to)
     _aware(now, "now")
     row = _lock(tx, "seasons", season_id, expected_revision)
+    # A1 §7: the legacy season state machine is V1-only authority.
+    require_workflow(tx, season_id=season_id, expected="v1")
     current = SeasonState(row["state"])
     if target not in SEASON_TRANSITIONS.get(current, frozenset()):
         raise InvalidTransition(
@@ -248,6 +251,8 @@ def transition_episode(
     target = EpisodeState(to)
     _aware(now, "now")
     row = _lock(tx, "episodes", episode_id, expected_revision)
+    # A1 §7: the legacy episode state machine is V1-only authority.
+    require_workflow(tx, episode_id=episode_id, expected="v1")
     current = EpisodeState(row["state"])
     if row["outcome"] is not None:
         outcome = EpisodeOutcome(row["outcome"])
@@ -338,6 +343,8 @@ def set_episode_outcome(
     if not isinstance(detail, str) or not detail.strip() or len(detail) > _DETAIL_MAX:
         raise SchemaInvalid("outcome detail must be a non-empty string of at most 2000 characters")
     row = _lock(tx, "episodes", episode_id, expected_revision)
+    # A1 §7: the legacy episode state machine is V1-only authority.
+    require_workflow(tx, episode_id=episode_id, expected="v1")
     if row["outcome"] is not None:
         existing = EpisodeOutcome(row["outcome"])
         if existing in TERMINAL_OUTCOMES:
@@ -422,6 +429,8 @@ def clear_episode_outcome(
     if len(evidence) > _DETAIL_MAX:
         raise SchemaInvalid("evidence must be at most 2000 characters")
     row = _lock(tx, "episodes", episode_id, expected_revision)
+    # A1 §7: the legacy episode state machine is V1-only authority.
+    require_workflow(tx, episode_id=episode_id, expected="v1")
     if row["outcome"] is None:
         raise InvalidTransition("episode has no outcome to clear")
     cleared = EpisodeOutcome(row["outcome"])

@@ -28,6 +28,7 @@ from microdrama.contracts.v2 import (
     ReleaseApprovalManifest,
     verify_v2_record_hash,
 )
+from microdrama.core.workflow import require_workflow
 from microdrama.persistence.db import Tx, insert_row, jsonb, update_with_revision
 
 # Episode states in which a new release package may still be stored. From RELEASE_APPROVED on the
@@ -63,11 +64,12 @@ def store_approved_slot_metadata(tx: Tx, metadata: ApprovedSlotMetadata) -> None
     """Append immutable canonical slot metadata before Gate 2 manifest compilation."""
     verify_v2_record_hash(metadata)
     package = tx.fetchone(
-        "SELECT package_hash, body FROM release_packages WHERE id = %s",
+        "SELECT package_hash, body, episode_id FROM release_packages WHERE id = %s",
         (metadata.release_package_id,),
     )
     if package is None or package["package_hash"] != metadata.release_package_hash:
         raise Conflict("approved slot metadata names a missing or stale release package")
+    require_workflow(tx, episode_id=package["episode_id"], expected="v1")  # A1 §7 metadata
     body = ReleasePackage.model_validate(package["body"])
     expected_slot_ids = {f"slot-{plan.slot.dedupe_key}" for plan in body.release_scope}
     if metadata.slot_id not in expected_slot_ids:
@@ -97,10 +99,12 @@ def store_approved_slot_metadata(tx: Tx, metadata: ApprovedSlotMetadata) -> None
 def store_release_approval_manifest(tx: Tx, manifest: ReleaseApprovalManifest) -> None:
     """Persist the sealed manifest shown to the human reviewer before Gate 2."""
     package = tx.fetchone(
-        "SELECT package_hash FROM release_packages WHERE id = %s", (manifest.release_package_id,)
+        "SELECT package_hash, episode_id FROM release_packages WHERE id = %s",
+        (manifest.release_package_id,),
     )
     if package is None or package["package_hash"] != manifest.release_package_hash:
         raise Conflict("release manifest names a missing or stale V1 package")
+    require_workflow(tx, episode_id=package["episode_id"], expected="v1")  # A1 §7 manifest
     rows = tx.fetchall(
         "SELECT payload FROM approved_slot_metadata WHERE release_package_id = %s AND is_current",
         (manifest.release_package_id,),
@@ -248,6 +252,7 @@ def store_release_package(
     )
     if episode is None:
         raise NotFound(f"episode {package.episode_id} not found")
+    require_workflow(tx, episode_id=package.episode_id, expected="v1")  # A1 §7 package store
     if episode["season_id"] != package.season_id or episode["episode_number"] != (
         package.episode_number
     ):
@@ -315,6 +320,7 @@ def record_package_decision(
     now: datetime,
 ) -> None:
     """Bind a Gate 2 decision to the package (the database checks hashes and blockers)."""
+    require_workflow(tx, episode_id=stored.episode_id, expected="v1")  # A1 §7 decision writer
     update_with_revision(
         tx,
         "release_packages",

@@ -55,6 +55,7 @@ from microdrama.contracts.v2 import (
     SceneWardrobeAssignment,
     verify_v2_record_hash,
 )
+from microdrama.core.workflow import require_workflow
 from microdrama.persistence.db import Database
 from microdrama.review.gate_conditions import episode_findings, finding_blocks
 
@@ -528,6 +529,7 @@ class ProgressProjection:
         """The projection for one episode row (scope is the caller's duty)."""
         episode_id = episode["id"]
         with self._db.transaction(readonly=True) as tx:
+            require_workflow(tx, episode_id=episode_id, expected="v1")  # A1 §7 (N1R-10)
             jobs, job_ids = _jobs_digest(tx, episode_id)
             slots = _release_slots(tx, episode_id)
             findings = [

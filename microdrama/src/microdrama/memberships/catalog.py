@@ -47,6 +47,7 @@ from microdrama.contracts.infra import Clock, IdGenerator
 from microdrama.contracts.primitives import ScheduleInstant, ShortText
 from microdrama.contracts.providers import MembershipProvider
 from microdrama.core.events import append_event
+from microdrama.core.workflow import require_workflow
 from microdrama.persistence.db import Database, Tx, insert_row, jsonb
 
 FAKE = Provenance.FAKE_SYNTHETIC
@@ -400,6 +401,7 @@ class MembershipCatalogService:
         )
         if row is None:
             raise NotFound("episode not found", episode_id=str(episode_id))
+        require_workflow(tx, episode_id=episode_id, expected="v1")  # A1 §7 catalog
         if row["season_id"] != season_id:
             raise Conflict("episode belongs to a different season", episode_id=str(episode_id))
         if row["episode_number"] != episode_number:
@@ -412,6 +414,7 @@ class MembershipCatalogService:
     @staticmethod
     def _require_final_approval(tx: Tx, episode_id: UUID, approval_event_id: UUID) -> None:
         """Only a real Gate 2 APPROVE for THIS episode can make media 'approved'."""
+        require_workflow(tx, episode_id=episode_id, expected="v1")  # A1 §7 catalog approval
         row = tx.fetchone(
             "SELECT gate_type, action, entity_id FROM approval_events WHERE id = %s",
             (approval_event_id,),

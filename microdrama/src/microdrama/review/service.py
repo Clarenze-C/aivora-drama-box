@@ -77,6 +77,7 @@ from microdrama.core.state_machine import (
     transition_episode,
     transition_season,
 )
+from microdrama.core.workflow import require_workflow
 from microdrama.persistence.db import Database, Tx, update_with_revision
 from microdrama.review.gate_conditions import (
     ReleaseConditionsFn,
@@ -355,6 +356,10 @@ class ReviewService:
         with self._db.transaction(readonly=True) as tx:
             out: list[SeasonProposalSummary] = []
             for season in owner_season_rows(tx, principal):
+                # A1 §7: enumeration filter — a V3 season never surfaces in the
+                # V1 listing (the shared owner-access helper stays untouched).
+                if season.get("workflow_version", "v1") != "v1":
+                    continue
                 proposal = self._current_proposal(tx, season["id"])
                 if proposal is not None:
                     out.append(self._summary(tx, season, proposal))
@@ -364,6 +369,7 @@ class ReviewService:
         require_human_owner(principal)
         with self._db.transaction(readonly=True) as tx:
             require_season_access(tx, principal, season_id)
+            require_workflow(tx, season_id=season_id, expected="v1")  # A1 §7 (N1R-10)
             season = tx.fetchone("SELECT * FROM seasons WHERE id = %s", (season_id,))
             if season is None:  # pragma: no cover - require_season_access raised already
                 raise NotFound(f"season {season_id} not found")
@@ -403,6 +409,7 @@ class ReviewService:
             # Another owner's (or an unassigned legacy) season answers exactly
             # like a missing one: no private bytes, no existence signal.
             raise NotFound(f"season {season_id} not found")
+        require_workflow(tx, season_id=season_id, expected="v1")  # A1 §7 decidability
         if season["state"] != SeasonState.PROPOSED.value:
             raise InvalidTransition(
                 f"season is {season['state']}; only a PROPOSED season takes a Gate 1 decision",
@@ -577,6 +584,7 @@ class ReviewService:
         require_human_owner(principal)
         with self._db.transaction(readonly=True) as tx:
             require_episode_access(tx, principal, episode_id)
+            require_workflow(tx, episode_id=episode_id, expected="v1")  # A1 §7 (N1R-10)
             return self._finding_rows(tx, episode_id)
 
     def episode_review(self, principal: Principal, episode_id: UUID) -> EpisodeReviewView:
@@ -584,6 +592,7 @@ class ReviewService:
         require_human_owner(principal)
         with self._db.transaction() as tx:
             require_episode_access(tx, principal, episode_id)
+            require_workflow(tx, episode_id=episode_id, expected="v1")  # A1 §7 (N1R-10)
             episode, stored, blockers = self._review_state(tx, episode_id)
             package = stored.package if stored is not None else None
             manifest = (
@@ -712,6 +721,7 @@ class ReviewService:
         require_human_owner(principal)
         with self._db.transaction(readonly=True) as tx:
             episode = require_episode_access(tx, principal, episode_id)
+            require_workflow(tx, episode_id=episode_id, expected="v1")  # A1 §7 (N1R-10)
             return self._progress.episode_view(dict(episode))
 
     def season_progress(self, principal: Principal, season_id: UUID) -> SeasonProgressView:
@@ -719,6 +729,7 @@ class ReviewService:
         require_human_owner(principal)
         with self._db.transaction(readonly=True) as tx:
             require_season_access(tx, principal, season_id)
+            require_workflow(tx, season_id=season_id, expected="v1")  # A1 §7 (N1R-10)
             season = tx.fetchone("SELECT * FROM seasons WHERE id = %s", (season_id,))
             episodes = tx.fetchall(
                 "SELECT * FROM episodes WHERE season_id = %s ORDER BY episode_number, id",
@@ -743,6 +754,7 @@ class ReviewService:
         require_human_owner(principal)
         with self._db.transaction(readonly=True) as tx:
             episode = require_episode_access(tx, principal, episode_id)
+            require_workflow(tx, episode_id=episode_id, expected="v1")  # A1 §7
             return self._gate2_metadata_context(tx, dict(episode))
 
     def _gate2_metadata_context(self, tx: Tx, episode: dict[str, Any]) -> Gate2MetadataForm:
@@ -981,6 +993,7 @@ class ReviewService:
                 tx, episode["season_id"], scoped_owner_id(tx, principal)
             ):
                 raise NotFound(f"episode {episode_id} not found")
+            require_workflow(tx, episode_id=episode_id, expected="v1")  # A1 §7
             meta = self._gate2_metadata_context(tx, episode)
             policy, slots = owner_metadata_from_form(
                 form, meta, new_id=self._ids.new_id, now=self._now()
@@ -1007,6 +1020,7 @@ class ReviewService:
                 tx, episode["season_id"], scoped_owner_id(tx, principal)
             ):
                 raise NotFound(f"episode {episode_id} not found")
+            require_workflow(tx, episode_id=episode_id, expected="v1")  # A1 §7
             return self._prepare_locked_manifest(
                 tx, episode, metadata_policy=metadata_policy, slots=slots
             )
@@ -1131,6 +1145,7 @@ class ReviewService:
             tx, episode["season_id"], scoped_owner_id(tx, principal)
         ):
             raise NotFound(f"episode {episode_id} not found")
+        require_workflow(tx, episode_id=episode_id, expected="v1")  # A1 §7 decidability
         if command.expected_revision != episode["revision"]:
             raise StaleRevision(
                 f"episode is at revision {episode['revision']}, decision was made at "

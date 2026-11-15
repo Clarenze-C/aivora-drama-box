@@ -68,6 +68,7 @@ from microdrama.contracts.season import DialogueLine, Script, SeasonScope, ShotM
 from microdrama.core.events import append_event
 from microdrama.core.registry.rights import RightsRegistry
 from microdrama.core.state_machine import transition_episode
+from microdrama.core.workflow import require_workflow
 from microdrama.persistence import register_asset
 from microdrama.persistence.db import Database, Tx, insert_row, jsonb, update_with_revision
 from microdrama.references import anchors as A
@@ -214,6 +215,7 @@ class ReferencesService:
             row = IdentityLocks.current_lock_row(tx, season_id)
             if row is None:
                 return None
+            require_workflow(tx, season_id=season_id, expected="v1")  # A1 §7
             members = IdentityLocks.members(tx, row["id"])
         return LockView(
             lock_id=row["id"],
@@ -255,6 +257,7 @@ class ReferencesService:
             episode = tx.fetchone("SELECT season_id FROM episodes WHERE id = %s", (episode_id,))
             if episode is None:
                 raise NotFound("episode not found", episode_id=str(episode_id))
+            require_workflow(tx, episode_id=episode_id, expected="v1")  # A1 §7 review marking
             return mark_reviewed(
                 tx,
                 season_id=episode["season_id"],
@@ -275,6 +278,7 @@ class ReferencesService:
             episode = tx.fetchone("SELECT season_id FROM episodes WHERE id = %s", (episode_id,))
             if episode is None:
                 raise NotFound("episode not found", episode_id=str(episode_id))
+            require_workflow(tx, episode_id=episode_id, expected="v1")  # A1 §7 cast package
             rows = tx.fetchall(
                 "SELECT asset_id FROM reference_versions WHERE season_id = %s "
                 "AND state = ANY(%s) ORDER BY asset_id",
@@ -288,6 +292,7 @@ class ReferencesService:
             episode = tx.fetchone("SELECT * FROM episodes WHERE id = %s FOR UPDATE", (episode_id,))
             if episode is None:
                 raise NotFound("episode not found", episode_id=str(episode_id))
+            require_workflow(tx, episode_id=episode_id, expected="v1")  # A1 §7 attachment
             if episode["identity_lock_id"] is not None:
                 return episode["identity_lock_id"]
             lock = IdentityLocks.current_lock_row(tx, episode["season_id"])
@@ -319,6 +324,7 @@ class ReferencesService:
             episode = tx.fetchone("SELECT * FROM episodes WHERE id = %s", (episode_id,))
             if episode is None:
                 raise NotFound("episode not found", episode_id=str(episode_id))
+            require_workflow(tx, episode_id=episode_id, expected="v1")  # A1 §7 render gate
             # The lock gate comes FIRST: a later episode without the lock has no valid
             # manifest at all (the frozen contract refuses one), so the typed refusal
             # must never surface as a missing manifest.
@@ -422,6 +428,7 @@ class ReferencesService:
             episode = tx.fetchone("SELECT * FROM episodes WHERE id = %s FOR UPDATE", (episode_id,))
             if episode is None:
                 raise NotFound("episode not found", episode_id=str(episode_id))
+            require_workflow(tx, episode_id=episode_id, expected="v1")  # A1 §7 claim
             if episode["outcome"] is not None:
                 raise InvalidTransition(
                     f"episode carries outcome {episode['outcome']}", outcome=episode["outcome"]
@@ -1087,6 +1094,7 @@ class ReferencesService:
             )
             if episode is None:
                 raise NotFound("episode vanished during references preparation")
+            require_workflow(tx, episode_id=claim.episode_id, expected="v1")  # A1 §7 persist
             if episode["correlation_id"] != claim.claim_token:
                 raise Conflict("the references claim was taken over by another step")
             script_version = int(
@@ -1441,6 +1449,7 @@ class ReferencesService:
             episode = tx.fetchone("SELECT * FROM episodes WHERE id = %s FOR UPDATE", (episode_id,))
             if episode is None:
                 raise NotFound("episode not found", episode_id=str(episode_id))
+            require_workflow(tx, episode_id=episode_id, expected="v1")  # A1 §7 change claim
             if episode["state"] not in _CHANGEABLE_STATES:
                 raise InvalidTransition(
                     f"episode is {episode['state']}; an explicit reference change needs a "

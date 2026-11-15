@@ -89,6 +89,7 @@ from microdrama.contracts.season import Script
 from microdrama.core.events import append_event
 from microdrama.core.jobs import JobService
 from microdrama.core.state_machine import transition_episode
+from microdrama.core.workflow import require_workflow
 from microdrama.editing.captions import track_body_hash
 from microdrama.editing.edl import caption_track_id_for
 from microdrama.persistence.db import Database, Tx, insert_row, jsonb, update_with_revision
@@ -410,6 +411,8 @@ class RepairService:
         row = self._row("SELECT * FROM episodes WHERE id = %s", (episode_id,))
         if row is None:
             raise NotFound("episode not found", episode_id=str(episode_id))
+        with self._db.transaction(readonly=True) as tx:
+            require_workflow(tx, episode_id=episode_id, expected="v1")  # A1 §7 repairs
         return row
 
     def _script(self, episode_id: UUID) -> Script:
@@ -1159,6 +1162,7 @@ class RepairService:
         """
         resolved: int = 0
         with self._db.transaction() as tx:
+            require_workflow(tx, episode_id=episode_id, expected="v1")  # A1 §7
             plans = tx.fetchall(
                 "SELECT body FROM repair_plans WHERE episode_id = %s "
                 "AND trigger = 'QA_FINDING' AND status IN ('COMPLETED', 'FAILED')",
@@ -1435,6 +1439,7 @@ class RepairService:
         )
         if episode is None:
             raise NotFound("episode vanished during repair execution")
+        require_workflow(tx, episode_id=plan.episode_id, expected="v1")  # A1 §7 reopen
         self._supersede_open_packages(tx, plan.episode_id)
         job = self._jobs.enqueue(
             tx,

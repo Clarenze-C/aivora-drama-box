@@ -231,8 +231,10 @@ def prepare_and_store_package(
     from microdrama.contracts.enums import EpisodeState, PrincipalKind
     from microdrama.contracts.principals import Principal
     from microdrama.core.state_machine import transition_episode
+    from microdrama.core.workflow import require_workflow
 
     with world.db.transaction() as tx:
+        require_workflow(tx, season_id=season_id, expected="v1")  # A1 §7 packaging
         version_row = tx.fetchone(
             "SELECT max(version) AS v FROM release_packages WHERE episode_id = %s",
             (episode_id,),

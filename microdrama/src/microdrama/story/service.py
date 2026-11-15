@@ -67,6 +67,7 @@ from microdrama.contracts.providers import LLMProvider, LLMRequest, LLMResponse
 from microdrama.contracts.season import Script, SeasonScope, ShotManifest
 from microdrama.core.events import append_event
 from microdrama.core.state_machine import transition_episode
+from microdrama.core.workflow import require_workflow
 from microdrama.persistence.db import Database, Tx, insert_row, jsonb, update_with_revision
 from microdrama.story.compiler import compile_episode
 from microdrama.story.critics import check_draft
@@ -483,6 +484,7 @@ class StoryService:
             season = tx.fetchone("SELECT * FROM seasons WHERE id = %s FOR UPDATE", (season_id,))
             if season is None:
                 raise NotFound("season not found", season_id=str(season_id))
+            require_workflow(tx, season_id=season_id, expected="v1")  # A1 §7
             if season["state"] == "PROPOSED":
                 raise InvalidTransition(
                     "season is PROPOSED; the bible compiles only an approved scope",
@@ -749,6 +751,7 @@ class StoryService:
             )
             if season is None:
                 raise NotFound("season not found", season_id=str(episode["season_id"]))
+            require_workflow(tx, episode_id=episode_id, expected="v1")  # A1 §7 claim
             if episode["state"] not in ("PLANNED", "SCRIPTING"):
                 raise InvalidTransition(
                     f"episode is {episode['state']}; story writing needs PLANNED or SCRIPTING",
@@ -923,6 +926,7 @@ class StoryService:
             )
             if row is None:
                 raise NotFound("episode not found", episode_id=str(episode_id))
+            require_workflow(tx, episode_id=episode_id, expected="v1")  # A1 §7 recovery
             current = tx.fetchone(
                 "SELECT 1 FROM scripts WHERE episode_id = %s AND status = 'CURRENT' LIMIT 1",
                 (episode_id,),
@@ -1336,6 +1340,7 @@ class StoryService:
             )
             if episode is None:
                 raise NotFound("episode vanished during writing", episode_id=str(state.episode_id))
+            require_workflow(tx, episode_id=state.episode_id, expected="v1")  # A1 §7 persist
             if episode["state"] != "SCRIPTING":
                 raise Conflict(
                     f"episode moved to {episode['state']} while the writer ran; the "

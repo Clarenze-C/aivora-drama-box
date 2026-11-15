@@ -29,6 +29,7 @@ from uuid import UUID, uuid4
 from microdrama.contracts.enums import ApprovalAction, GateType
 from microdrama.contracts.jobs import EpisodeStepInput, PlatformPostRef, SeasonStepInput
 from microdrama.contracts.season import ApprovalCommand
+from microdrama.core.workflow import require_workflow
 from microdrama.persistence.db import insert_row
 from microdrama.review.scope import link_season_creator
 
@@ -299,6 +300,7 @@ class MockPipelineRunner:
         )
         episode_id = uuid4()
         with self.world.db.transaction() as tx:
+            require_workflow(tx, season_id=season_id, expected="v1")  # A1 §7 episode creation
             insert_row(
                 tx,
                 "episodes",

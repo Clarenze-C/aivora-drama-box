@@ -32,6 +32,7 @@ from microdrama.contracts.principals import Principal
 from microdrama.contracts.release import ReleasePackage, ReleaseSlotPlan
 from microdrama.core.events import append_event
 from microdrama.core.state_machine import transition_episode
+from microdrama.core.workflow import require_workflow
 from microdrama.persistence.db import Tx, insert_row, jsonb
 
 SCHEDULED_STATE = "SCHEDULED"
@@ -133,6 +134,7 @@ def schedule_release(
     )
     if episode is None:
         raise NotFound(f"episode {episode_id} not found")
+    require_workflow(tx, episode_id=episode_id, expected="v1")  # A1 §7 scheduling
     package_row = _approved_package(tx, episode_id)
     package = ReleasePackage.model_validate(package_row["body"])
     validate_scope_dag(package.release_scope)

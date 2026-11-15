@@ -22,6 +22,7 @@ from microdrama.contracts.errors import Conflict, NotFound, SchemaInvalid
 from microdrama.contracts.hashing import canonical_hash
 from microdrama.contracts.release import PostMetadata
 from microdrama.contracts.v2 import ApprovedSlotMetadata, ReleaseApprovalManifest
+from microdrama.core.workflow import require_workflow
 from microdrama.persistence.db import Tx, insert_row, update_with_revision
 from microdrama.publishing.slots import POST_NAMESPACE
 
@@ -174,6 +175,7 @@ def approved_live_binding(
     tx: Tx, *, post: dict[str, Any], approval_event_id: UUID
 ) -> tuple[ReleaseApprovalManifest, ApprovedSlotMetadata]:
     """Load exact V2 approval and current canonical metadata for a live slot."""
+    require_workflow(tx, episode_id=post["episode_id"], expected="v1")  # A1 §7 live binding
     event = tx.fetchone(
         "SELECT release_manifest_hash FROM approval_events WHERE id = %s "
         "AND entity_type = 'episode' AND entity_id = %s AND action = 'APPROVE'",

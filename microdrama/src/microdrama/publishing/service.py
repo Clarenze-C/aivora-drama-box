@@ -72,6 +72,7 @@ from microdrama.contracts.states import RELEASE_TRANSITIONS
 from microdrama.core import provider_ops
 from microdrama.core.events import append_event
 from microdrama.core.state_machine import transition_episode
+from microdrama.core.workflow import require_workflow
 from microdrama.persistence import Database
 from microdrama.persistence.db import Tx, update_with_revision
 from microdrama.publishing import metadata as meta
@@ -351,6 +352,7 @@ class PublishingService:
         state = ReleaseState(row["state"])
         if state not in (ReleaseState.SCHEDULED, ReleaseState.RETRY_WAIT, ReleaseState.SUBMITTED):
             raise Conflict(f"slot is {state.value}; it cannot be submitted", state=state.value)
+        require_workflow(tx, episode_id=row["episode_id"], expected="v1")  # A1 §7 submit
         episode = tx.fetchone("SELECT state FROM episodes WHERE id = %s", (row["episode_id"],))
         # Optional slots (promo cuts, hooks) keep publishing through PUBLISHED_VERIFIED and
         # MANAGED — the content waterfall runs for weeks after the hub post. The gate
@@ -777,6 +779,8 @@ class PublishingService:
         episode = tx.fetchone(
             "SELECT state, revision FROM episodes WHERE id = %s FOR UPDATE", (episode_id,)
         )
+        if episode is not None:
+            require_workflow(tx, episode_id=episode_id, expected="v1")  # A1 §7
         if episode is not None and EpisodeState(episode["state"]) is EpisodeState.SCHEDULED:
             transition_episode(
                 tx,
@@ -798,6 +802,7 @@ class PublishingService:
             state = ReleaseState(row["state"])
             if state not in (ReleaseState.SUBMITTED, ReleaseState.PROCESSING):
                 raise Conflict(f"slot is {state.value}; nothing to poll")
+            require_workflow(tx, episode_id=row["episode_id"], expected="v1")  # A1 §7 poll
             if row["external_id"] is None:
                 raise Conflict("slot has no external id; reconcile it first")
             command = self._command_for_post(tx, row)
@@ -905,6 +910,7 @@ class PublishingService:
         )
         if episode is None:
             return
+        require_workflow(tx, episode_id=episode_id, expected="v1")  # A1 §7 completion
         state = EpisodeState(episode["state"])
         if state is EpisodeState.SCHEDULED:
             # A slot adopted+verified through reconciliation may complete the release
@@ -956,6 +962,7 @@ class PublishingService:
                 ReleaseState.PROCESSING,
             ):
                 raise Conflict(f"slot is {state.value}; nothing to reconcile")
+            require_workflow(tx, episode_id=row["episode_id"], expected="v1")  # A1 §7 reconcile
             op_row = self._operation_row(tx, row)
             if op_row is not None and not provider_ops.needs_reconcile(
                 _as_operation(op_row), now=now
@@ -1047,6 +1054,7 @@ class PublishingService:
         now = self._now()
         with self._db.transaction() as tx:
             row = self._lock_post(tx, post_id)
+            require_workflow(tx, episode_id=row["episode_id"], expected="v1")  # A1 §7 cancel
             if row["external_id"] is not None:
                 raise PolicyDenied(
                     "post is live at the provider; use management actions, not cancel",
@@ -1062,6 +1070,7 @@ class PublishingService:
         now = self._now()
         with self._db.transaction() as tx:
             row = self._lock_post(tx, post_id)
+            require_workflow(tx, episode_id=row["episode_id"], expected="v1")  # A1 §7 retry
             if ReleaseState(row["state"]) is not ReleaseState.HELD:
                 raise Conflict("only a HELD slot can be retried")
             self._check_capability(tx, row, now=now)  # HeldSlot while the blocker stands
@@ -1077,6 +1086,7 @@ class PublishingService:
             )
             if episode is None:
                 raise NotFound(f"episode {episode_id} not found")
+            require_workflow(tx, episode_id=episode_id, expected="v1")  # A1 §7 (N1R-10)
             rows = tx.fetchall(
                 "SELECT id, release_slot, platform, required, state, blocker, external_id, "
                 "last_error_code, depends_on FROM platform_posts WHERE episode_id = %s "

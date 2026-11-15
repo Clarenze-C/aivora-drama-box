@@ -33,6 +33,7 @@ from typing import Any
 from uuid import uuid4
 
 from microdrama.contracts.jobs import EpisodeStepInput, SeasonStepInput
+from microdrama.core.workflow import require_workflow
 from microdrama.persistence.db import Tx
 
 
@@ -169,7 +170,8 @@ class TriggerScheduler:
     def _w01_research(self, now: datetime, report: FireReport) -> None:
         with self.world.db.transaction(readonly=True) as tx:
             seasons = tx.fetchall(
-                "SELECT id FROM seasons WHERE state = 'PROPOSED' ORDER BY created_at"
+                "SELECT id FROM seasons WHERE state = 'PROPOSED' "
+                "AND workflow_version = 'v1' ORDER BY created_at"
             )
         for season in seasons:
             self._enqueue(
@@ -184,7 +186,8 @@ class TriggerScheduler:
         with self.world.db.transaction(readonly=True) as tx:
             seasons = tx.fetchall(
                 "SELECT s.id, s.approved_scope_version FROM seasons s "
-                "WHERE s.state = 'SEASON_APPROVED' AND NOT EXISTS ("
+                "WHERE s.state = 'SEASON_APPROVED' AND s.workflow_version = 'v1' "
+                "AND NOT EXISTS ("
                 "  SELECT 1 FROM canon_versions c WHERE c.season_id = s.id AND c.kind = 'PLANNED')"
             )
         for season in seasons:
@@ -211,12 +214,14 @@ class TriggerScheduler:
             seasons = tx.fetchall(
                 "SELECT s.id, s.approved_scope_hash, p.scope FROM seasons s "
                 "JOIN season_proposals p ON p.season_id = s.id AND p.status = 'APPROVED' "
-                "WHERE s.state = 'SEASON_APPROVED' ORDER BY s.created_at"
+                "WHERE s.state = 'SEASON_APPROVED' AND s.workflow_version = 'v1' "
+                "ORDER BY s.created_at"
             )
         created = 0
         for season in seasons:
             scope = SeasonScope.model_validate(season["scope"])
             with self.world.db.transaction() as tx:
+                require_workflow(tx, season_id=season["id"], expected="v1")  # A1 §7 insert
                 count = int(
                     tx.fetchval(
                         "SELECT count(*) FROM episodes WHERE season_id = %s", (season["id"],)
@@ -244,6 +249,7 @@ class TriggerScheduler:
             episodes = tx.fetchall(
                 "SELECT e.id FROM episodes e JOIN seasons s ON s.id = e.season_id "
                 "WHERE e.state = 'PLANNED' AND s.state = 'SEASON_APPROVED' "
+                "AND s.workflow_version = 'v1' "
                 "AND EXISTS (SELECT 1 FROM canon_versions c "
                 "  WHERE c.season_id = s.id AND c.kind = 'PLANNED') "
                 # IMP-01: later episodes wait for the episode-one identity lock —
@@ -263,7 +269,9 @@ class TriggerScheduler:
     def _w04_references(self, now: datetime, report: FireReport) -> None:
         with self.world.db.transaction(readonly=True) as tx:
             episodes = tx.fetchall(
-                "SELECT e.id FROM episodes e WHERE e.state IN ('SCRIPTING', 'REFERENCES') "
+                "SELECT e.id FROM episodes e JOIN seasons sn ON sn.id = e.season_id "
+                "WHERE e.state IN ('SCRIPTING', 'REFERENCES') "
+                "AND sn.workflow_version = 'v1' "
                 "AND EXISTS (SELECT 1 FROM scripts s WHERE s.episode_id = e.id "
                 "  AND s.status = 'CURRENT')"
             )
@@ -287,7 +295,9 @@ class TriggerScheduler:
 
         with self.world.db.transaction(readonly=True) as tx:
             candidates = tx.fetchall(
-                "SELECT e.id FROM episodes e WHERE e.state = 'RENDERING' AND NOT EXISTS ("
+                "SELECT e.id FROM episodes e JOIN seasons sn ON sn.id = e.season_id "
+                "WHERE e.state = 'RENDERING' AND sn.workflow_version = 'v1' "
+                "AND NOT EXISTS ("
                 "  SELECT 1 FROM edit_manifests m WHERE m.episode_id = e.id "
                 "  AND m.variant_key = 'main')"
             )
@@ -307,7 +317,8 @@ class TriggerScheduler:
                 assemble.append(row)
         with self.world.db.transaction(readonly=True) as tx:
             variants = tx.fetchall(
-                "SELECT e.id FROM episodes e WHERE e.state = 'AI_REVIEW' AND EXISTS ("
+                "SELECT e.id FROM episodes e JOIN seasons sn ON sn.id = e.season_id "
+                "WHERE e.state = 'AI_REVIEW' AND sn.workflow_version = 'v1' AND EXISTS ("
                 "  SELECT 1 FROM edit_manifests m WHERE m.episode_id = e.id "
                 "  AND m.variant_key = 'main' AND m.output_asset_id IS NOT NULL)"
                 " AND NOT EXISTS (SELECT 1 FROM edit_manifests m2 "
@@ -345,7 +356,8 @@ class TriggerScheduler:
             technical = tx.fetchall(
                 "SELECT e.id, "
                 "(SELECT max(a.created_at) FROM assets a WHERE a.episode_id = e.id) AS media_at "
-                "FROM episodes e WHERE e.state = 'AI_REVIEW' AND EXISTS ("
+                "FROM episodes e JOIN seasons sn ON sn.id = e.season_id "
+                "WHERE e.state = 'AI_REVIEW' AND sn.workflow_version = 'v1' AND EXISTS ("
                 "  SELECT 1 FROM edit_manifests m WHERE m.episode_id = e.id "
                 "  AND m.variant_key = 'main' AND m.output_asset_id IS NOT NULL) "
                 "AND NOT EXISTS ("
@@ -367,11 +379,12 @@ class TriggerScheduler:
         with self.world.db.transaction(readonly=True) as tx:
             observe = tx.fetchall(
                 "SELECT e.id, m.output_asset_id FROM episodes e "
+                "JOIN seasons sn ON sn.id = e.season_id "
                 "JOIN LATERAL (SELECT m2.output_asset_id FROM edit_manifests m2 "
                 "  WHERE m2.episode_id = e.id AND m2.variant_key = 'main' "
                 "  AND m2.output_asset_id IS NOT NULL "
                 "  ORDER BY m2.version DESC LIMIT 1) m ON true "
-                "WHERE e.state = 'AI_REVIEW' "
+                "WHERE e.state = 'AI_REVIEW' AND sn.workflow_version = 'v1' "
                 "AND EXISTS (SELECT 1 FROM jobs j WHERE j.episode_id = e.id "
                 "  AND j.job_type = 'qa.technical' AND j.status = 'SUCCEEDED')"
             )
@@ -405,9 +418,10 @@ class TriggerScheduler:
         with self.world.db.transaction(readonly=True) as tx:
             compare = tx.fetchall(
                 "SELECT e.id, o.id AS observation_id, o.report_sha256 FROM episodes e "
+                "JOIN seasons sn ON sn.id = e.season_id "
                 "JOIN LATERAL (SELECT o2.id, o2.report_sha256 FROM qa_observations o2 "
                 "  WHERE o2.episode_id = e.id ORDER BY o2.frozen_at DESC LIMIT 1) o ON true "
-                "WHERE e.state = 'AI_REVIEW' AND NOT EXISTS ("
+                "WHERE e.state = 'AI_REVIEW' AND sn.workflow_version = 'v1' AND NOT EXISTS ("
                 "  SELECT 1 FROM qa_findings f WHERE f.observation_id = o.id)"
             )
         for episode in compare:
@@ -429,7 +443,9 @@ class TriggerScheduler:
             repairable = tx.fetchall(
                 "SELECT e.id, (SELECT max(f.qa_cycle) FROM qa_findings f "
                 "  WHERE f.episode_id = e.id) AS cycle FROM episodes e "
-                "WHERE e.state IN ('SCRIPTING', 'REFERENCES', 'RENDERING', 'ASSEMBLING', "
+                "JOIN seasons sn ON sn.id = e.season_id "
+                "WHERE sn.workflow_version = 'v1' "
+                "AND e.state IN ('SCRIPTING', 'REFERENCES', 'RENDERING', 'ASSEMBLING', "
                 "  'AI_REVIEW', 'AWAITING_FINAL_REVIEW') "
                 "AND EXISTS (SELECT 1 FROM qa_findings f WHERE f.episode_id = e.id "
                 "  AND f.outcome = 'REPAIRABLE' AND f.resolution = 'OPEN')"
@@ -455,7 +471,8 @@ class TriggerScheduler:
         # --- Package: clean evidence, one open package at a time -------------------------
         with self.world.db.transaction(readonly=True) as tx:
             packaged = tx.fetchall(
-                "SELECT e.id FROM episodes e WHERE e.state = 'AI_REVIEW' AND EXISTS ("
+                "SELECT e.id FROM episodes e JOIN seasons sn ON sn.id = e.season_id "
+                "WHERE e.state = 'AI_REVIEW' AND sn.workflow_version = 'v1' AND EXISTS ("
                 "  SELECT 1 FROM edit_manifests m WHERE m.episode_id = e.id "
                 "  AND m.variant_key = 'main' AND m.output_asset_id IS NOT NULL) "
                 "AND NOT EXISTS (SELECT 1 FROM qa_findings f WHERE f.episode_id = e.id "
@@ -555,6 +572,8 @@ class TriggerScheduler:
             # W07 package stage uses; the service stays the sole authority.
             posts = tx.fetchall(
                 "SELECT p.* FROM platform_posts p "
+                "JOIN episodes pe ON pe.id = p.episode_id "
+                "JOIN seasons ps ON ps.id = pe.season_id AND ps.workflow_version = 'v1' "
                 "LEFT JOIN provider_operations po ON po.id = p.provider_operation_id "
                 "WHERE (p.state = 'SCHEDULED' OR (p.state = 'SUBMITTED' "
                 "  AND p.external_id IS NULL AND po.state = 'PENDING_SUBMIT' "
@@ -635,8 +654,11 @@ class TriggerScheduler:
             # row needs a poll job exactly like a SUBMITTED one. A slot without
             # an external id cannot be polled — its ambiguity is reconcile work.
             posts = tx.fetchall(
-                "SELECT id FROM platform_posts WHERE state IN ('SUBMITTED', 'PROCESSING') "
-                "AND external_id IS NOT NULL AND updated_at <= %s ORDER BY updated_at",
+                "SELECT p.id FROM platform_posts p "
+                "JOIN episodes pe ON pe.id = p.episode_id "
+                "JOIN seasons ps ON ps.id = pe.season_id AND ps.workflow_version = 'v1' "
+                "WHERE p.state IN ('SUBMITTED', 'PROCESSING') "
+                "AND p.external_id IS NOT NULL AND p.updated_at <= %s ORDER BY p.updated_at",
                 (now,),
             )
             # F01: an ambiguous submit (crash between sent and recorded, an
@@ -647,6 +669,8 @@ class TriggerScheduler:
             # and discovery stays single-flight per slot.
             ambiguous = tx.fetchall(
                 "SELECT p.id FROM platform_posts p "
+                "JOIN episodes pe ON pe.id = p.episode_id "
+                "JOIN seasons ps ON ps.id = pe.season_id AND ps.workflow_version = 'v1' "
                 "JOIN provider_operations po ON po.id = p.provider_operation_id "
                 "WHERE (p.state = 'NEEDS_RECONCILIATION' "
                 "  OR (p.state IN ('SUBMITTED', 'PROCESSING') AND p.external_id IS NULL)) "
@@ -679,7 +703,10 @@ class TriggerScheduler:
 
         with self.world.db.transaction(readonly=True) as tx:
             verified = tx.fetchall(
-                "SELECT id FROM platform_posts WHERE state = 'PUBLISHED_VERIFIED'"
+                "SELECT p.id FROM platform_posts p "
+                "JOIN episodes pe ON pe.id = p.episode_id "
+                "JOIN seasons ps ON ps.id = pe.season_id AND ps.workflow_version = 'v1' "
+                "WHERE p.state = 'PUBLISHED_VERIFIED'"
             )
         for row in verified:
             for window in self.world.analytics.due_windows(row["id"]):
@@ -720,6 +747,7 @@ class TriggerScheduler:
         with self.world.db.transaction(readonly=True) as tx:
             episodes = tx.fetchall(
                 "SELECT e.id, e.episode_number FROM episodes e "
+                "JOIN seasons s ON s.id = e.season_id AND s.workflow_version = 'v1' "
                 "WHERE e.state = 'RENDERING' ORDER BY e.episode_number"
             )
         dispatched = leases = 0
@@ -784,7 +812,11 @@ class TriggerScheduler:
                 "SELECT po.id, po.job_id FROM provider_operations po "
                 "WHERE po.state IN ('PENDING_SUBMIT', 'SUBMITTED', 'RUNNING') "
                 "AND EXISTS (SELECT 1 FROM jobs j WHERE j.id = po.job_id "
-                "  AND j.job_type = 'render.shot') "
+                "  AND j.job_type = 'render.shot' "
+                "  AND EXISTS (SELECT 1 FROM seasons s2 WHERE s2.id = COALESCE("
+                "    j.season_id, (SELECT e2.season_id FROM episodes e2 "
+                "      WHERE e2.id = j.episode_id)) "
+                "    AND s2.workflow_version = 'v1')) "
                 "AND po.updated_at <= %s ORDER BY po.created_at",
                 (now,),
             )

@@ -41,6 +41,7 @@ from microdrama.contracts.errors import Conflict, NotFound, SchemaInvalid, Stale
 from microdrama.contracts.principals import Principal
 from microdrama.contracts.season import ApprovalCommand, IdentityLock, LockedAsset
 from microdrama.core.events import append_event
+from microdrama.core.workflow import require_workflow
 from microdrama.persistence.db import Tx, insert_row, jsonb, update_with_revision
 from microdrama.references.anchors import ref_id_for
 from microdrama.review.packages import PackageStatus, current_package
@@ -104,6 +105,7 @@ class IdentityLocks:
             raise NotFound(
                 "identity lock source episode not found", episode_id=str(command.entity_id)
             )
+        require_workflow(tx, episode_id=command.entity_id, expected="v1")  # A1 §7 lock creation
         if episode["episode_number"] != 1:
             raise SchemaInvalid(
                 "the identity lock comes from the episode-one Gate 2 approval only",
@@ -273,10 +275,13 @@ class IdentityLocks:
 
     @staticmethod
     def current_lock_row(tx: Tx, season_id: UUID) -> dict[str, Any] | None:
-        return tx.fetchone(
+        row = tx.fetchone(
             "SELECT * FROM identity_locks WHERE season_id = %s ORDER BY version DESC LIMIT 1",
             (season_id,),
         )
+        if row is not None:
+            require_workflow(tx, season_id=season_id, expected="v1")  # A1 §7 lock authority
+        return row
 
     @staticmethod
     def members(tx: Tx, lock_id: UUID) -> list[dict[str, Any]]:
@@ -315,6 +320,7 @@ def mark_reviewed(
     now: datetime,
 ) -> int:
     """PROVISIONAL cast reference versions of a stored package become ACCEPTED/reviewed."""
+    require_workflow(tx, season_id=season_id, expected="v1")  # A1 §7 review marking
     updated = tx.fetchall(
         "UPDATE reference_versions SET state = 'ACCEPTED', reviewed_in_package_id = %s, "
         "revision = revision + 1, updated_at = %s "

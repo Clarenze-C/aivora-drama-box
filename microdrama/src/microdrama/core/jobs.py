@@ -41,6 +41,7 @@ from microdrama.contracts.routes import JobStatusView
 from microdrama.contracts.states import JOB_TRANSITIONS
 from microdrama.core.auth import OWNER_OR_OPERATOR_KINDS, require_principal_kind
 from microdrama.core.events import append_event
+from microdrama.core.workflow import require_job_workflow
 from microdrama.persistence.db import Database, Tx, jsonb, update_with_revision
 
 _MAX_TEXT = 2000
@@ -954,6 +955,14 @@ class JobService:
         instant = self._now(now)
         with self._db.transaction() as tx:
             row = self._lock(tx, job_id)
+            # A1 §7: the reconciliation resolver is a V1 execution path; a V3 job
+            # is never resumed or failed through it (the _w05 resolution path).
+            require_job_workflow(
+                tx,
+                season_id=row["season_id"],
+                episode_id=row["episode_id"],
+                expected="v1",
+            )
             if row["status"] != JobStatus.NEEDS_RECONCILIATION.value:
                 raise InvalidTransition(
                     f"job is {row['status']}, not NEEDS_RECONCILIATION",

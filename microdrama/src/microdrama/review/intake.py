@@ -81,6 +81,7 @@ from microdrama.contracts.v2 import (
 )
 from microdrama.core.idempotency import CommandResult, IdempotencyService
 from microdrama.core.jobs import Failed, JobContext, JobOutcome, Succeeded
+from microdrama.core.workflow import require_workflow, season_workflow_version
 from microdrama.persistence.db import Database, Tx, insert_row, jsonb
 from microdrama.research.models import ComparatorCorpus, ConceptDraft, ResearchRequest
 from microdrama.research.script_maker import (
@@ -784,6 +785,7 @@ class IntakeService:
                 tx, season_id, scoped_owner_id(tx, principal)
             ):
                 raise NotFound(f"season {season_id} not found")
+            require_workflow(tx, season_id=season_id, expected="v1")  # A1 §7
             if season["state"] != SeasonState.PROPOSED.value:
                 raise InvalidTransition(
                     f"season is {season['state']}; candidates can only be selected while "
@@ -880,6 +882,7 @@ class IntakeService:
     def _status(self, tx: Tx, season_id: UUID) -> IntakeView:
         season = tx.fetchone("SELECT * FROM seasons WHERE id = %s", (season_id,))
         assert season is not None  # require_season_access raised otherwise
+        require_workflow(tx, season_id=season_id, expected="v1")  # A1 §7
         intake = self._load_intake(tx, season_id)
         if intake is None:
             raise NotFound(f"season {season_id} has no intake")
@@ -1039,6 +1042,8 @@ class IntakeService:
             season = tx.fetchone("SELECT id, state FROM seasons WHERE id = %s", (season_id,))
             if season is None:
                 return Failed("INTAKE_SEASON_MISSING", detail=str(season_id))
+            if (v := season_workflow_version(tx, season_id=season_id)) != "v1":
+                return Failed("WORKFLOW_MISMATCH", detail=f"season runs {v}; intake is v1-only")
             if season["state"] != SeasonState.PROPOSED.value:
                 return Failed(
                     "INTAKE_SEASON_NOT_PROPOSED",
@@ -1380,6 +1385,7 @@ class IntakeService:
 
     def _workbench(self, tx: Tx, season: dict[str, Any]) -> SeasonWorkbench:
         season_id = season["id"]
+        require_workflow(tx, season_id=season_id, expected="v1")  # A1 §7
         unknown: list[str] = []
         proposal = tx.fetchone(
             "SELECT * FROM season_proposals WHERE season_id = %s AND status = 'APPROVED' "

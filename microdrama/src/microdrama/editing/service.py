@@ -64,6 +64,7 @@ from microdrama.contracts.principals import Principal
 from microdrama.contracts.season import Script, SeasonScope, ShotManifest
 from microdrama.core.events import append_event
 from microdrama.core.state_machine import transition_episode
+from microdrama.core.workflow import require_workflow
 from microdrama.editing.captions import (
     SpeechObserver,
     spot_caption_track,
@@ -254,6 +255,7 @@ class EditingService:
         result = DerivedOutputsRebuild()
         tracks: dict[UUID, CaptionTrack] = {}
         with self._db.transaction(readonly=True) as tx:
+            require_workflow(tx, episode_id=episode_id, expected="v1")  # A1 §7 rebuild
             for track_id in track_ids:
                 row = tx.fetchone(
                     "SELECT body, state, asset_id FROM caption_tracks WHERE id = %s "
@@ -648,6 +650,7 @@ class EditingService:
             row = tx.fetchone("SELECT * FROM episodes WHERE id = %s FOR UPDATE", (episode_id,))
             if row is None:
                 raise NotFound("episode vanished during assembly claim")
+            require_workflow(tx, episode_id=episode_id, expected="v1")  # A1 §7 claim
             if row["state"] not in ASSEMBLE_STATES:
                 raise InvalidTransition(
                     "assembly accepts RENDERING (first pass) or ASSEMBLING (repair) only",
@@ -1039,6 +1042,7 @@ class EditingService:
             episode = tx.fetchone("SELECT * FROM episodes WHERE id = %s FOR UPDATE", (episode_id,))
             if episode is None:
                 raise NotFound("episode vanished during assembly")
+            require_workflow(tx, episode_id=episode_id, expected="v1")  # A1 §7 persist
             if episode["correlation_id"] != claim.claim_token:
                 raise Conflict("the assembly claim was taken over by another step")
             # The room asset id is story-derived; its object key must be too, so a
