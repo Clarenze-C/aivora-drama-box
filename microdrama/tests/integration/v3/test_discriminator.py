@@ -606,3 +606,20 @@ def test_a1v11_progress_projection_refuses_a_v3_season_before_projecting(world, 
         season = dict(tx.fetchone("SELECT * FROM seasons WHERE id = %s", (v3["season_id"],)))
     with pytest.raises(WorkflowMismatch):
         world.review._progress.season_view(season, [])  # noqa: SLF001 - the audited projection
+
+
+def test_a1v2_3_an_absent_season_still_answers_none_while_v3_refuses(world, v3) -> None:
+    """A1V2-3 (A1V-11 round 2): the V3 refusal must distinguish an ABSENT season.
+    Routing the lookup through require_workflow turned the missing-season answer
+    into NotFound (and the public current_lock with it); pre-A1 a missing season
+    answered None. Absent stays None; an EXISTING V3 season still refuses."""
+    from microdrama.core.workflow import WorkflowMismatch
+    from microdrama.references.identity_lock import IdentityLocks
+
+    absent = uuid.uuid4()
+    with world.db.transaction(readonly=True) as tx:
+        assert IdentityLocks.current_lock_row(tx, absent) is None
+    assert world.references.current_lock(absent) is None
+    with world.db.transaction(readonly=True) as tx:
+        with pytest.raises(WorkflowMismatch):
+            IdentityLocks.current_lock_row(tx, v3["season_id"])

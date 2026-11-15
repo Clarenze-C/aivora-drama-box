@@ -41,7 +41,7 @@ from microdrama.contracts.errors import Conflict, NotFound, SchemaInvalid, Stale
 from microdrama.contracts.principals import Principal
 from microdrama.contracts.season import ApprovalCommand, IdentityLock, LockedAsset
 from microdrama.core.events import append_event
-from microdrama.core.workflow import require_workflow
+from microdrama.core.workflow import require_workflow, season_workflow_version
 from microdrama.persistence.db import Tx, insert_row, jsonb, update_with_revision
 from microdrama.references.anchors import ref_id_for
 from microdrama.review.packages import PackageStatus, current_package
@@ -275,8 +275,11 @@ class IdentityLocks:
 
     @staticmethod
     def current_lock_row(tx: Tx, season_id: UUID) -> dict[str, Any] | None:
-        # A1V-11: the refusal precedes the empty-result handling — a V3 season
-        # must never answer "no lock" the way a lockless V1 season does.
+        # A1V-11/A1V2-3: an EXISTING V3 season must never answer "no lock" the way a
+        # lockless V1 season does — but an ABSENT season keeps its pre-A1 answer
+        # (None), so the refusal is resolved only after existence is established.
+        if season_workflow_version(tx, season_id=season_id) is None:
+            return None
         require_workflow(tx, season_id=season_id, expected="v1")  # A1 §7 lock authority
         return tx.fetchone(
             "SELECT * FROM identity_locks WHERE season_id = %s ORDER BY version DESC LIMIT 1",
