@@ -65,13 +65,18 @@ EPISODE_RELEASE_STATES = ("UNSCHEDULED", "SCHEDULED", "PUBLISHING", "PUBLISHED_V
 
 # Master planning edges (master §2.2). The three gate edges are authorised inside
 # the deciding transaction (§5 step 8) or, for a standalone advance, through the
-# DECIDED-event proof; every other edge listed here is phase-independent.
+# DECIDED-event proof; every other edge listed here is the vocabulary ONLY —
+# §6 makes each NOT_AVAILABLE until its phase ships (A1V-10).
 PLANNING_EDGES: dict[str, str] = {
     "IDEA": "PROPOSED",
     "LOCKED": "BIBLE",
     "BIBLE": "PLANNED",
     "STORY_LOCKED": "CASTING",
 }
+# Plain master edges available NOW: each activates with its phase (A2's
+# season/episode creation, B+'s planning handlers); A1 ships none — the
+# advancement mechanism is A1's, the edges are not.
+AVAILABLE_PLANNING_EDGES: dict[str, str] = {}
 # Gate edges: target state -> the gate whose DECIDED event authorises the hop.
 PLANNING_GATE_EDGES: dict[str, GateType] = {
     "LOCKED": GateType.SEASON_CONCEPT,
@@ -438,7 +443,15 @@ class TrackService:
             v3_require_gate_approval(
                 tx, gate=PLANNING_GATE_EDGES[to], season_id=season_id, extension_id=extension_id
             )
-        elif PLANNING_EDGES.get(current) != to:
+        elif AVAILABLE_PLANNING_EDGES.get(current) != to:
+            if PLANNING_EDGES.get(current) == to:
+                # A real master edge whose phase has not shipped (A1V-10, AR-6):
+                # NOT_AVAILABLE before any write — never a silent advance.
+                raise NotAvailable(
+                    f"the {current} -> {to} planning edge ships with its phase; "
+                    "no phase handler is available yet",
+                    command="advance_planning",
+                )
             raise InvalidTransition(
                 f"planning is {current}; {to} is not an available edge from it",
                 state=current,

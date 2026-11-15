@@ -180,7 +180,17 @@ def _decide(db, world, scope, gate: GateType, action: ApprovalAction, *, key: st
     ("start", "target"),
     [("IDEA", "PROPOSED"), ("LOCKED", "BIBLE"), ("BIBLE", "PLANNED"), ("STORY_LOCKED", "CASTING")],
 )
-def test_plain_master_edges_advance(db, world, start, target) -> None:
+def test_plain_master_edge_machinery_advances_once_its_phase_ships(
+    db, world, monkeypatch, start, target
+) -> None:
+    """The plain-edge machinery (revision bump, one track.advanced event) is A1's;
+    the edges themselves activate with their phases (§6). The test simulates a
+    shipped phase by opening A1's availability control (A1V-10)."""
+    import microdrama.core.v3_tracks as v3_tracks_module
+
+    monkeypatch.setattr(
+        v3_tracks_module, "AVAILABLE_PLANNING_EDGES", dict(v3_tracks_module.PLANNING_EDGES)
+    )
     scope = _seed_scope(db, world, planning_state=start)
     with db.transaction() as tx:
         revision = world.v3_tracks.advance_planning(
@@ -201,6 +211,43 @@ def test_plain_master_edges_advance(db, world, start, target) -> None:
         assert len(events) == 1  # the §6 Writes·jobs·events column
 
 
+# --- A1V-10 (fix round 1): unshipped planning edges are NOT_AVAILABLE ----------------------------
+
+
+def test_a1v10_no_plain_planning_edge_is_available_in_a1() -> None:
+    """§6: every master edge outside a decision ships with its phase; A1 ships
+    none, so the availability control starts empty."""
+    import microdrama.core.v3_tracks as v3_tracks_module
+
+    assert v3_tracks_module.AVAILABLE_PLANNING_EDGES == {}
+
+
+@pytest.mark.parametrize(
+    ("start", "target"),
+    [("IDEA", "PROPOSED"), ("LOCKED", "BIBLE"), ("BIBLE", "PLANNED"), ("STORY_LOCKED", "CASTING")],
+)
+def test_a1v10_unshipped_planning_edges_refuse_not_available_zero_writes(
+    db, world, start, target
+) -> None:
+    scope = _seed_scope(db, world, planning_state=start)
+    with pytest.raises(NotAvailable), db.transaction() as tx:
+        world.v3_tracks.advance_planning(
+            tx, season_id=scope["season_id"], to=target, expected_revision=0
+        )
+    with db.transaction(readonly=True) as tx:
+        row = tx.fetchone(
+            "SELECT planning_state, revision FROM season_tracks WHERE season_id = %s",
+            (scope["season_id"],),
+        )
+        assert row["planning_state"] == start and int(row["revision"]) == 0
+        events = tx.fetchall(
+            "SELECT event_type FROM domain_events WHERE aggregate_id = %s "
+            "AND event_type = 'track.advanced'",
+            (scope["season_id"],),
+        )
+        assert events == []  # zero writes, zero events (AR-6)
+
+
 def test_refused_sources_raise_invalid_transition(db, world) -> None:
     scope = _seed_scope(db, world, planning_state="IDEA")
     for target in ("BIBLE", "PLANNED", "STORY_LOCKED", "CAST_LOCKED"):
@@ -216,7 +263,14 @@ def test_refused_sources_raise_invalid_transition(db, world) -> None:
         )
 
 
-def test_stale_revision_refused(db, world) -> None:
+def test_stale_revision_refused(db, world, monkeypatch) -> None:
+    """The revision fence holds for a shipped plain edge (availability opened as in
+    the machinery test — A1V-10 keeps the fence independent of availability)."""
+    import microdrama.core.v3_tracks as v3_tracks_module
+
+    monkeypatch.setattr(
+        v3_tracks_module, "AVAILABLE_PLANNING_EDGES", dict(v3_tracks_module.PLANNING_EDGES)
+    )
     scope = _seed_scope(db, world, planning_state="IDEA")
     with pytest.raises(StaleRevision), db.transaction() as tx:
         world.v3_tracks.advance_planning(
@@ -424,7 +478,16 @@ def test_every_gates_reject_result(db, world) -> None:
     assert release == "NOT_SCHEDULED"
 
 
-def test_extension_scope_advancement_consumes_the_extension_revision(db, world) -> None:
+def test_extension_scope_advancement_consumes_the_extension_revision(
+    db, world, monkeypatch
+) -> None:
+    """The extension-revision mechanism (N1-15), proven on an edge whose phase is
+    opened by the test as shipped (A1V-10 keeps the default set empty)."""
+    import microdrama.core.v3_tracks as v3_tracks_module
+
+    monkeypatch.setattr(
+        v3_tracks_module, "AVAILABLE_PLANNING_EDGES", dict(v3_tracks_module.PLANNING_EDGES)
+    )
     scope = _seed_scope(db, world, planning_state="IDEA")
     with db.transaction() as tx:
         extension_id = uuid.uuid4()
