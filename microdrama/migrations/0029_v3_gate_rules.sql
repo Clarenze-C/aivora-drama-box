@@ -100,5 +100,11 @@ BEGIN
   END IF;
   RETURN NEW;
 END $$;
-CREATE TRIGGER approval_events_gate_rules BEFORE INSERT ON approval_events
+-- A1V-7: BEFORE INSERT triggers fire alphabetically, so this replacement must
+-- sort AFTER every retained guard (approval_events_gate2_manifest 0021,
+-- approval_events_gate2_package 0008, approval_events_human_session 0002) — the
+-- 'v3_' segment guarantees it. A combined-invalid V1 row (e.g. a REVISE with an
+-- expired session) then keeps the 0027 diagnostic: the human guard's 42501, never
+-- this trigger's CHECK message.
+CREATE TRIGGER approval_events_v3_gate_rules BEFORE INSERT ON approval_events
   FOR EACH ROW EXECUTE FUNCTION md_approval_gate_rules();

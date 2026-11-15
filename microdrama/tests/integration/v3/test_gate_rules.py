@@ -96,7 +96,8 @@ def _seed_package(tx: Tx, episode_id: uuid.UUID, *, status: str = "READY") -> st
     """A stored package so the retained 0008 gate-2 package guard passes.
 
     BEFORE INSERT triggers fire alphabetically, so ``approval_events_gate2_package``
-    (0008) runs BEFORE ``approval_events_gate_rules`` (0029) exactly as it ran before
+    (0008) runs BEFORE ``approval_events_v3_gate_rules`` (0029, renamed by A1V-7 to
+    sort after every retained guard) exactly as it ran before
     the original 0002 CHECKs — an EPISODE_FINAL row names a real stored package in
     every version.
     """
@@ -376,6 +377,40 @@ def test_v1_scope_mismatch_keeps_the_legacy_package_guard_error(db: Database, ac
             entity_id=v1["season"],
         )
     assert "no release package" in str(excinfo.value)
+
+
+# --- A1V-7 (fix round 1): the 0029 replacement runs after every retained BEFORE guard -------------
+
+
+def test_a1v7_an_expired_session_keeps_the_human_guard_precedence(db: Database, actors, v1) -> None:
+    """A1V-7 (0027 comparison): a V1 SEASON_CONCEPT REVISE with an expired session
+    fails the 0002 human-session guard (42501, 'approval events require a live
+    human owner session') exactly as under 0027 — the 0029 gate-rules trigger must
+    run AFTER every retained BEFORE guard, so its CHECK diagnostic (23514
+    approval_events_check1) never preempts the human one on combined-invalid rows."""
+    owner, _live = actors
+    with db.transaction() as tx:
+        expired = seed_human_session(tx, owner)
+        # human_sessions CHECK (expires_at > created_at): age the WHOLE session,
+        # so the expiry is honestly in the past for the approval's created_at.
+        tx.execute(
+            "UPDATE human_sessions SET created_at = now() - interval '1 hour', "
+            "expires_at = now() - interval '59 minutes' WHERE id = %s",
+            (expired,),
+        )
+    from microdrama.contracts.errors import Unauthorized
+
+    with pytest.raises(Unauthorized) as excinfo, db.transaction() as tx:
+        _approval(
+            tx,
+            owner,
+            expired,
+            gate="SEASON_CONCEPT",
+            action="REVISE",
+            entity_type="season",
+            entity_id=v1["season"],
+        )
+    assert "approval events require a live human owner session" in str(excinfo.value)
 
 
 # --- V3 admission -----------------------------------------------------------------------------
