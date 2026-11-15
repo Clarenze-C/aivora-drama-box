@@ -287,6 +287,10 @@ class ApprovalCommand(VersionedPayload):
 
     @model_validator(mode="after")
     def _gate_rules(self) -> ApprovalCommand:
+        # A1 §4 (N1-3): a V3 gate named on the V1 command is rejected typed, never a
+        # KeyError from the GATE_ACTIONS lookup below.
+        if self.gate not in GATE_ACTIONS:
+            raise ValueError(f"{self.gate.value} is not a valid gate for a v1 approval command")
         if self.action not in GATE_ACTIONS[self.gate]:
             raise ValueError(f"{self.action.value} is not a valid action for {self.gate.value}")
         if self.release_manifest_hash is not None and (

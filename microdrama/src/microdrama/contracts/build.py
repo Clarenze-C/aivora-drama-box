@@ -27,6 +27,7 @@ from microdrama.contracts import CONTRACT_VERSION
 from microdrama.contracts.examples import (
     EXTRA_VALID,
     V2_VALID_BUILDERS,
+    V3_VALID_BUILDERS,
     VALID_BUILDERS,
     invalid_cases,
 )
@@ -37,10 +38,34 @@ from microdrama.contracts.v2 import V2Record, verify_v2_record_hash
 ROOT = Path(__file__).resolve().parents[3] / "contracts"
 LEGACY_CONTRACT_VERSION = "1.16.0"
 
+# A1 §4 (N1R-2): the runtime GateType enum carries all six values, but the published
+# v1 contract keeps its original two-value $defs.GateType. An explicit adapter pins
+# the generated v1 schema post-generation so the committed bytes stay identical
+# (field $ref untouched, $defs pinned) -- never a rewrite of the field inline.
+_V1_ENUM_PINS: dict[str, dict[str, list[str]]] = {
+    "ApprovalCommand": {"GateType": ["SEASON_CONCEPT", "EPISODE_FINAL"]},
+}
+
+
+def _pin_v1_enums(name: str, schema: dict) -> dict:
+    pins = _V1_ENUM_PINS.get(name)
+    if not pins:
+        return schema
+    defs = schema.get("$defs")
+    if not isinstance(defs, dict):
+        return schema
+    for enum_name, values in pins.items():
+        enum_def = defs.get(enum_name)
+        if isinstance(enum_def, dict) and "enum" in enum_def:
+            enum_def["enum"] = values
+    return schema
+
 
 def _schema_generation(model: type[BaseModel]) -> tuple[str, str]:
     if model.__module__.endswith(".contracts.v2"):
         return "v2", CONTRACT_VERSION
+    if model.__module__.endswith(".contracts.v3"):
+        return "v3", CONTRACT_VERSION
     return "v1", LEGACY_CONTRACT_VERSION
 
 
@@ -108,12 +133,15 @@ def render() -> dict[str, str]:
         schema = model.model_json_schema(mode="validation")
         schema["$schema"] = "https://json-schema.org/draft/2020-12/schema"
         schema["$id"] = f"urn:microdrama:contracts:{id_version}:{name}"
+        if schema_dir == "v1":
+            schema = _pin_v1_enums(name, schema)
         files[f"schemas/{schema_dir}/{name}.schema.json"] = _dump(schema)
 
     manifest: dict[str, dict[str, object]] = {}
     valid = {name: builder for name, builder in VALID_BUILDERS.items()}
     valid.update(EXTRA_VALID)
     valid.update(V2_VALID_BUILDERS)
+    valid.update(V3_VALID_BUILDERS)
     for example_name, builder in sorted(valid.items()):
         model_name = example_name.split("__", 1)[0]
         instance = builder()
@@ -136,7 +164,7 @@ def render() -> dict[str, str]:
             "reason": reason,
             "json_schema_rejects": _schema_rejects(schema, payload),
         }
-    for version_dir in ("v1", "v2"):
+    for version_dir in ("v1", "v2", "v3"):
         subset = {
             path: entry
             for path, entry in manifest.items()
@@ -151,7 +179,11 @@ def validate(files: dict[str, str]) -> list[str]:
     problems: list[str] = []
     manifests = [
         json.loads(files[path])
-        for path in ("examples/v1/manifest.json", "examples/v2/manifest.json")
+        for path in (
+            "examples/v1/manifest.json",
+            "examples/v2/manifest.json",
+            "examples/v3/manifest.json",
+        )
         if path in files
     ]
     manifest = {path: entry for subset in manifests for path, entry in subset.items()}

@@ -1,0 +1,65 @@
+{
+  "$defs": {
+    "RevisionNoteTarget": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "format": "uuid",
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/RevisionTargetKind"
+        }
+      },
+      "required": [
+        "kind",
+        "id"
+      ],
+      "title": "RevisionNoteTarget",
+      "type": "object"
+    },
+    "RevisionTargetKind": {
+      "enum": [
+        "episode",
+        "character",
+        "voice",
+        "reference",
+        "story_unit",
+        "note"
+      ],
+      "title": "RevisionTargetKind",
+      "type": "string"
+    }
+  },
+  "$id": "urn:microdrama:contracts:2.17.0:SeasonRevisionNote",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "body": {
+      "maxLength": 2000,
+      "minLength": 1,
+      "title": "Body",
+      "type": "string"
+    },
+    "note_key": {
+      "maxLength": 80,
+      "minLength": 1,
+      "title": "Note Key",
+      "type": "string"
+    },
+    "targets": {
+      "items": {
+        "$ref": "#/$defs/RevisionNoteTarget"
+      },
+      "title": "Targets",
+      "type": "array"
+    }
+  },
+  "required": [
+    "note_key",
+    "body"
+  ],
+  "title": "SeasonRevisionNote",
+  "type": "object"
+}

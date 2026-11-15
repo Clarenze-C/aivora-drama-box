@@ -155,7 +155,19 @@ def test_v2_contract_document_migration_and_json_readback(pg_server_dsn: str) ->
     assert migrate(dsn, target="0018")[-1] == "0018"
     with psycopg.connect(dsn) as conn:
         assert conn.execute("SELECT to_regclass('v2_contract_documents')").fetchone()[0] is None
-    assert migrate(dsn) == ["0019", "0020", "0021", "0022", "0023", "0024", "0025", "0026", "0027"]
+    assert migrate(dsn) == [
+        "0019",
+        "0020",
+        "0021",
+        "0022",
+        "0023",
+        "0024",
+        "0025",
+        "0026",
+        "0027",
+        "0028",
+        "0029",
+    ]
     with psycopg.connect(dsn) as conn:
         assert conn.execute("SELECT to_regclass('approved_slot_metadata')").fetchone()[0]
         assert conn.execute("SELECT to_regclass('release_approval_manifests')").fetchone()[0]
@@ -224,7 +236,18 @@ def test_season_story_ledger_migration_preserves_existing_document(pg_server_dsn
             ),
         )
 
-    assert migrate(dsn) == ["0020", "0021", "0022", "0023", "0024", "0025", "0026", "0027"]
+    assert migrate(dsn) == [
+        "0020",
+        "0021",
+        "0022",
+        "0023",
+        "0024",
+        "0025",
+        "0026",
+        "0027",
+        "0028",
+        "0029",
+    ]
     ledger = v2_season_story_ledger()
     ledger_body = ledger.model_dump(mode="json")
     ledger_hash = canonical_hash(ledger)
@@ -290,6 +313,8 @@ def test_pre_0019_backup_restore_recovers_checkpoint(pg_server_dsn: str, tmp_pat
         "0025",
         "0026",
         "0027",
+        "0028",
+        "0029",
     ]
     restored_dsn = _fresh_db(pg_server_dsn)
     subprocess.run(

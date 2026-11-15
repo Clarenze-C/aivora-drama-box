@@ -346,7 +346,23 @@ ROUTES: tuple[RouteSpec, ...] = (
         (200, 503),
         "Readiness: database/queue/config/object store",
     ),
+    # A1 §5: the V3 gate decision surface (JSON command; the minimal HTML form lives
+    # under /ui/v3). Human session + CSRF on the write, exactly like the V1 gates.
+    RouteSpec(
+        "POST",
+        "/v3/seasons/{season_id}/gates/{gate}/decision",
+        AuthKind.HUMAN_SESSION,
+        "v3",
+        None,
+        None,
+        (202,),
+        "One V3 gate decision naming its exact activation (NOT_AVAILABLE for gates whose "
+        "phase has not shipped)",
+    ),
 )
 
 # Extra owner-module pages permitted outside ROUTES (server-rendered review UI, login).
-MODULE_ROUTE_PREFIXES: dict[str, tuple[str, ...]] = {"review": ("/ui", "/auth")}
+MODULE_ROUTE_PREFIXES: dict[str, tuple[str, ...]] = {
+    "review": ("/ui", "/auth"),
+    "v3": ("/v3", "/ui/v3"),
+}

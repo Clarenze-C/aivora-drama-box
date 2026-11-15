@@ -1,0 +1,53 @@
+{
+  "examples/v3/invalid/SeasonRevisionNote__empty_note_key.json": {
+    "expect": "invalid",
+    "json_schema_rejects": true,
+    "model": "SeasonRevisionNote",
+    "reason": "a note key is never empty"
+  },
+  "examples/v3/invalid/V3DecisionCommand__v3_episode_gate_without_episode.json": {
+    "expect": "invalid",
+    "json_schema_rejects": true,
+    "model": "V3DecisionCommand",
+    "reason": "an episode-final decision names its episode"
+  },
+  "examples/v3/invalid/V3DecisionCommand__v3_gate2_revise_without_feedback.json": {
+    "expect": "invalid",
+    "json_schema_rejects": true,
+    "model": "V3DecisionCommand",
+    "reason": "episode-final revise keeps the timecoded-feedback rule"
+  },
+  "examples/v3/invalid/V3DecisionCommand__v3_gate2_season_scope.json": {
+    "expect": "invalid",
+    "json_schema_rejects": true,
+    "model": "V3DecisionCommand",
+    "reason": "a season gate never carries episode identity"
+  },
+  "examples/v3/invalid/V3DecisionCommand__v3_revise_without_notes.json": {
+    "expect": "invalid",
+    "json_schema_rejects": false,
+    "model": "V3DecisionCommand",
+    "reason": "a season-gate revise requires revision notes"
+  },
+  "examples/v3/invalid/V3DecisionCommand__v3_season_revise_with_feedback.json": {
+    "expect": "invalid",
+    "json_schema_rejects": true,
+    "model": "V3DecisionCommand",
+    "reason": "season-gate decisions carry notes, never feedback"
+  },
+  "examples/v3/valid/SeasonRevisionNote.json": {
+    "canonical_sha256": "f9f7dfa4f37001bd914b10d2e7394bb0e0f54b4248adaec888ce681af9f9622f",
+    "expect": "valid",
+    "model": "SeasonRevisionNote"
+  },
+  "examples/v3/valid/V3DecisionCommand.json": {
+    "canonical_sha256": "c85f66113c0fc9663698924d5f43c9192ac1e054fbe1d5f44bc60e4e21e0aac0",
+    "expect": "valid",
+    "model": "V3DecisionCommand"
+  },
+  "examples/v3/valid/V3DecisionCommand__approve.json": {
+    "canonical_sha256": "f24915738d896d34937e841aa3b2b9d1e28cd5ebf6b849afa1656731ebc2aa08",
+    "expect": "valid",
+    "model": "V3DecisionCommand"
+  }
+}

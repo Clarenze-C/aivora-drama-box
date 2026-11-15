@@ -11,6 +11,7 @@ from pathlib import Path
 from microdrama.contracts import CONTRACT_VERSION, build
 from microdrama.contracts.examples import (
     V2_VALID_BUILDERS,
+    V3_VALID_BUILDERS,
     VALID_BUILDERS,
     episode_review_view,
     invalid_cases,
@@ -24,9 +25,9 @@ MODULE_ROOT = Path(__file__).resolve().parents[3]
 def test_every_spec_payload_has_valid_and_invalid_examples() -> None:
     assert set(VALID_BUILDERS) | (set(V2_VALID_BUILDERS) - {"V1ManifestReadback"}) == set(
         CORE_PAYLOADS
-    )
+    ) - set(V3_VALID_BUILDERS)
     assert {case[0] for case in invalid_cases()} >= set(CORE_PAYLOADS)
-    assert len(CORE_PAYLOADS) == 52
+    assert len(CORE_PAYLOADS) == 54  # A1 §4: +V3DecisionCommand, +SeasonRevisionNote
 
 
 def test_generated_files_validate() -> None:

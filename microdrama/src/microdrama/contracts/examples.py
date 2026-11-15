@@ -202,6 +202,12 @@ from microdrama.contracts.v2 import (
 from microdrama.contracts.v2 import (
     StoryTime as V2StoryTime,
 )
+from microdrama.contracts.v3 import (
+    RevisionNoteTarget,
+    RevisionTargetKind,
+    SeasonRevisionNote,
+    V3DecisionCommand,
+)
 
 T0 = datetime(2026, 10, 20, 0, 0, tzinfo=UTC)
 V2_T0 = datetime(2026, 10, 30, 0, 0, tzinfo=UTC)
@@ -840,6 +846,60 @@ def approval_gate2_revise() -> ApprovalCommand:
             )
         ],
     )
+
+
+# --- V3 (A1 §4) ---------------------------------------------------------------------------------
+
+
+def v3_decision_revise() -> V3DecisionCommand:
+    """A season-gate REVISE with one typed note — the canonical valid V3 decision."""
+    return V3DecisionCommand(
+        gate=GateType.STORY_LOCK,
+        action=ApprovalAction.REVISE,
+        season_id=SEASON_ID,
+        activation_id=EP1_ID,  # any stable uuid; examples are shape, not database truth
+        expected_revision=3,
+        expected_content_revision=1,
+        binding_sha256="ab" * 32,
+        idempotency_key="v3-storylock-revise-0001",
+        notes=[
+            SeasonRevisionNote(
+                note_key="reversal",
+                body="The ep-4 reversal must land on Fon's lie, not the mother's.",
+            )
+        ],
+    )
+
+
+def v3_decision_approve() -> V3DecisionCommand:
+    """A season-gate APPROVE: no notes, no feedback, explanation-free."""
+    return V3DecisionCommand(
+        gate=GateType.STORY_LOCK,
+        action=ApprovalAction.APPROVE,
+        season_id=SEASON_ID,
+        activation_id=EP1_ID,
+        expected_revision=4,
+        expected_content_revision=2,
+        binding_sha256="cd" * 32,
+        idempotency_key="v3-storylock-approve-0001",
+    )
+
+
+def season_revision_note() -> SeasonRevisionNote:
+    return SeasonRevisionNote(
+        note_key="pacing",
+        body="Trim the cold open to fifteen seconds.",
+        targets=[
+            RevisionNoteTarget(kind=RevisionTargetKind.EPISODE, id=EP1_ID),
+        ],
+    )
+
+
+V3_VALID_BUILDERS: dict[str, Callable[[], BaseModel]] = {
+    "V3DecisionCommand": v3_decision_revise,
+    "V3DecisionCommand__approve": v3_decision_approve,
+    "SeasonRevisionNote": season_revision_note,
+}
 
 
 def episode_plan() -> EpisodePlan:
@@ -3057,6 +3117,77 @@ def invalid_cases() -> list[tuple[str, str, str, dict[str, Any]]]:
             "claims_v2_ready",
             "legacy V1 readback is never V2-ready",
             _mutate(v1_manifest_readback, _set("v2_ready", True)),
+        )
+    )
+    # --- V3 (A1 §4) negatives ---------------------------------------------------------------
+    cases.append(
+        (
+            "V3DecisionCommand",
+            "v3_revise_without_notes",
+            "a season-gate revise requires revision notes",
+            _mutate(v3_decision_revise, _set("notes", [])),
+        )
+    )
+    season_revise_feedback = _mutate(
+        v3_decision_revise,
+        _set(
+            "feedback",
+            [
+                {
+                    "category": "subtitles",
+                    "start_ms": 12_000,
+                    "end_ms": 15_500,
+                    "asset_id": None,
+                    "shot_id": None,
+                    "comment": "Season gates never carry timecoded feedback.",
+                    "scope": "episode",
+                    "explicit_recurring_instruction": False,
+                }
+            ],
+        ),
+    )
+    cases.append(
+        (
+            "V3DecisionCommand",
+            "v3_season_revise_with_feedback",
+            "season-gate decisions carry notes, never feedback",
+            season_revise_feedback,
+        )
+    )
+    cases.append(
+        (
+            "V3DecisionCommand",
+            "v3_gate2_revise_without_feedback",
+            "episode-final revise keeps the timecoded-feedback rule",
+            _many(
+                _set("gate", "EPISODE_FINAL"), _set("episode_id", str(EP1_ID)), _set("notes", [])
+            )(_json(v3_decision_revise())),
+        )
+    )
+    cases.append(
+        (
+            "V3DecisionCommand",
+            "v3_gate2_season_scope",
+            "a season gate never carries episode identity",
+            _set("episode_id", str(EP1_ID))(_json(v3_decision_revise())),
+        )
+    )
+    cases.append(
+        (
+            "V3DecisionCommand",
+            "v3_episode_gate_without_episode",
+            "an episode-final decision names its episode",
+            _many(_set("gate", "EPISODE_FINAL"), _set("episode_id", None), _set("notes", []))(
+                _json(v3_decision_revise())
+            ),
+        )
+    )
+    cases.append(
+        (
+            "SeasonRevisionNote",
+            "empty_note_key",
+            "a note key is never empty",
+            _set("note_key", "")(_json(season_revision_note())),
         )
     )
     return cases

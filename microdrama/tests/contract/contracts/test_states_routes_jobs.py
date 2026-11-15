@@ -97,11 +97,16 @@ def test_route_table_matches_spec_shapes() -> None:
         ("POST", "/webhooks/{provider}"),
         ("GET", "/health"),
         ("GET", "/ready"),
+        # A1 §5: the V3 gate decision command (owner "v3"; the minimal HTML form
+        # lives under the /ui/v3 page prefix).
+        ("POST", "/v3/seasons/{season_id}/gates/{gate}/decision"),
     }
     assert shapes == expected
     for r in ROUTES:
         if r.path.endswith("/approval") or (r.method == "POST" and r.path.endswith("/review")):
             assert r.auth is AuthKind.HUMAN_SESSION  # gates are human-session only
+        if r.owner_module == "v3" and r.method == "POST":
+            assert r.auth is AuthKind.HUMAN_SESSION  # V3 decisions are human-session only
 
 
 def test_job_specs() -> None:

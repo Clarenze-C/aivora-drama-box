@@ -126,6 +126,13 @@ GATE_ACTIONS: Mapping[GateType, frozenset[ApprovalAction]] = {
     ),
 }
 
+# V3 (A1 §4): Approve/Revise/Reject on every V3 gate (master §2.1). Used only for V3
+# seasons; the V1 table above stays exactly as it was.
+V3_GATE_ACTIONS: Mapping[GateType, frozenset[ApprovalAction]] = {
+    gate: frozenset({ApprovalAction.APPROVE, ApprovalAction.REVISE, ApprovalAction.REJECT})
+    for gate in GateType
+}
+
 
 def can_transition(table: Mapping, current: object, target: object) -> bool:
     return target in table.get(current, frozenset())

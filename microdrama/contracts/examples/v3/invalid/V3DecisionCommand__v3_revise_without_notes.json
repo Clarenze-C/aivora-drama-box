@@ -1,0 +1,16 @@
+{
+  "action": "REVISE",
+  "activation_id": "4bf974d9-e535-5031-8e5b-b1e7d75d88cf",
+  "binding_sha256": "abababababababababababababababababababababababababababababababab",
+  "episode_id": null,
+  "expected_content_revision": 1,
+  "expected_revision": 3,
+  "extension_id": null,
+  "feedback": [],
+  "gate": "STORY_LOCK",
+  "idempotency_key": "v3-storylock-revise-0001",
+  "notes": [],
+  "reason": null,
+  "schema_version": "1.0",
+  "season_id": "8d76997a-d050-5046-8d62-79e1b12ac9e6"
+}

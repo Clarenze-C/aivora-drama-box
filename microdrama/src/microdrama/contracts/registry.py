@@ -105,4 +105,13 @@ SUPPORTING_PAYLOADS: dict[str, type[BaseModel]] = {
 
 CORE_PAYLOADS.update(V2_CORE_PAYLOADS)
 SUPPORTING_PAYLOADS.update(V2_SUPPORTING_PAYLOADS)
+
+# A1 §4: the V3 command contracts publish under schemas/v3 with their own examples.
+from microdrama.contracts import v3 as v3_contracts  # noqa: E402
+
+V3_CORE_PAYLOADS: dict[str, type[BaseModel]] = {
+    "V3DecisionCommand": v3_contracts.V3DecisionCommand,
+    "SeasonRevisionNote": v3_contracts.SeasonRevisionNote,
+}
+CORE_PAYLOADS.update(V3_CORE_PAYLOADS)
 ALL_MODELS: dict[str, type[BaseModel]] = {**CORE_PAYLOADS, **SUPPORTING_PAYLOADS}

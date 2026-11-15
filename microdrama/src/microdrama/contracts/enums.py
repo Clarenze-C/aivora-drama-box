@@ -180,8 +180,14 @@ class LeaseState(StrEnum):
 
 
 class GateType(StrEnum):
-    SEASON_CONCEPT = "SEASON_CONCEPT"  # Gate 1
-    EPISODE_FINAL = "EPISODE_FINAL"  # Gate 2
+    SEASON_CONCEPT = "SEASON_CONCEPT"  # Gate 1 (V1 + V3)
+    EPISODE_FINAL = "EPISODE_FINAL"  # Gate 2 (V1 + V3)
+    # V3 season gates (A1 §4): admitted by the 0029 V3 branch only; the V1 command
+    # contract and the published v1 schema keep their original two values.
+    STORY_LOCK = "STORY_LOCK"
+    CAST_LOCK = "CAST_LOCK"
+    TEASER_FINAL = "TEASER_FINAL"
+    LAUNCH = "LAUNCH"
 
 
 class ApprovalAction(StrEnum):
