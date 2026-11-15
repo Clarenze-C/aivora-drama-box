@@ -109,9 +109,12 @@ def world(db: Database, offline_settings, tmp_path):
     return build_pipeline_world(offline_settings, db)
 
 
+_OWNER_SEQ = iter(range(10_000))
+
+
 def _seed_v3_scope(db: Database, world, *, planning_state: str = "PLANNED") -> dict:
     """A V3 season + track + owner + one open STORY_LOCK activation."""
-    principal = world.human_owner("v3-owner", "pw-decision-test-1")
+    principal = world.human_owner(f"v3-owner-{next(_OWNER_SEQ)}", "pw-decision-test-1")
     owner_row = None
     with world.db.transaction(readonly=True) as tx:
         owner_row = tx.fetchone(
@@ -297,6 +300,89 @@ def test_idempotent_replay_returns_the_stored_response(db: Database, world) -> N
         )
 
 
+# --- A1V-3/A1V-9 (fix round 1): the fence advance and the §6 event set --------------------------
+
+
+def _season_event_types(db: Database, season_id) -> list[str]:
+    with db.transaction(readonly=True) as tx:
+        return [
+            row["event_type"]
+            for row in tx.fetchall(
+                "SELECT event_type FROM domain_events WHERE aggregate_id = %s "
+                "AND event_type <> 'gate.opened'",
+                (season_id,),
+            )
+        ]
+
+
+def test_lock_approve_advances_the_content_fence(db: Database, world) -> None:
+    """§6 AR-6 (A1V-3): a STORY_LOCK APPROVE advances the content fence with the
+    decision revision — exactly once, written by the transaction's single writer."""
+    scope = _seed_v3_scope(db, world)
+    result = scope["service"].decide(
+        scope["principal"], scope["season_id"], _command(scope, action=ApprovalAction.APPROVE)
+    )
+    assert result.status_code == 202
+    with db.transaction(readonly=True) as tx:
+        track = tx.fetchone(
+            "SELECT planning_state, revision, content_revision FROM season_tracks "
+            "WHERE season_id = %s",
+            (scope["season_id"],),
+        )
+    assert track["planning_state"] == "STORY_LOCKED"
+    assert track["revision"] == 1
+    assert track["content_revision"] == 1  # the lock decision moved the fence (A1V-3)
+
+
+def test_lock_reject_and_revise_advance_only_the_revision(db: Database, world) -> None:
+    """§6 AR-6 (A1V-3): only APPROVE moves the fence on a lock gate; REVISE/REJECT
+    advance the decision revision once and leave the fence untouched."""
+    for action, extra in (
+        (ApprovalAction.REJECT, {"reason": "not yet"}),
+        (ApprovalAction.REVISE, {}),
+    ):
+        scope = _seed_v3_scope(db, world)
+        scope["service"].decide(
+            scope["principal"], scope["season_id"], _command(scope, action=action, **extra)
+        )
+        with db.transaction(readonly=True) as tx:
+            track = tx.fetchone(
+                "SELECT planning_state, revision, content_revision FROM season_tracks "
+                "WHERE season_id = %s",
+                (scope["season_id"],),
+            )
+        assert track["planning_state"] == "PLANNED"
+        assert track["revision"] == 1  # the activation still closes and advances
+        assert track["content_revision"] == 0  # the fence never moves without APPROVE
+
+
+def test_every_decision_appends_the_gate_decided_event(db: Database, world) -> None:
+    """§6 (A1V-9): the decision's event set is approval.recorded, gate.decided and
+    track.advanced — appended transactionally, once per decision."""
+    for action, extra in (
+        (ApprovalAction.APPROVE, {}),
+        (ApprovalAction.REVISE, {}),
+        (ApprovalAction.REJECT, {"reason": "no"}),
+    ):
+        scope = _seed_v3_scope(db, world)
+        scope["service"].decide(
+            scope["principal"], scope["season_id"], _command(scope, action=action, **extra)
+        )
+        types = _season_event_types(db, scope["season_id"])
+        assert types.count("approval.recorded") == 1, (action, types)
+        assert types.count("gate.decided") == 1, (action, types)  # A1V-9 (red)
+        assert types.count("track.advanced") == 1, (action, types)  # A1V-9 (red on REJECT/REVISE)
+
+
+def test_decision_events_replay_never_duplicates(db: Database, world) -> None:
+    scope = _seed_v3_scope(db, world)
+    command = _command(scope, action=ApprovalAction.APPROVE, idempotency_key="events-0001")
+    scope["service"].decide(scope["principal"], scope["season_id"], command)
+    scope["service"].decide(scope["principal"], scope["season_id"], command)  # replay
+    types = _season_event_types(db, scope["season_id"])
+    assert types.count("gate.decided") == 1 and types.count("track.advanced") == 1
+
+
 # --- negatives ---------------------------------------------------------------------------------
 
 
@@ -364,7 +450,9 @@ def test_wrong_or_closed_activation_id_is_gate_not_ready(db, world) -> None:
                 idempotency_key="second-try-0001",
             ),
         )
-    # A FRESH activation over unchanged content IS decidable (N1-15).
+    # A FRESH activation over unchanged content IS decidable (N1-15). The lock
+    # APPROVE advanced the content fence with the revision (§6 AR-6, A1V-3), so the
+    # replacement page is prepared against fence 1.
     with world.db.transaction() as tx:
         fresh = world.v3_tracks.open_gate(
             tx,
@@ -376,7 +464,11 @@ def test_wrong_or_closed_activation_id_is_gate_not_ready(db, world) -> None:
         scope["principal"],
         scope["season_id"],
         _command(
-            scope, action=ApprovalAction.REVISE, activation_id=str(fresh), expected_revision=1
+            scope,
+            action=ApprovalAction.REVISE,
+            activation_id=str(fresh),
+            expected_revision=1,
+            expected_content_revision=1,
         ),
     )
     assert result.status_code == 202

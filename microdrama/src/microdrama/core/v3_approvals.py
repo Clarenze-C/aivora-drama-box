@@ -174,6 +174,27 @@ def record_v3_decision(
         correlation_id=correlation_id,
         occurred_at=now,
     )
+    # §6's decide event set (A1V-9): the gate's own decision fact, transactionally
+    # beside the approval and the DECIDED activation event that closes the scope.
+    append_event(
+        tx,
+        aggregate_type=entity_type,
+        aggregate_id=entity_id,
+        event_type="gate.decided",
+        payload={
+            "approval_event_id": str(approval_id),
+            "gate": command.gate.value,
+            "action": command.action.value,
+            "activation_id": str(command.activation_id),
+            "episode_id": str(command.episode_id) if command.episode_id else None,
+            "extension_id": str(command.extension_id) if command.extension_id else None,
+            "expected_revision": command.expected_revision,
+            "expected_content_revision": command.expected_content_revision,
+            "workflow": "v3",
+        },
+        correlation_id=correlation_id,
+        occurred_at=now,
+    )
     return approval_id
 
 

@@ -245,6 +245,150 @@ def test_gate_edge_proves_the_decided_event(db, world) -> None:
     assert state == "STORY_LOCKED"  # APPROVE moved it inside the decision
 
 
+# --- A1V-1 (fix round 1): only a current APPROVE authorises a gate edge ---------------------------
+
+
+class _NoTransitionHandler(_GateTestHandler):
+    """A handler whose APPROVE decides but leaves the transition to the phase
+    machinery — the standalone gate-edge advance path (§6)."""
+
+    def __init__(self, gate: GateType, tracks: Any) -> None:
+        super().__init__(gate, tracks, approve_to=None)
+
+
+def _decide_standalone_ready(db, world, scope, gate: GateType, action: ApprovalAction, key: str):
+    """Decide through a handler that never transitions, leaving the gate edge for a
+    standalone advance_planning proof."""
+    registry = GateHandlerRegistry(for_testing=True)
+    registry.register(_NoTransitionHandler(gate, world.v3_tracks))
+    service = V3DecisionService(
+        db,
+        clock=world.fakes.clock,
+        ids=world.fakes.ids,
+        idempotency=world.idempotency,
+        registry=registry,
+    )
+    with db.transaction() as tx:
+        activation = world.v3_tracks.open_gate(
+            tx,
+            gate=gate,
+            season_id=scope["season_id"],
+            binding_sha256=canonical_hash(season_scope()),
+        )
+        track = tx.fetchone(
+            "SELECT revision, content_revision FROM season_tracks WHERE season_id = %s",
+            (scope["season_id"],),
+        )
+    payload: dict[str, Any] = {
+        "gate": gate.value,
+        "action": action.value,
+        "season_id": str(scope["season_id"]),
+        "activation_id": str(activation),
+        "expected_revision": track["revision"],
+        "expected_content_revision": track["content_revision"],
+        "binding_sha256": canonical_hash(season_scope()),
+        "idempotency_key": key,
+    }
+    if action is ApprovalAction.REVISE:
+        payload["notes"] = [{"note_key": "k", "body": "b"}]
+    return service.decide(
+        scope["principal"], scope["season_id"], V3DecisionCommand.model_validate(payload)
+    )
+
+
+@pytest.mark.parametrize("action", [ApprovalAction.REJECT, ApprovalAction.REVISE])
+def test_a1v1_non_approve_never_authorises_a_gate_edge(db, world, action) -> None:
+    """A1V-1: a REJECT or REVISE closes its activation and advances the revision,
+    but never authorises the gate's transition."""
+    scope = _seed_scope(db, world, planning_state="PLANNED")
+    _decide_standalone_ready(
+        db, world, scope, GateType.STORY_LOCK, action, key=f"a1v1-{action.value}"
+    )
+    with pytest.raises(GateNotReady), db.transaction() as tx:
+        world.v3_tracks.advance_planning(
+            tx, season_id=scope["season_id"], to="STORY_LOCKED", expected_revision=1
+        )
+    with db.transaction(readonly=True) as tx:
+        track = tx.fetchone(
+            "SELECT planning_state, revision FROM season_tracks WHERE season_id = %s",
+            (scope["season_id"],),
+        )
+    assert track["planning_state"] == "PLANNED"  # zero writes
+    assert track["revision"] == 1
+
+
+def test_a1v1_a_current_approve_authorises_the_standalone_edge(db, world) -> None:
+    """The positive arm: an APPROVE that is the scope's latest terminal activation
+    fact and still current (track at its r+1, fence as it left it) authorises the
+    standalone hop (§6)."""
+    scope = _seed_scope(db, world, planning_state="PLANNED")
+    _decide_standalone_ready(
+        db, world, scope, GateType.STORY_LOCK, ApprovalAction.APPROVE, key="a1v1-current"
+    )
+    with db.transaction() as tx:
+        revision = world.v3_tracks.advance_planning(
+            tx, season_id=scope["season_id"], to="STORY_LOCKED", expected_revision=1
+        )
+    assert revision == 2
+    with db.transaction(readonly=True) as tx:
+        track = tx.fetchone(
+            "SELECT planning_state, content_revision FROM season_tracks WHERE season_id = %s",
+            (scope["season_id"],),
+        )
+    assert track["planning_state"] == "STORY_LOCKED"
+    assert track["content_revision"] == 1  # the lock APPROVE advanced the fence (A1V-3)
+
+
+def test_a1v1_a_superseded_decision_authorises_nothing(db, world) -> None:
+    """A SUPERSEDED fact after the APPROVE (a replacement activation opened and was
+    superseded) means the approval is no longer the latest terminal fact."""
+    scope = _seed_scope(db, world, planning_state="PLANNED")
+    _decide_standalone_ready(
+        db, world, scope, GateType.STORY_LOCK, ApprovalAction.APPROVE, key="a1v1-superseded"
+    )
+    with db.transaction() as tx:
+        replacement = world.v3_tracks.open_gate(
+            tx,
+            gate=GateType.STORY_LOCK,
+            season_id=scope["season_id"],
+            binding_sha256=canonical_hash(season_scope()),
+        )
+        world.v3_tracks.supersede_gate(tx, activation_id=replacement)
+    with pytest.raises(GateNotReady), db.transaction() as tx:
+        world.v3_tracks.advance_planning(
+            tx, season_id=scope["season_id"], to="STORY_LOCKED", expected_revision=1
+        )
+
+
+def test_a1v1_a_stale_approve_refuses(db, world) -> None:
+    """A later decision on a fresh activation advanced the revision past the APPROVE's
+    r+1 — the approval is stale and authorises nothing."""
+    scope = _seed_scope(db, world, planning_state="PLANNED")
+    _decide_standalone_ready(
+        db, world, scope, GateType.STORY_LOCK, ApprovalAction.APPROVE, key="a1v1-stale-approve"
+    )
+    _decide_standalone_ready(
+        db, world, scope, GateType.STORY_LOCK, ApprovalAction.REJECT, key="a1v1-stale-later"
+    )
+    with pytest.raises(GateNotReady), db.transaction() as tx:
+        world.v3_tracks.advance_planning(
+            tx, season_id=scope["season_id"], to="STORY_LOCKED", expected_revision=2
+        )
+
+
+def test_a1v1_the_proof_is_scoped_to_the_complete_scope(db, world) -> None:
+    """A decided gate on one scope never authorises another scope's edge."""
+    scope = _seed_scope(db, world, planning_state="PLANNED")
+    other = _seed_scope(db, world, planning_state="PLANNED")
+    _decide_standalone_ready(
+        db, world, scope, GateType.STORY_LOCK, ApprovalAction.APPROVE, key="a1v1-scope-a"
+    )
+    with pytest.raises(GateNotReady), db.transaction() as tx:
+        world.v3_tracks.advance_planning(
+            tx, season_id=other["season_id"], to="STORY_LOCKED", expected_revision=0
+        )
+
+
 def test_every_gates_reject_result(db, world) -> None:
     """§6's Reject table: no Reject moves a state; the activation closes and the
     scope revision advances once (AR-3/N1R-7)."""
@@ -312,6 +456,49 @@ def test_extension_scope_advancement_consumes_the_extension_revision(db, world) 
         )
     assert season_revision == 0  # the extension's own revision was consumed (N1-15)
     assert extension_revision == 1
+
+
+# --- A1V-3 (fix round 1): the content fence follows the gate --------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("gate", "start", "approve_to", "fence_after"),
+    [
+        (GateType.SEASON_CONCEPT, "PROPOSED", "LOCKED", 0),  # concept approval is no lock
+        (GateType.STORY_LOCK, "PLANNED", "STORY_LOCKED", 1),
+        (GateType.CAST_LOCK, "CASTING", "CAST_LOCKED", 1),
+    ],
+)
+def test_approve_fence_by_gate(db, world, gate, start, approve_to, fence_after) -> None:
+    """§6 AR-6 (A1V-3): STORY_LOCK and CAST_LOCK APPROVE advance the content fence;
+    every other decision advances only the revision."""
+    scope = _seed_scope(db, world, planning_state=start)
+    _decide(db, world, scope, gate, ApprovalAction.APPROVE, key=f"fence-{gate.value}")
+    with db.transaction(readonly=True) as tx:
+        track = tx.fetchone(
+            "SELECT planning_state, revision, content_revision FROM season_tracks "
+            "WHERE season_id = %s",
+            (scope["season_id"],),
+        )
+    assert track["planning_state"] == approve_to
+    assert track["revision"] == 1
+    assert track["content_revision"] == fence_after
+
+
+def test_release_gate_reject_never_touches_the_fence(db, world) -> None:
+    """TEASER_FINAL/LAUNCH are not lock gates: even their decisions keep the fence."""
+    scope = _seed_scope(db, world, planning_state="CAST_LOCKED")
+    _decide(db, world, scope, GateType.TEASER_FINAL, ApprovalAction.REJECT, key="fence-teaser")
+    _decide(db, world, scope, GateType.LAUNCH, ApprovalAction.REJECT, key="fence-launch")
+    with db.transaction(readonly=True) as tx:
+        track = tx.fetchone(
+            "SELECT revision, content_revision, release_state FROM season_tracks "
+            "WHERE season_id = %s",
+            (scope["season_id"],),
+        )
+    assert track["revision"] == 2  # each decision advanced the revision once
+    assert track["content_revision"] == 0  # no lock APPROVE: the fence never moved
+    assert track["release_state"] == "NOT_SCHEDULED"
 
 
 # --- unavailable edges and commands (AR-6) ---------------------------------------------------------

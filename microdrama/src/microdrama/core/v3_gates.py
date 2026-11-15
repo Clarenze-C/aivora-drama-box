@@ -21,7 +21,7 @@ from datetime import datetime
 from typing import Any, Protocol
 from uuid import UUID
 
-from microdrama.contracts.enums import GateType
+from microdrama.contracts.enums import ApprovalAction, GateType
 from microdrama.contracts.errors import (
     GateNotReady,
     NotAvailable,
@@ -32,6 +32,7 @@ from microdrama.contracts.hashing import canonical_hash
 from microdrama.contracts.principals import Principal
 from microdrama.contracts.v3 import RevisionNoteTarget, V3DecisionCommand
 from microdrama.core.auth import require_human_owner
+from microdrama.core.events import append_event
 from microdrama.core.idempotency import CommandResult, IdempotencyService
 from microdrama.core.v3_approvals import record_v3_decision
 from microdrama.core.workflow import require_workflow
@@ -225,6 +226,10 @@ class GateHandlerRegistry:
 
 # --- scope track locks (§6 #2/#3) -------------------------------------------------------------
 
+# §6 AR-6: the gates whose APPROVE advances the content fence (spec §3 — "content_revision
+# bumps only on amendments and lock decisions"). Every other decision bumps only `revision`.
+LOCK_FENCE_GATES = (GateType.STORY_LOCK, GateType.CAST_LOCK)
+
 
 def lock_scope_track(tx: Tx, command: V3DecisionCommand) -> dict[str, Any]:
     """Lock the scope's track rows FOR UPDATE in the §6 order and return the leaf row.
@@ -258,27 +263,62 @@ def lock_scope_track(tx: Tx, command: V3DecisionCommand) -> dict[str, Any]:
     return dict(season_track)
 
 
-def bump_scope_revision(
-    tx: Tx, command: V3DecisionCommand, track: Mapping[str, Any], *, now: datetime
-) -> int:
-    """§5 step 9: advance the scope's decision revision exactly once (r → r+1)."""
+def finalize_scope_revision(
+    tx: Tx,
+    command: V3DecisionCommand,
+    track: Mapping[str, Any],
+    *,
+    now: datetime,
+    correlation_id: UUID,
+) -> tuple[int, int]:
+    """§5 step 9 + §6 AR-6: the decision transaction's SINGLE revision writer.
+
+    Advances the scope's decision revision r → r+1 exactly once, advancing the
+    content fence with it on a lock-gate APPROVE (STORY_LOCK/CAST_LOCK — A1V-3),
+    and appends the decision's ``track.advanced`` event (A1V-9). Neither the
+    recorder nor the handler writes the revision: the handler's authorised
+    transition (§5 step 8) has already written the planning/production state when
+    this runs, so the from→to states are read from the locked row here — the
+    event carries the revision advance even when no state moved (REJECT/REVISE).
+    Returns ``(revision, content_revision)`` — the scope's new authoritative pair.
+    """
     revision = int(track["revision"]) + 1
+    lock_fence = command.action is ApprovalAction.APPROVE and command.gate in LOCK_FENCE_GATES
+    content_revision = int(track["content_revision"]) + (1 if lock_fence else 0)
     if command.gate is GateType.EPISODE_FINAL:
-        tx.execute(
-            "UPDATE episode_tracks SET revision = %s, updated_at = %s WHERE id = %s",
-            (revision, now, track["id"]),
-        )
+        table, state_column, track_name = "episode_tracks", "production_state", "production"
+        aggregate_type, aggregate_id = "episode", command.episode_id
     elif command.extension_id is not None:
-        tx.execute(
-            "UPDATE season_extensions SET revision = %s, updated_at = %s WHERE id = %s",
-            (revision, now, track["id"]),
-        )
+        table, state_column, track_name = "season_extensions", "planning_state", "planning"
+        aggregate_type, aggregate_id = "season", command.season_id
     else:
-        tx.execute(
-            "UPDATE season_tracks SET revision = %s, updated_at = %s WHERE id = %s",
-            (revision, now, track["id"]),
-        )
-    return revision
+        table, state_column, track_name = "season_tracks", "planning_state", "planning"
+        aggregate_type, aggregate_id = "season", command.season_id
+    moved = tx.fetchval(f"SELECT {state_column} FROM {table} WHERE id = %s", (track["id"],))
+    tx.execute(
+        f"UPDATE {table} SET revision = %s, content_revision = %s, updated_at = %s WHERE id = %s",
+        (revision, content_revision, now, track["id"]),
+    )
+    append_event(
+        tx,
+        aggregate_type=aggregate_type,
+        aggregate_id=aggregate_id,
+        event_type="track.advanced",
+        payload={
+            "track": track_name,
+            "from": track[state_column],
+            "to": moved,
+            "gate": command.gate.value,
+            "action": command.action.value,
+            "episode_id": str(command.episode_id) if command.episode_id else None,
+            "extension_id": str(command.extension_id) if command.extension_id else None,
+            "revision": revision,
+            "content_revision": content_revision,
+        },
+        correlation_id=correlation_id,
+        occurred_at=now,
+    )
+    return revision, content_revision
 
 
 # --- the decision service (§5 step order) ----------------------------------------------------
@@ -417,8 +457,12 @@ class V3DecisionService:
             correlation_id=correlation_id,
         )
 
-        # Step 9: advance the decision revision exactly once.
-        revision = bump_scope_revision(tx, command, track, now=now)
+        # Step 9: the transaction's single revision writer — the decision revision
+        # advances exactly once, and with it the content fence on a lock APPROVE
+        # (§6 AR-6, A1V-3); the decision's track.advanced event joins here (A1V-9).
+        revision, content_revision = finalize_scope_revision(
+            tx, command, track, now=now, correlation_id=correlation_id
+        )
 
         # Step 10: the response; the idempotency layer stores it before commit.
         body = {
@@ -432,6 +476,7 @@ class V3DecisionService:
             "activation_id": str(command.activation_id),
             "approval_event_id": str(approval_event_id),
             "revision": revision,
+            "content_revision": content_revision,
         }
         return 202, body
 
@@ -542,23 +587,88 @@ def v3_require_gate_approval(
     episode_id: UUID | None = None,
     extension_id: UUID | None = None,
 ) -> UUID:
-    """The §6 proof for gate-edge advancement outside a decision transaction: the
-    gate's DECIDED event is the scope's latest terminal activation fact."""
-    row = tx.fetchone(
-        "SELECT a.id AS activation_id, e.approval_event_id FROM gate_activations a "
-        "JOIN gate_activation_events e ON e.activation_id = a.id AND e.kind = 'DECIDED' "
-        "WHERE a.gate_type = %s AND a.season_id = %s "
-        "AND a.episode_id IS NOT DISTINCT FROM %s "
+    """The §6 proof for gate-edge advancement outside a decision transaction
+    (A1V-1): the gate's **APPROVE** decision must be the scope's LATEST terminal
+    activation fact AND still current — recorded at the scope's revision *r* with
+    the track now at exactly *r+1* (and, on a lock gate, the content fence it
+    advanced). A REJECT, a REVISE, a later decision or a supersession never
+    authorises the transition.
+
+    The caller holds the scope's track row FOR UPDATE (§6 order); the track read
+    here is a plain read under that lock.
+    """
+    if episode_id is not None:
+        track = tx.fetchone(
+            "SELECT revision, content_revision FROM episode_tracks WHERE episode_id = %s",
+            (episode_id,),
+        )
+    elif extension_id is not None:
+        track = tx.fetchone(
+            "SELECT revision, content_revision FROM season_extensions WHERE id = %s",
+            (extension_id,),
+        )
+    else:
+        track = tx.fetchone(
+            "SELECT revision, content_revision FROM season_tracks WHERE season_id = %s",
+            (season_id,),
+        )
+    if track is None:
+        raise GateNotReady("the season has no workflow track yet")
+
+    latest = tx.fetchone(
+        "SELECT e.kind, e.approval_event_id, a.gate_type, a.id AS activation_id "
+        "FROM gate_activation_events e "
+        "JOIN gate_activations a ON a.id = e.activation_id "
+        "WHERE a.season_id = %s AND a.episode_id IS NOT DISTINCT FROM %s "
         "AND a.extension_id IS NOT DISTINCT FROM %s "
-        "AND e.created_at = (SELECT max(e2.created_at) FROM gate_activation_events e2 "
-        "  JOIN gate_activations a2 ON a2.id = e2.activation_id "
-        "  WHERE a2.season_id = %s AND a2.episode_id IS NOT DISTINCT FROM %s "
-        "    AND a2.extension_id IS NOT DISTINCT FROM %s)",
-        (gate.value, season_id, episode_id, extension_id, season_id, episode_id, extension_id),
+        "ORDER BY e.created_at DESC, e.id DESC LIMIT 1",
+        (season_id, episode_id, extension_id),
     )
-    if row is None or row["approval_event_id"] is None:
+    if (
+        latest is None
+        or latest["kind"] != "DECIDED"
+        or latest["approval_event_id"] is None
+        or latest["gate_type"] != gate.value
+    ):
         raise GateNotReady(f"the {gate.value} edge needs the gate's recorded decision first")
-    return row["approval_event_id"]
+
+    approval = tx.fetchone(
+        "SELECT id, action, entity_type, entity_id, expected_revision, package_hash "
+        "FROM approval_events WHERE id = %s",
+        (latest["approval_event_id"],),
+    )
+    expected_entity = "episode" if episode_id is not None else "season"
+    expected_entity_id = episode_id or season_id
+    if (
+        approval is None
+        or approval["action"] != ApprovalAction.APPROVE.value
+        or approval["entity_type"] != expected_entity
+        or str(approval["entity_id"]) != str(expected_entity_id)
+    ):
+        raise GateNotReady(
+            f"the {gate.value} gate's latest decision did not approve; a REJECT or "
+            "REVISE never authorises this transition"
+        )
+
+    activation = _activation_row(tx, latest["activation_id"])
+    assert activation is not None  # the DECIDED event's FK guarantees the row
+    # Current-authority arithmetic (A1V-1): the approving decision left the track at
+    # exactly its r+1 (and the fence it advanced on a lock gate) — anything later
+    # (another decision, a superseding cycle, an amendment) breaks the equality.
+    lock_fence = gate in LOCK_FENCE_GATES
+    decided_at = int(activation["decision_revision"])
+    fence_then = int(activation["content_revision"])
+    if (
+        approval["package_hash"] != activation["binding_sha256"]
+        or int(approval["expected_revision"]) != decided_at
+        or decided_at + 1 != int(track["revision"])
+        or fence_then + (1 if lock_fence else 0) != int(track["content_revision"])
+    ):
+        raise GateNotReady(
+            f"the {gate.value} approval is stale: the scope moved past the decision "
+            "it recorded; a fresh activation must be decided before this edge opens"
+        )
+    return approval["id"]
 
 
 def build_v3_decision_service(
@@ -584,10 +694,11 @@ __all__ = [
     "GateBinding",
     "GateHandler",
     "GateHandlerRegistry",
+    "LOCK_FENCE_GATES",
     "V3DecisionService",
     "build_v3_decision_service",
     "lock_scope_track",
-    "bump_scope_revision",
+    "finalize_scope_revision",
     "open_activation_exists",
     "resolve_binding",
     "season_open_activation_exists",

@@ -481,10 +481,18 @@ class TrackService:
         extension_id: UUID | None = None,
         now: datetime,
         correlation_id: UUID,
-    ) -> int:
+    ) -> str:
         """The §5 step-8 arm: an authorised gate-edge transition INSIDE the deciding
         transaction (the DECIDED event is being appended by this very transaction, so
-        no separate proof is taken)."""
+        no separate proof is taken).
+
+        A1V-3 (fix round 1): this writes the planning STATE only — the decision
+        transaction's single revision writer (``finalize_scope_revision``, §5 step
+        9) advances the revision and the content fence and appends the decision's
+        ``track.advanced`` event. Neither the recorder nor the handler bumps the
+        revision (N1-7, ruling 3). Returns the target state.
+        """
+        del correlation_id  # the decision's correlation reaches the step-9 event
         track = (
             _lock_extension(tx, season_id, extension_id)
             if extension_id is not None
@@ -495,9 +503,17 @@ class TrackService:
             raise InvalidTransition(
                 f"the {current} → {to} hop is not an authorised gate edge", state=current
             )
-        return self._write_planning(
-            tx, track, to, extension_id=extension_id, now=now, correlation_id=correlation_id
-        )
+        if extension_id is not None:
+            tx.execute(
+                "UPDATE season_extensions SET planning_state = %s, updated_at = %s WHERE id = %s",
+                (to, now, track["id"]),
+            )
+        else:
+            tx.execute(
+                "UPDATE season_tracks SET planning_state = %s, updated_at = %s WHERE id = %s",
+                (to, now, track["id"]),
+            )
+        return to
 
     def advance_production(
         self,
