@@ -1533,7 +1533,10 @@ def test_registry_outcome_clears_when_the_recheck_reports_no_blockers(
     assert revision == 2
     assert episode_state(db, episode) == ("RENDERING", None, 2)
     ((tx_name, row),) = seen
-    assert tx_name == "Tx" and row["outcome"] == outcome.value  # the recheck saw the locked row
+    # the name check allows the lock-order tracer's test-only Tx subclass
+    # (LOCK-ORDER §7 wraps the yielded transaction during test runs)
+    assert tx_name in ("Tx", "TracingTx")
+    assert row["outcome"] == outcome.value  # the recheck saw the locked row
     with db.transaction(readonly=True) as tx:
         assert [e.event_type for e in list_events(tx, episode)][-1] == "episode.outcome_cleared"
 

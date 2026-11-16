@@ -18,8 +18,10 @@ raises ``NetworkBlocked``. Loopback stays allowed for the isolated test servers.
 from __future__ import annotations
 
 import os
+import sys
 import uuid
 from collections.abc import Iterator
+from pathlib import Path
 
 import psycopg
 import pytest
@@ -36,6 +38,28 @@ from microdrama.testing.services import EphemeralPostgres, EphemeralRedis
 @pytest.fixture(autouse=True)
 def _offline_network_guard(monkeypatch: pytest.MonkeyPatch) -> None:
     install_network_guard(monkeypatch)
+
+
+# --- the lock-order tracer (LOCK-ORDER.md v1.1 §7; test-only) ---------------------------------
+# On for the whole suite in every mode except MD_LOCK_TRACER=off. ``record`` mode
+# never raises and writes the session report to MD_LOCK_TRACER_REPORT (the A2
+# bootstrap); ``enforce`` (the default) fails any test whose transaction violates
+# a LOCK-ORDER rule the registry does not classify.
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import lock_tracer  # noqa: E402
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _lock_order_tracer() -> Iterator[lock_tracer.TracerStore]:
+    if os.environ.get("MD_LOCK_TRACER", "enforce") == "off":
+        yield lock_tracer.store()
+        return
+    tracer = lock_tracer.install_lock_tracer()
+    yield tracer
+    report_path = os.environ.get("MD_LOCK_TRACER_REPORT")
+    if report_path:
+        lock_tracer.write_report(report_path)
 
 
 @pytest.fixture(scope="session")
