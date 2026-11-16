@@ -116,6 +116,10 @@ EXPECTED_TABLES = {
     "benchmark_uploads",
     "benchmark_screenings",
     "benchmark_billing_evidence",
+    # A2 (0032-0034)
+    "season_budget_mutex",
+    "budget_steps",
+    "account_cap_amendments",
 }
 
 
@@ -181,6 +185,7 @@ def test_v2_contract_document_migration_and_json_readback(pg_server_dsn: str) ->
         "0031",
         "0032",
         "0033",
+        "0034",
     ]
     with psycopg.connect(dsn) as conn:
         assert conn.execute("SELECT to_regclass('approved_slot_metadata')").fetchone()[0]
@@ -265,6 +270,7 @@ def test_season_story_ledger_migration_preserves_existing_document(pg_server_dsn
         "0031",
         "0032",
         "0033",
+        "0034",
     ]
     ledger = v2_season_story_ledger()
     ledger_body = ledger.model_dump(mode="json")
@@ -337,6 +343,7 @@ def test_pre_0019_backup_restore_recovers_checkpoint(pg_server_dsn: str, tmp_pat
         "0031",
         "0032",
         "0033",
+        "0034",
     ]
     restored_dsn = _fresh_db(pg_server_dsn)
     subprocess.run(
@@ -480,7 +487,7 @@ def test_a_t16_populated_0027_upgrade_to_head(pg_server_dsn: str) -> None:
             jobs_before = tx.fetchall("SELECT * FROM jobs ORDER BY id")
 
         applied = migrate(dsn)
-        assert applied == ["0028", "0029", "0030", "0031", "0032", "0033"]
+        assert applied == ["0028", "0029", "0030", "0031", "0032", "0033", "0034"]
 
         with db.transaction(readonly=True) as tx:
             # every existing row compared and unchanged in its pre-existing columns
@@ -641,7 +648,7 @@ def test_a2_0032_upgrade_on_populated_v1(pg_server_dsn: str) -> None:
                 tx.fetchone("SELECT * FROM budget_accounts WHERE id = %s", (account_id,))
             )
 
-        assert migrate(dsn) == ["0032", "0033"]
+        assert migrate(dsn) == ["0032", "0033", "0034"]
 
         with db.transaction(readonly=True) as tx:
             account_after = dict(
@@ -824,7 +831,7 @@ def test_a2_0033_mutex_steps_and_step_attribution(pg_server_dsn: str) -> None:
                 (charge_id, account_id, reservation_id, uuid.uuid4(), jsonb({"kind": "ACCRUAL"})),
             )
 
-        assert migrate(dsn) == ["0033"]
+        assert migrate(dsn) == ["0033", "0034"]
 
         with db.transaction(readonly=True) as tx:
             assert (
@@ -994,3 +1001,113 @@ def _seed_v3_reservation(tx, account_id: uuid.UUID, *, step_key, semantic_key: s
         ),
     )
     return reservation_id
+
+
+def test_a2_0034_cap_amendments_and_runtime_role(pg_server_dsn: str, runtime_login: str) -> None:
+    """A-T16 (A2 part 3): 0034 applies on a populated V1 database at 0033 head.
+
+    Every V1 row survives, ``amendment_revision`` starts at 0, the three A2
+    tables join ``EXPECTED_TABLES``, and the function-only write boundary is
+    provisioned: ``md_runtime`` is a NOLOGIN group with exactly the runtime
+    grants (SELECT on the amendment table, SELECT/UPDATE on the working tables,
+    EXECUTE on the function — no INSERT anywhere), and a login whose only
+    membership is ``md_runtime`` is refused a direct amendment INSERT.
+    """
+    import psycopg
+
+    dsn = _fresh_db(pg_server_dsn)
+    assert migrate(dsn, target="0033")[-1] == "0033"
+    from microdrama.testing.seed import seed_episode, seed_owner, seed_season
+
+    with Database(dsn) as db:
+        with db.transaction() as tx:
+            owner = seed_owner(tx)
+            season_id = seed_season(tx, owner_id=owner, state="SEASON_APPROVED")
+            episode_id = seed_episode(tx, season_id, state="AWAITING_FINAL_REVIEW")
+            account_id = uuid.uuid4()
+            tx.execute(
+                "INSERT INTO budget_accounts (id, scope_kind, season_id, episode_id, cap_micro_usd)"
+                " VALUES (%s, 'EPISODE', %s, %s, 10000000)",
+                (account_id, season_id, episode_id),
+            )
+
+        assert migrate(dsn) == ["0034"]
+
+        with db.transaction(readonly=True) as tx:
+            assert all(state == "APPLIED" for _, _, state in status(dsn))
+            assert (
+                tx.fetchval(
+                    "SELECT amendment_revision FROM budget_accounts WHERE id = %s", (account_id,)
+                )
+                == 0
+            )
+            assert tx.fetchval(
+                "SELECT pg_has_role(%s, current_user, 'MEMBER')", ("md_runtime",)
+            ) in (False, None)  # the superuser harness is not in the runtime role
+
+    # md_runtime is a NOLOGIN group, never a member of the migration owner, with
+    # exactly the runtime grants (N2R3-2).
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        role = conn.execute(
+            "SELECT rolcanlogin, rolsuper FROM pg_roles WHERE rolname = 'md_runtime'"
+        ).fetchone()
+        assert role is not None and role[0] is False and role[1] is False
+        owner_name = conn.execute("SELECT current_user").fetchone()[0]
+        assert (
+            conn.execute(
+                "SELECT pg_has_role('md_runtime', %s, 'MEMBER')", (owner_name,)
+            ).fetchone()[0]
+            is False
+        )
+        grants = {
+            row[0]
+            for row in conn.execute(
+                "SELECT privilege_type FROM information_schema.role_table_grants "
+                "WHERE grantee = 'md_runtime' AND table_name = 'account_cap_amendments'"
+            ).fetchall()
+        }
+        assert grants == {"SELECT"}  # INSERT/UPDATE/DELETE unreachable via membership
+
+    # The boundary holds for the role the application actually runs as: a login
+    # whose only membership is md_runtime cannot INSERT the amendment table,
+    # reads the working tables, and holds EXECUTE on the function.
+    from psycopg.conninfo import make_conninfo
+
+    login_dsn = make_conninfo(dsn, user=runtime_login)
+    with psycopg.connect(login_dsn) as conn:
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            conn.execute("INSERT INTO account_cap_amendments (id) VALUES (gen_random_uuid())")
+        conn.rollback()  # the refused INSERT aborted the transaction, not the boundary
+        assert conn.execute("SELECT count(*) FROM budget_accounts").fetchone()[0] >= 1
+        assert (
+            conn.execute(
+                "SELECT has_function_privilege(current_user, 'md_apply_cap_amendment"
+                "(uuid,uuid,bigint,bigint,jsonb,jsonb,uuid,uuid,text,text,uuid)', 'EXECUTE')"
+            ).fetchone()[0]
+            is True
+        )
+
+
+def test_lo_c6_md_apply_cap_amendment_body_matches_registry(db) -> None:
+    """LO-C6: the tracer's declared lock sequence for md_apply_cap_amendment is
+    the order the function body actually takes (pg_get_functiondef)."""
+    import lock_tracer as lt
+
+    with db.transaction(readonly=True) as tx:
+        body = tx.fetchval(
+            "SELECT pg_get_functiondef('md_apply_cap_amendment"
+            "(uuid,uuid,bigint,bigint,jsonb,jsonb,uuid,uuid,text,text,uuid)'::regprocedure)"
+        )
+    assert body is not None
+    markers = [
+        (lt.RANK_7A, "FROM public.season_budget_mutex WHERE season_id = v_season"),
+        ((10, 0), "WHERE id = v_parent FOR UPDATE"),
+        ((10, 0), "INTO v_committed FROM public.budget_accounts WHERE id = p_account_id"),
+        ((10, 0), "FROM public.account_cap_amendments WHERE account_id = p_account_id"),
+        ((10, 1), "FROM public.budget_steps s"),
+        ((10, 2), "FROM public.budget_category_allocations WHERE account_id = p_account_id"),
+    ]
+    positions = [body.index(marker) for _, marker in markers]
+    assert positions == sorted(positions), list(zip(positions, (m for _, m in markers)))
+    declared = [rank for rank, _ in lt._SQL_FUNCTIONS["md_apply_cap_amendment"]]
+    assert declared == [rank for rank, _ in markers]

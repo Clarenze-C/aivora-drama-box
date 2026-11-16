@@ -110,7 +110,7 @@ def backfilled(pg_server_dsn: str) -> tuple[str, dict]:
             approval_id=ids["ambiguous_approval"],
             scope_hash=ambiguous_scope,
         )
-    assert migrate(dsn) == ["0024", "0025", "0026", "0027", "0028", "0029", "0030", "0031", "0032", "0033"]
+    assert migrate(dsn) == ["0024", "0025", "0026", "0027", "0028", "0029", "0030", "0031", "0032", "0033", "0034"]
     return dsn, ids
 
 

@@ -119,6 +119,31 @@ def db(db_dsn: str) -> Iterator[Database]:
         database.close()
 
 
+# --- the md_runtime boundary fixtures (A2 §2.3/§10; N2R3-2) -----------------------------------
+# The ephemeral server runs trust auth, so the login needs no password: the DSN's
+# user IS the boundary. md_runtime itself is provisioned by migration 0034.
+
+
+@pytest.fixture(scope="session")
+def runtime_login(pg_server_dsn: str, migrated_template_dsn: str) -> Iterator[str]:
+    """A login role whose only privilege is membership in ``md_runtime`` (0034)."""
+    name = f"md_rt_{os.getpid()}_{uuid.uuid4().hex[:6]}"
+    with psycopg.connect(pg_server_dsn, autocommit=True) as conn:
+        conn.execute(f'CREATE ROLE "{name}" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE')
+        conn.execute(f'GRANT md_runtime TO "{name}"')
+    try:
+        yield name
+    finally:
+        with psycopg.connect(pg_server_dsn, autocommit=True) as conn:
+            conn.execute(f'DROP ROLE IF EXISTS "{name}"')
+
+
+@pytest.fixture
+def runtime_dsn(db_dsn: str, runtime_login: str) -> str:
+    """A DSN into this test's database connected as the ``md_runtime`` login."""
+    return make_conninfo(db_dsn, user=runtime_login)
+
+
 @pytest.fixture(scope="session")
 def redis_url() -> Iterator[str]:
     override = os.environ.get("MICRODRAMA_TEST_REDIS_URL")
