@@ -1,4 +1,4 @@
-A0-R1 FIX1: ALL DONE
+A0-R1 FIX4: ALL DONE
 
 # A0-R1 build report — the isolated `dramabox-llm` ai-route role (claude-configs)
 
@@ -386,3 +386,348 @@ All runs under `systemd-run --scope -p CPUQuota=45% --quiet`,
     executed against pristine `main` @ `02b361a` in the same hour under identical
     conditions and the failure sets compared — identical. Same method for `test_guards.py`
     (main also exits 1 with `Pro login, provider env stripped`).
+
+## Fix round 2 (Codex re-review RR2-1..RR2-7)
+
+Builder: GLM (z.ai), 16 Nov 2026. Input: `codex-review-a0r1-r2.md` (FIX-REQUIRED: 3 BLOCKING +
+4 SHOULD-FIX). All seven findings accepted; every ruling applied as written. Branch
+`worktree-a0r1-airoute`, one commit on top of `b9137f8`: **`f24de0a`**.
+
+### Red → green (tests first)
+
+The fix-round suite `scripts/tests/ai_route/test_dramabox_fix2.py` (15 items) was written first
+and run against **`b9137f8`** (only test-side files present: the new suite, the shim's four new
+modes, and the test bootstrap launcher; production code untouched):
+
+- **Red on b9137f8: `15 failed in 68.07s`** — every RR2 has red tests, no exceptions, no errors.
+- Green after the fix: `15 passed in 33.11s`.
+- Full suite (r1a/r1b/r1c/r1d/fix1/fix2): **`122 passed in 313.48s`** under
+  `systemd-run --scope -p CPUQuota=45%` with `--basetemp=/tmp/claude-0/a0r1-fix2-basetemp`
+  (107 pre-existing + 15 new; the R1d snapshot baselines stayed byte-identical — their tests are
+  in the run and passed unchanged).
+
+### Per-RR2 record (all one commit `f24de0a`)
+
+| RR2 | What was fixed (test → behaviour) | red → green |
+|-----|-----------------------------------|-------------|
+| RR2-1 | The owner's `.running` claim records its own resolved result path. A duplicate observer must supply a DIFFERENT `--result-json`: the owner's path (or a marker predating the field) is refused BEFORE any write — exit 2, a stderr line, a journal record, no result file, no registry touch. With a different path the observer still answers non-terminal IN_PROGRESS and writes only its own file. | `test_rr2_1_observer_with_the_owners_result_path_is_refused_before_any_write` red (the marker had no result path; the observer wrote IN_PROGRESS onto the owner's file, exit 75) → green: refusal before any write, and after the gated owner publishes, its file still reads SUCCEEDED |
+| RR2-2 | `StrictEvidence` accumulates the isolation evidence (init event, tools, MCP servers, tool calls) as stream lines arrive, independent of field parsing, and it is evaluated on every exit path: parse failure, deadline, cancellation, non-zero exit, success. An ESTABLISHED violation always wins → `ISOLATION_VIOLATION` with the output discarded (no `result_text`). | `test_rr2_2_violation_wins_over_parse_failure` red (PARSE_ERROR with output retained), `…_wins_over_deadline` red (DEADLINE), `…_wins_over_cancellation` red (CANCELLED) → all green (ISOLATION_VIOLATION, Bash init cited, output discarded) |
+| RR2-3 | The deadline is created before the first blocking step — the prompt read (select-bounded stdin; a pre-claim DEADLINE result is emitted if it expires). The registry `flock` is `LOCK_NB` + 50 ms sleep slices inside the remaining time (`_flock_bounded`, used by claim/publish/release). Every quota read hands the reader the remaining deadline (`claude_quota(timeout=…)`), and expiry is checked before choosing a terminal outcome — an expired deadline yields DEADLINE, never REFUSED/QUOTA_UNREADABLE. | `test_rr2_3_registry_lock_held_past_the_deadline_is_deadline` red (unbounded flock → subprocess timeout), `…_quota_read_crossing_the_deadline_is_deadline` red (SUCCEEDED, the read was unbounded), `…_quota_reads_carry_the_remaining_deadline` red (reader never called with a timeout), `…_slow_prompt_input_hits_the_deadline` red (blocked in sys.stdin.read) → all green (DEADLINE, launched=false, bounded wall clock) |
+| RR2-4 | A JSON decoding failure on any stream line is sticky: the raw line is kept in the accumulator (`bad_lines`), and the terminal outcome is `PARSE_ERROR` (subject to RR2-2's isolation precedence) — never SUCCEEDED. | `test_rr2_4_corrupt_line_is_a_durable_parse_error` red (the corrupt line was dropped → SUCCEEDED) → green (PARSE_ERROR, the raw file keeps the corrupt line) |
+| RR2-5 | `_open_exclusive` opens an existing file WITHOUT `O_TRUNC`, `fstat`s the descriptor (regular file, `st_nlink == 1`, owned by this user), and only then `ftruncate`s. A planted hard link keeps its content and refuses. | `test_rr2_5_hard_linked_file_keeps_its_content` red (the other name was truncated to empty before the refusal) → green (both names keep the content) |
+| RR2-6 | The remote-policy identity now hashes the source name, the absence rule, the resolved cache path and the resolution rule. `strict_policy_inspect` requires BOTH confirmed rules for an absent remote cache, and models.json records `resolution_rule` (null in production → fail closed). Changing only the cache path changes the identity and the qualified run refuses. | `test_rr2_6_cache_path_change_changes_identity_and_refuses` red (identical identity → SUCCEEDED), `test_rr2_6_identity_digests_bind_path_and_resolution_rule` red (equal digests) → both green |
+| RR2-7 | The `quota_file` branch is deleted from the production path AND from models.json (the key is gone; the token `quota_file` appears nowhere in `ai_route.py`). The seam is a test-only bootstrap launcher (`dbx_airun.py`, generated per rig) that imports the real script and monkeypatches `ai_route.claude_quota` before `main()` — production always calls the real reader, bounded by the deadline. | `test_rr2_7_production_models_json_has_no_quota_file_key` red (key present, null), `…_production_script_has_no_quota_override` red (branch present), `…_config_quota_override_is_ignored` red (a poisoned quota_file config was honoured → REFUSED QUOTA_5H) → all green (dead config; the reader won) |
+
+### The three existing scripts (16 Nov 2026, same conditions as fix1)
+
+- `test_goldfish.py`: **ALL PASS** (exit 0), unchanged.
+- `test_guards.py` and `test_observability.py`: fail from this GLM session under the 45% CPU
+  quota, with per-run timing-shaped failures (guards: a race-section stub timeout on one run, a
+  `stub-calls.jsonl` race on another; observability: the live-file glob/unlink
+  `FileNotFoundError`). **Parity re-verified against pristine `main` @ `02b361a`** in a detached
+  worktree under identical conditions this round: guards fails there too (`plan: Pro login,
+  provider env stripped`), observability fails with the same live-file `FileNotFoundError`.
+  Pre-existing flakiness per fix1 judgement call 14 — not a regression; the deterministic R1d
+  fixtures (in the 122-test suite) are the gate and are byte-identical.
+
+### Judgement calls (fix round 2)
+
+1. **RR2-2 on truncated streams: only ESTABLISHED violations win.** The first implementation
+   evaluated `strict_violation_of` verbatim on the deadline/cancellation paths, so a child killed
+   before emitting its init (hang/close_hang/stdin_stall modes) counted "no init" as a violation
+   → `ISOLATION_VIOLATION` instead of `DEADLINE`/`CANCELLED` (9 pre-existing tests failed in the
+   full-suite run; the fix2 file alone stayed green because its RR2-2 reds all carry positive
+   evidence). Fixed by `strict_violation_of(parsed, truncated=True)` on the two truncated exit
+   paths: an init event that ARRIVED and is malformed/duplicated, tools beyond StructuredOutput,
+   MCP servers, or rogue tool calls still win; a stream that simply never reached its init
+   because we killed the child proves nothing (absence is not evidence on a truncated stream).
+   This matches the ruling's own tests, which all use a violating init, and preserves fix1's
+   missing-init-on-a-complete-stream violation (RR-3) unchanged.
+2. **RR2-4 supersedes one r1a expectation.** `cli_error` mode emits a corrupt stdout line after a
+   valid init; under the binding RR2-4 ruling that stream is now a durable PARSE_ERROR (the CLI
+   violated the stream contract), not CLI_ERROR. `test_cli_error_and_cap_outcomes`'s cli_error
+   half was updated accordingly (the cap half is unchanged). The error/cap mapping itself (RR-4)
+   is untouched — `err_subtype`/`is_error_cap`/`subtype_non_success` still map as before.
+3. **The RR2-1 refusal writes no result file** (exit 2 + stderr + journal only): the observer's
+   only supplied path IS the owner's, so writing any result would itself be the forbidden write.
+   The journal line carries `outcome: REFUSED`, `refusal: RESULT_PATH_COLLIDES_WITH_OWNER`.
+4. **Expiry-before-terminal is scoped to the pre-launch terminal choices** (quota read → launch,
+   admission → REFUSED), which is where the review reproduced REFUSED/QUOTA_UNREADABLE. After a
+   completed model run, a slow `quota_after` read degrades to `unreadable` metadata and never
+   rewrites the outcome — converting a durable, paid SUCCEEDED into DEADLINE over bookkeeping
+   would discard good output. The read itself is still deadline-bounded.
+5. **The deadline is created after flag validation but before the prompt read.** Argparse,
+   `load_models`, `strict_validate` and the result-path checks are non-blocking; the first
+   blocking step is the prompt. Supersedes fix1 judgement call 11 (the prompt read is no longer
+   outside the deadline).
+6. **RR2-7 supersedes fix1 judgement call 4** (the models.json `quota_file` config seam): Codex's
+   round-2 ruling requires a module seam. The rigs still write a `quota_file` key into their test
+   HOME's models.json as a poison canary — if production ever honoured config again, the
+   bootstrap-vs-file divergence test (`test_rr2_7_config_quota_override_is_ignored`) goes red.
+   `test_rr10_env_quota_file_is_ignored` (fix1) now sources its windows from the bootstrap reader;
+   its assertion is unchanged.
+7. **The bootstrap launcher is generated per rig** (`bin/dbx_airun.py` from a template in
+   `test_dramabox_r1a.py`) with this checkout's script path baked in, because the rig's bin dir is
+   a temp dir. It records every quota call's `timeout` to `dbx-quota-calls.jsonl` (the RR2-3
+   evidence) and supports a `dbx-quota-slow` control (a read that crosses the deadline).
+8. **`strict_claim` returns the owner's result path** with the in_progress verdict (3-tuple);
+   a marker without `result_path` (pre-fix2 crashes) yields None, which the caller treats as
+   fail-closed (refuse the observer write). The fix1 claim unit tests were updated to the new
+   signature; their assertions are unchanged or extended (the reclaim test now also asserts the
+   recorded result path).
+9. **One full-suite run was discarded as invalid**: production code was edited while a background
+   suite run was in flight, so the rigs' subprocesses imported a half-edited `ai_route.py`
+   (36 spurious failures). The run was repeated from a clean tree with no concurrent edits:
+   `122 passed in 313.48s`. No code state was ever committed from the invalid run.
+
+### Resume here
+
+Fix round 2 is complete and committed (`f24de0a`, full suite 122 passed). Nothing uncommitted
+except the deliberate leftovers: `scripts/tests/ai_route/test_zz_dbg.py` (untracked debug file,
+left untracked per the brief) and `__pycache__` directories. Next: the final scoped Codex
+re-review of `b9137f8..f24de0a`.
+
+## Fix round 3 (Codex re-review RR3-1..RR3-5 — the structural round)
+
+Builder: GLM (z.ai), 16 Nov 2026. Input: `codex-review-a0r1-r3.md` (FIX-REQUIRED: 4 BLOCKING +
+1 SHOULD-FIX; RR2-4/RR2-7 closed, RR2-1/2/3/6 carried into RR3-1/2/3/5). All five accepted;
+the brief fixed the shape (S1–S4) and ruled fix2 judgement call 4 overruled. Branch
+`worktree-a0r1-airoute`, one commit on top of `f24de0a`: **`1ce19ad`**. Two sessions: the first
+hit the z.ai 5h limit after its green full-suite run but before report/commit; the second
+re-ran the full suite and the three scripts from the identical tree before committing — no code
+changed between the two sessions' runs.
+
+### Red → green (tests first)
+
+`scripts/tests/ai_route/test_dramabox_fix3.py` (10 items) written first, run against `f24de0a`
+(only test-side files present: the new suite, the shim's `no_init_viol_hang` mode, and the
+bootstrap's quota-Nth-read + finalize/emit counters):
+
+- **Red on f24de0a: `10 failed in 61.48s`** — every RR3 reproduction plus the S2 invariant, no
+  errors. (An earlier `9 failed, 1 passed in 60.33s` had one spuriously-passing RR3-5 test —
+  judgement call 8.)
+- Green after the fix: `10 passed in 50.52s`.
+- Full suite (r1a/r1b/r1c/fix1/fix2/fix3/r1d): **`132 passed in 380.54s`**, re-verified by the
+  second session as **`132 passed in 333.39s`**, both under
+  `systemd-run --scope -p CPUQuota=45%` with `--basetemp=/tmp/claude-0/a0r1-fix3-basetemp`
+  (122 pre-existing + 10 new; the R1d snapshot baselines stayed byte-identical — their tests are
+  in both runs and passed unchanged).
+
+### Per-RR3 record (all one commit `1ce19ad`)
+
+| RR3 | What was fixed (test → behaviour) | red → green |
+|-----|-----------------------------------|-------------|
+| RR3-1 | **S1: one output guard.** `_strict_output_refusal` validates `--result-json` once at startup (registry directory, every registry file via `samefile`/realpath, every live owner's recorded result path) before the prompt is read; `strict_write_result` re-checks it on EVERY result write, pre-claim prompt-timeout outputs included. A per-invocation claim ledger (`reg/<inv>/paths.jsonl`, appended under the claim lock) keeps owner paths protected after publication. RR-13/RR2-5 create rules unchanged underneath. | `test_rr3_1_pre_claim_prompt_timeout_never_overwrites_an_owner` red (the pre-claim DEADLINE landed in the owner's file, owner's SUCCEEDED destroyed) → green (exit 2, "recorded owner's result path", SUCCEEDED intact in file and registry); `test_rr3_1_registry_done_path_as_output_is_refused` red (IN_PROGRESS written into the registry's done record) → green (refused at startup before the prompt read, "registry" in stderr, owner undisturbed) |
+| RR3-2 | **S3: positive evidence stands alone.** `strict_violation_of(parsed, truncated=True)` evaluates rogue tool calls, MCP use and (on a complete stream) missing init; a truncated stream suppresses ONLY the missing-init assertion. The finalize funnel runs it on every launched exit path. | `test_rr3_2_rogue_tool_call_without_init_wins_over_deadline` red (DEADLINE) and `…_wins_over_cancellation` red (CANCELLED) → both green: ISOLATION_VIOLATION, "non-StructuredOutput tool calls" cited, output discarded |
+| RR3-3 | **Expiry at selection time.** The finalize funnel re-checks the monotonic deadline after every read, the post-run quota read included: `_deadline_left <= 0` converts any non-DEADLINE terminal to DEADLINE before emission (fix2 judgement call 4 overruled per the brief). | `test_rr3_3_post_run_quota_read_crossing_the_deadline_is_deadline` red (SUCCEEDED chosen after the read crossed expiry) → green (DEADLINE, `launched: true`, refusal_reason names the deadline; the first quota read stays fast so the launch is legal) |
+| RR3-4 | **S4: durable barrier before emission.** `strict_publish` runs under its own 5 s bound (`STRICT_BARRIER_LOCK_S`), never the run deadline; the completion record is written+fsynced BEFORE `finalize()` emits. On barrier failure `_annotate_stuck_claim` retains the `.running` claim (barrier_stuck_ms, barrier_retry_at_ms = +10 min, barrier_outcome) so dedupe answers in_progress even for a dead owner; the emitted terminal carries `barrier: "unwritten: …"`. A publication timeout never re-enters terminal emission. Invariant: a claim is never released without a completion record. | `test_rr3_4_publication_lock_held_through_expiry_keeps_the_replay_barrier` red (SUCCEEDED overwritten by DEADLINE, owner crashed rc 1, journal showed two outcomes, the dead owner's marker was reclaimable → the paid attempt could replay) → green (exactly one SUCCEEDED emission, no completion record, claim retained+annotated, `strict_claim` answers in_progress) |
+| RR3-5 | **Policy identity binds reality.** `strict_policy_inspect`'s remote branch emits `kind/resolved_path` (`os.path.realpath`, never the literal spelling)/`absent_by`/`resolution_rule` for EVERY remote source, present or absent; the digest hashes all four plus bytes-or-absent. | `test_rr3_5_present_cache_path_change_refuses` red (moved cache, identical bytes → SUCCEEDED) → green (rc 2, ISOLATION_UNAVAILABLE, "identity" in the reason); `test_rr3_5_present_remote_identity_binds_path_and_rules` red (path/rule changes kept the digest) → green (all three change it); `test_rr3_5_identity_binds_the_actual_resolution` red (`str(path)` literal was bound) → green (two literals on one real path share the identity; a retargeted literal changes it) |
+| S2 | **One finalize funnel.** Every exit path builds its outcome and calls `strict_finalize`, which alone picks the terminal (precedence ISOLATION_VIOLATION > DEADLINE > CANCELLED > PARSE_ERROR > CAP/CLI > SUCCEEDED; refusals keep their outcome) and emits exactly once (`run["final_code"]` guard); `strict_emit`/`strict_write_result` are its only writing hands. | `test_rr3_s2_every_terminal_goes_through_the_funnel_exactly_once` red (0 finalize entries — the funnel did not exist) → green: SUCCEEDED, replay (0), REFUSED, DEADLINE, ISOLATION_VIOLATION, IN_PROGRESS observer (0) + owner, and pre-claim prompt timeout each (1,1) — counted via bootstrap-injected finalize/emit counters |
+
+Node ids (the orchestrator's re-run list):
+
+```
+scripts/tests/ai_route/test_dramabox_fix3.py::test_rr3_1_pre_claim_prompt_timeout_never_overwrites_an_owner
+scripts/tests/ai_route/test_dramabox_fix3.py::test_rr3_1_registry_done_path_as_output_is_refused
+scripts/tests/ai_route/test_dramabox_fix3.py::test_rr3_2_rogue_tool_call_without_init_wins_over_deadline
+scripts/tests/ai_route/test_dramabox_fix3.py::test_rr3_2_rogue_tool_call_without_init_wins_over_cancellation
+scripts/tests/ai_route/test_dramabox_fix3.py::test_rr3_3_post_run_quota_read_crossing_the_deadline_is_deadline
+scripts/tests/ai_route/test_dramabox_fix3.py::test_rr3_4_publication_lock_held_through_expiry_keeps_the_replay_barrier
+scripts/tests/ai_route/test_dramabox_fix3.py::test_rr3_5_present_cache_path_change_refuses
+scripts/tests/ai_route/test_dramabox_fix3.py::test_rr3_5_present_remote_identity_binds_path_and_rules
+scripts/tests/ai_route/test_dramabox_fix3.py::test_rr3_5_identity_binds_the_actual_resolution
+scripts/tests/ai_route/test_dramabox_fix3.py::test_rr3_s2_every_terminal_goes_through_the_funnel_exactly_once
+```
+
+### Exit paths → the one finalize funnel (`ai_route.py` @ `1ce19ad`)
+
+| Exit path | Where | Funnel call |
+|---|---|---|
+| prompt read crosses deadline (pre-claim) | `run_strict` | `strict_finalize(run, "DEADLINE", False, e)` — through the guarded writer (RR3-1) |
+| registry claim lock crosses deadline | `_run_strict_launched` | `strict_finalize(run, "DEADLINE", False, e)` |
+| replay of a stored answer | 〃 | guarded `strict_write_result(replay=True)`, **no new terminal** |
+| duplicate observer, owner's path supplied | 〃 | exit 2 + journal only — never a write |
+| duplicate observer, own path | 〃 | guarded IN_PROGRESS write — non-terminal |
+| cwd unresolvable / self-check refused / late cwd recheck | 〃 | CANCELLED (if SIGTERM) else ISOLATION_UNAVAILABLE |
+| cancel/expiry before env or spawn | 〃 | CANCELLED / DEADLINE |
+| quota_before read crosses deadline | 〃 | DEADLINE ("the quota read exceeded the deadline") |
+| admission refusal (expiry re-checked first) | 〃 | DEADLINE / `strict_finalize(run, "REFUSED", …, retry_at_ms)` |
+| dry-run | 〃 | releases the claim, exit 0 — never launched, no terminal |
+| completed run, after the post-run quota read | 〃 | `strict_finalize(run, parsed_outcome, True, …)` — expiry re-checked at selection (RR3-3) |
+| `StrictDeadlineReached` mid-run | 〃 | `strict_finalize(run, "DEADLINE", proc is not None, truncated=True)` — evidence still evaluated (S3) |
+| publication barrier | inside `strict_finalize` via `_strict_barrier` | written → emission; unwritten → claim retained+annotated, terminal emitted once with the barrier note (S4) |
+| output-guard refusal at emission time | `strict_emit` → `StrictOutputRefused` | finalize catches: journal REFUSED, exit 2, nothing written |
+
+Usage errors (flag validation, the startup guard refusal, the Pro-caller rule) predate the run
+context and exit 2 without an outcome emission — fix2 judgement call 5's ordering is preserved.
+
+### Scripts and parity (second session's recheck, this tree @ `1ce19ad`)
+
+- `test_goldfish.py`: **ALL PASS** (rc 0) — pristine main `02b361a` also ALL PASS.
+- `test_observability.py`: FAIL (rc 1) with the live-file `FileNotFoundError` signature; pristine
+  main fails identically — the pre-existing flake (fix1 judgement call 14).
+- `test_guards.py`: FAIL (rc 1) on the `plan` race probe ("plan: Pro login, provider env
+  stripped"); the prior session saw TimeoutExpired variants on this tree and a
+  `stub-calls.jsonl` FileNotFoundError on pristine main under load average 30–38 — moving
+  timeout-shaped signatures on both trees, in a role this diff does not touch.
+- Artifacts: `/tmp/claude-0/a0r1-fix3-{goldfish,obs,guards}[-main|-recheck].txt`,
+  suite logs `a0r1-fix3-suite{,2}.txt`.
+
+### Judgement calls (fix round 3)
+
+1. **The claim-path ledger is invocation-scoped.** Both RR3-1 reproductions are
+   same-invocation, so the write-time rule refuses a fresh terminal on any path THIS invocation
+   recorded (`reg/<inv>/paths.jsonl`). A path another invocation once used stays the caller's
+   own choice of output location — r1a's rig legitimately reuses one `result.json` across
+   invocations (26 tests, unchanged); a global rule refused them.
+2. **Owner exception invocation-scoped, replay exception attempt-scoped.** The claim owner
+   (token in hand) may write any path its invocation recorded; a replay may land only the
+   stored answer of the exact (invocation, attempt) — r1c's replay writes (c009/c00c) pass
+   unchanged.
+3. **The live-marker rule skips the owner's own marker.** Without this, a barrier-stuck
+   (retained, annotated) claim would block the owner's own emission — found as a real bug in
+   the first green attempt (the RR3-4 owner produced no result at all).
+4. **Barrier bound 5 s, stuck window 10 min.** Dedupe answers in_progress for a dead stuck
+   owner within the window; after it the marker is reclaimable and an operator may clear it.
+   The claim is never released without a completion record — on barrier failure it is
+   retained, never cleared.
+5. **RR3-3 overrules fix2 judgement call 4** (the brief said so explicitly): expiry is checked
+   at terminal selection after every read, post-run quota reads included — a slow post-run read
+   converts a would-be SUCCEEDED into DEADLINE.
+6. **The startup guard runs after flag validation, before the prompt read** (fix2 judgement
+   call 5's ordering preserved) and applies the absolute rules only; the ledger rules are
+   write-time rules.
+7. **The one-emission invariant lives in `run["final_code"]`**: the first finalize emission
+   records the exit code and later calls return it without writing. The rr3_s2 counters are
+   injected by the test bootstrap only when the module defines `strict_finalize`/`strict_emit`
+   (fix2 trees unchanged); on f24de0a the red was structural — zero funnel entries.
+8. **One RR3-5 red was initially spurious** (`9 failed, 1 passed`): the e2e test overwrote the
+   freshly requalified models dict with a stale one, passing on f24de0a for the wrong reason;
+   fixed to requalify properly, then genuinely red. Canonical red: `10 failed in 61.48s`.
+9. **One full-suite run was discarded as invalid** (the fix2-judgement-call-9 mistake repeated):
+   `ai_route.py` was edited (judgement call 1's scoping fix) while a background suite run was in
+   flight → 7 spurious r1a failures. Killed and re-run clean from a stable tree: 132 passed.
+   The first green run of the fix3 file also had 2 failures — one test bug (`stderr` read after
+   the assert) and judgement call 3's real bug; both fixed before the definitive suite run.
+10. **Session continuity:** the first session's evidence (red/green/suite/parity) was taken
+    from its transcript and on-disk artifacts, then the full suite and the three scripts were
+    re-run by the second session from the identical tree before committing — the numbers above
+    are the second session's own runs where both exist.
+
+### Resume here
+
+Fix round 3 is complete and committed (`1ce19ad`, full suite 132 passed, re-verified 132
+passed). Per the fix3 brief there is no Codex round 4 — A0-R1 ends here pending the
+orchestrator's acceptance re-run of the node-id list above. Leftovers unchanged:
+`scripts/tests/ai_route/test_zz_dbg.py` (untracked debug file, left untracked per the brief)
+and `__pycache__` directories.
+
+## Fix round 4 (orchestrator finding F4 — the stuck-claim replay window)
+
+Builder: GLM (z.ai), 16 Nov 2026. Input: `a0r1-fix4-brief.md` (Opus, the orchestrator's own
+finding — no Codex round; the orchestrator verifies by re-running the tests). F4: on barrier
+failure `_annotate_stuck_claim` stored only the outcome name plus a 10-minute
+`barrier_retry_at_ms`, and `strict_claim` answered `in_progress` at that same `retry_at` —
+after which a dead owner's marker was reclaimable and the A0-D reconciler (retrying at
+`retry_at_ms`, `llm/reconciler.py:274`) re-executed the paid attempt. That broke the S4
+invariant. Branch `worktree-a0r1-airoute`, one commit on top of `1ce19ad`.
+
+### Red → green (tests first)
+
+- Red on `1ce19ad`: **`3 failed in 12.90s`**, each red exactly at the brief's reproduction:
+  - `test_f4_dead_owner_past_window_replays_and_repairs` — the claim RECLAIMED the dead
+    owner's marker and re-executed the attempt (rc 0, fresh SUCCEEDED, no replay message);
+  - `test_f4_dead_owner_inside_window_replays_too` — answered `in_progress`
+    ("this invocation attempt is already running elsewhere; non-terminal answer, retry later");
+  - `test_f4_owner_barrier_retry_publishes_and_clears` — the terminal carried
+    `barrier: 'unwritten: the publication lock exceeded the deadline; the claim is retained
+    so the attempt cannot replay'` after a single barrier attempt.
+- Green after the fix: `3 passed in 11.54s` (plus the adjusted fix3 RR3-4 green in the same
+  run of both files: `4 passed in 31.12s`; the whole fix3 file: `10 passed in 57.56s`).
+- Full suite (r1a/r1b/r1c/fix1/fix2/fix3/**fix4**/r1d): **`135 passed in 379.92s`** under
+  `systemd-run --scope -p CPUQuota=45%` with
+  `--basetemp=/tmp/claude-0/a0r1-fix4-basetemp` (132 pre-existing + 3 new; the R1d snapshot
+  baselines stayed byte-identical — their tests are in the run and passed unchanged).
+
+### What changed (`scripts/ai_route.py`)
+
+- **F4-1 — the stuck marker carries the answer; the next claimant repairs the barrier.**
+  `_annotate_stuck_claim` now stores the FULL terminal result record (`barrier_result`)
+  durably (the §3.5 write path: fsync + directory fsync). In `strict_claim`, under the
+  registry lock it already holds: a marker with a valid `barrier_result` whose owner is not
+  alive gets its completion record written (`done`, only if absent), the marker cleared, and
+  `("replay", barrier_result)` returned — no launch, whatever the clock says. A LIVE stuck
+  owner answers `in_progress` with a SHORT retry (`STRICT_STUCK_RECHECK_MS` = 5 s): it is
+  still retrying the barrier itself (F4-2), and once it dies the replay is immediate.
+  The 10-minute window is deleted (`STRICT_STUCK_RETRY_MS` and `barrier_retry_at_ms` are
+  gone): a stuck claim is never reclaimable by time, so the reconciler's retry at
+  `retry_at_ms` can only ever meet a replay of the stored terminal, never a second execution.
+- **F4-2 — the owner retries the barrier before it exits.** `_strict_barrier` retries
+  `strict_publish` `STRICT_BARRIER_ATTEMPTS` (3) times, each under its own
+  `STRICT_BARRIER_LOCK_S` (5 s) bound with a 0.25 s gap — never the run deadline (S4). A
+  publication lock held past one attempt no longer strands the terminal. Success clears the
+  marker (as before); final failure annotates the claim with the full terminal. The
+  emission count stays exactly one: the retry loop touches only registry state, the result
+  file is written once by `strict_emit` after the barrier returns, and the "unwritten"
+  message now says the claim "is retained **with its terminal**".
+- Out of scope, unchanged: an owner killed mid-run with no terminal (its dead marker — no
+  `barrier_result` — stays reclaimable exactly as the spec says).
+
+### RR3-4 assertions adjusted (the brief's allowance)
+
+Two assertions in `test_dramabox_fix3.py::test_rr3_4_publication_lock_held_through_expiry_
+keeps_the_replay_barrier`, both about the deleted retry window; the behaviour the test
+protects (no re-EXECUTION of the paid attempt, one emission) is unchanged and now stronger:
+
+1. the marker assertion `barrier_retry_at_ms > now` became
+   `barrier_result.outcome == "SUCCEEDED"` (the marker now carries the full terminal);
+2. the final `strict_claim` probe changed its expectation from `in_progress` to `replay` —
+   the probe now also verifies the repair (the completion record written from the stored
+   terminal, the marker cleared).
+
+### Judgement calls (fix round 4)
+
+1. **Old-format stuck markers (fix3-era, no `barrier_result`)**: dead → reclaimable
+   immediately (the time window is gone for them too); alive → the plain live-owner
+   5-minute retry, not the short one. No such markers exist outside fix3-era runs — the
+   role has never run in production.
+2. **`barrier_outcome` kept on the marker** next to `barrier_result`: redundant but
+   one-line grep-able; nothing reads it.
+3. **The retry loop is not deadline-bounded** (S4: the barrier runs after the run; the
+   operation deadline may already be past). Worst case ~15.5 s added to an already-failing
+   finalize, with the child dead — bounded, and it only runs while the barrier keeps failing.
+4. **The repair writes the registry's `done` record directly via `write_json_durable`** —
+   the registry writing its own files bypasses the S1 output guard by design, under the lock
+   it already holds.
+5. **Tests 1–2 exercise the full CLI path** (a second complete invocation), not just
+   `strict_claim`, so "the shim was never launched" is a real assertion (shim-call count
+   unchanged); the stored terminal carries a distinctive `session_id` so a replay of it can
+   never be confused with a fresh execution.
+6. **Test 3's red-ness rides on the 7.5 s lock hold** outlasting old-code's single 5 s
+   attempt: the gate shim reaches finalize ~0.1–0.5 s after the gate opens, so both margins
+   are >2 s.
+7. **Scripts and parity**: a glob run of `scripts/tests/ai_route/` aborted at collection on
+   the three probe scripts (`test_goldfish`/`test_guards`/`test_observability` run live
+   subprocess probes at import time; load average 25–28). Run individually per the fix3
+   protocol: `test_goldfish.py` **ALL PASS**; `test_guards.py` FAIL (rc 1, the plan race
+   probe) and `test_observability.py` FAIL (rc 1, the live-file FileNotFoundError) — both
+   reproduced identically on a pristine `main` checkout @ `02b361a` (parity artifacts
+   `/tmp/claude-0/a0r1-fix4-{guards,obs}[-main].txt`), the documented pre-existing flakes
+   (fix1 judgement call 14) in roles this diff does not touch. The definitive suite run is
+   the 8-file dramabox set above.
+
+Node ids (the orchestrator's re-run list):
+
+```
+scripts/tests/ai_route/test_dramabox_fix4.py::test_f4_dead_owner_past_window_replays_and_repairs
+scripts/tests/ai_route/test_dramabox_fix4.py::test_f4_dead_owner_inside_window_replays_too
+scripts/tests/ai_route/test_dramabox_fix4.py::test_f4_owner_barrier_retry_publishes_and_clears
+scripts/tests/ai_route/test_dramabox_fix3.py::test_rr3_4_publication_lock_held_through_expiry_keeps_the_replay_barrier
+```
+
+### Resume here
+
+Fix round 4 is complete and committed on top of `1ce19ad` (full suite 135 passed). A0-R1
+ends here pending the orchestrator's acceptance re-run of the node-id list above. Leftovers
+unchanged: `scripts/tests/ai_route/test_zz_dbg.py` (untracked debug file, left untracked per
+the brief) and `__pycache__` directories.

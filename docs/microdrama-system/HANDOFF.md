@@ -17,8 +17,40 @@ Everything below this section is history. This section is the live state.
   - Fix round 2 is building: tag `dramabox:a0r1-fix2`, brief `v3-workflow/a0r1-fix2-brief.md`
     (RR2-1..7, all accepted), report `a0r1-build-REPORT.md`.
   - Next: a narrow Codex round 3 on RR2-1..7 only, **operator-approved 16 Nov**. Brief
-    `v3-workflow/codex-a0r1-rereview-r3-brief.md`, scope `b9137f8..HEAD`. It launches once the report
-    reads `A0-R1 FIX2: ALL DONE` and the tracked tree is clean.
+    `v3-workflow/codex-a0r1-rereview-r3-brief.md`, scope `b9137f8..HEAD`.
+  - **Fix2 DONE** at `f24de0a`: 15 red → green, full suite 122 passed, snapshot baselines unchanged.
+  - **Codex R3 = FIX-REQUIRED** (`codex-review-a0r1-r3.md`): RR2-4/5/7 CLOSED; RR3-1..4 BLOCKING (RR3-4
+    is new in fix2); RR3-5 SHOULD-FIX.
+  - **Opus ruling:** no Codex round 4. One *structural* fix round, `v3-workflow/a0r1-fix3-brief.md`:
+    - S1: one output guard at startup;
+    - S2: one `finalize()` funnel with fixed precedence and a deadline check at selection;
+    - S3: positive isolation evidence counts without an init event;
+    - S4: the replay barrier is durable before emission, and a claim is never released without a
+      completion record.
+
+    Fix2 ruling 3 stands; report judgement call 4 is overruled.
+  - **Fix3 DONE `1ce19ad`, verified by Opus 19:45Z:**
+    - the 10 Codex-reproduction tests in `test_dramabox_fix3.py` passed on Opus's re-run
+      (`10 passed in 45.25s`);
+    - the report gives the full suite as `132 passed`;
+    - `strict_finalize` is the single funnel; Opus read it and the exit-path map.
+  - **One Opus finding, F4.** A stuck claim (barrier unwritten) becomes reclaimable after 10 minutes,
+    which is exactly its `retry_at_ms`. The A0-D reconciler retries at `retry_at_ms`
+    (`reconciler.py:274`), so a barrier failure re-runs the paid attempt. Fixed as Small **fix4**
+    (`v3-workflow/a0r1-fix4-brief.md`, tag `dramabox:a0r1-fix4`, marker `A0-R1 FIX4: ALL DONE`):
+    - the stuck marker carries the full result, and the next claimant repairs the barrier and replays
+      it;
+    - the owner retries the barrier before it exits;
+    - the 10-minute window is deleted.
+  - **Fix4 DONE `61c2b2e`. A0-R1 ACCEPTED (Opus, 16 Nov ~20:20Z).**
+    - Opus re-ran fix4's 3 tests plus the RR3-4 test: `4 passed in 29.13s`. The report gives the
+      full suite as `135 passed`. Opus read the diff.
+    - Judgement call accepted: the owner retries the barrier 3 times *before* its single emission,
+      not after, so the emitted terminal shows the true barrier state.
+    - Residual, accepted: if the annotation write itself fails (disk full), the dead marker stays
+      reclaimable. This is the same class as a mid-run kill, which is out of scope per spec.
+  - **Operator decision:** merge `worktree-a0r1-airoute` @ `61c2b2e` into live `/root/.claude`, or ask
+    for a Codex round 4 first. Until the merge, A0-D's gateway can only run against the mock.
 - **Worktrees cleaned 16 Nov (operator OK):** 21 removed with `git worktree remove` (about 1.1 GB freed).
   Kept: `a0d-gateway`, `t031-fix3-worktree`, `t031-native-worktree`. Gate receipts, HEADs and the
   deliberate uncommitted diffs (`t031-r4v-prod7060`, `/tmp/t031-luna-redcheck`) are archived in
@@ -30,13 +62,33 @@ Everything below this section is history. This section is the live state.
     phases A–G and replaces A2 §8.1. It has rules LO-1..8, guards, leaf families, waivers W1–W4, the
     N2R4-1/2/3 rulings (Codex's replacements adopted), and a test-only lock-order tracer as the first
     step of the A2 build.
-  - Codex critique running: tag `dramabox:lock-order-critique`, out `codex-lock-order-critique.md`.
-    One round only; Opus rules on its findings.
-  - Then GLM folds the result into the A2 note: N2R4-1, §8.1 → a pointer, §8.2 rows in ranks. Opus
-    checks that diff; no extra Codex round on the note. Then the A2 build on `feat/a0d-gateway`
-    (`307a81e`), tracer first.
-  - Verified 16 Nov: no code path locks both `provider_operations` and `pod_leases`; the canonical
-    `resolve_podless_create` has no callers (W2); every gate path takes `season_tracks` first (guard).
+  - Codex critique done (`codex-lock-order-critique.md`): FIX-REQUIRED, LO-C1..C6, **all accepted**.
+    **LOCK-ORDER v1.1 committed `9a381bf`** (rulings in its §9).
+    - **Correction:** the 16 Nov "no path locks both `provider_operations` and `pod_leases`" claim was
+      wrong (a single-line grep missed multi-line SQL). The T031 benchmark does lease → reservation →
+      operation; W2 is now unproven until the tracer bootstrap.
+    - **New: package V1-LOCKFIX (Small)** for known V1 deadlocks K1 (identity lock vs story claim) and
+      K2 (publishing post → episode). It runs after the A2 build so the tracer checks it.
+  - **A2 note v1.5 ACCEPTED** (`ed10ee7`, GLM fold; Opus checked the diff). R4 is closed and §8 cites
+    LOCK-ORDER by rank.
+  - **A2 BUILD RUNNING** (started 16 Nov ~18:00Z):
+    - systemd unit **`a2-build-loop`** (script
+      `/tmp/claude-0/-root-AIVORA/7cfbea7c-a093-43f5-8f49-a3e822a6adb3/scratchpad/keep/a2-build-loop.sh`),
+      tag `dramabox:a2-build`, brief `v3-workflow/a2-build-brief.md`;
+    - worktree `.scratch/a0d-gateway`, branch `feat/a0d-gateway` from `307a81e`;
+    - packages P0 (tracer + bootstrap + W2 table) → P1–P3 (0032–0034) → P4 (lookup/admission + §8.2
+      fixes + LO-C2) → P5 (STORY LOCK attach, AR-6) → P6 (Costs API);
+    - report `a2-build-REPORT.md`, marker `A2: ALL PACKAGES DONE`. The loop resumes across z.ai
+      windows (at most 6 runs, 36 quota retries). Check it with `journalctl -u a2-build-loop -o cat`.
+    - **19:45Z:** run 1 hit the z.ai 429 at 19:10Z and then hung instead of exiting. Opus stopped the
+      `claude` child; ai-route returned 75 and the loop resumes after its 600 s sleep. Run 1 left
+      about 1.7k lines uncommitted (0032–0034, tracer, budget/core edits) and no report. The brief now
+      has a resume rule: keep that work, write the report first, commit package by package.
+  - **After the A2 build:**
+    1. Opus rules on the `pending-ruling` items and the W2 table, and re-runs the red/green lines.
+    2. Codex review of the build.
+    3. Full gate.
+    4. V1-LOCKFIX (K1 / K2).
 - **Parked:** the ffmpeg flake under concurrent load (`edit.assemble_episode` / `edit.variants_and_hooks`).
   It is a Small fix and will ride with a later build.
 
