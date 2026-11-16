@@ -13,7 +13,7 @@ from pathlib import Path
 import psycopg
 import pytest
 
-from microdrama.contracts.errors import Conflict
+from microdrama.contracts.errors import Conflict, DuplicateSemanticKey
 from microdrama.contracts.examples import asset_descriptor, v2_episode_pack, v2_season_story_ledger
 from microdrama.contracts.hashing import canonical_hash
 from microdrama.persistence import (
@@ -580,3 +580,170 @@ def test_a_t16_populated_0027_upgrade_to_head(pg_server_dsn: str) -> None:
         assert excinfo.value.details.get("constraint") == "approval_events_one_per_revision"
 
     assert EXPECTED_TABLES <= _tables(dsn)
+
+
+def _seed_v3_season(tx) -> uuid.UUID:
+    """A minimal v3 season row (the A1 command's shape) for budget-schema tests."""
+    from microdrama.contracts.examples import season_scope
+    from microdrama.persistence.db import insert_row
+
+    season_id = uuid.uuid4()
+    insert_row(
+        tx,
+        "seasons",
+        {
+            "id": season_id,
+            "state": "PROPOSED",
+            "title_th": "v3",
+            "title_en": "v3",
+            "approved_scope_hash": canonical_hash(season_scope()),
+            "workflow_version": "v3",
+        },
+    )
+    return season_id
+
+
+def test_a2_0032_upgrade_on_populated_v1(pg_server_dsn: str) -> None:
+    """A-T16 (A2 part 1): 0032 applies on a populated V1 database at 0031 head.
+
+    Every existing row survives compared, applied 0001-0031 checksums are unchanged
+    (the migrator refuses changed applied files), the new parent column is NULL, and
+    the replaced 0003:27-28 predicate refuses the same V1 overage with the trigger's
+    message on INSERT and UPDATE (N2-2). The new kind/cap/parent rules hold:
+    season-scope accounts are v3-only, V1 kinds keep the US$10 bound verbatim, the
+    season kinds allow the US$1,000 sanity ceiling, each season has at most one
+    SEASON_SETUP/SEASON account, and the parent relationship is a child of this
+    season's SEASON account, set once.
+    """
+    dsn = _fresh_db(pg_server_dsn)
+    assert migrate(dsn, target="0031")[-1] == "0031"
+    from microdrama.testing.seed import seed_episode, seed_owner, seed_season
+
+    with Database(dsn) as db:
+        with db.transaction() as tx:
+            owner = seed_owner(tx)
+            season_id = seed_season(tx, owner_id=owner, state="SEASON_APPROVED")
+            episode_id = seed_episode(tx, season_id, state="AWAITING_FINAL_REVIEW")
+            account_id = uuid.uuid4()
+            tx.execute(
+                "INSERT INTO budget_accounts (id, scope_kind, season_id, episode_id, cap_micro_usd)"
+                " VALUES (%s, 'EPISODE', %s, %s, 10000000)",
+                (account_id, season_id, episode_id),
+            )
+        with db.transaction(readonly=True) as tx:
+            account_before = dict(
+                tx.fetchone("SELECT * FROM budget_accounts WHERE id = %s", (account_id,))
+            )
+
+        assert migrate(dsn) == ["0032"]
+
+        with db.transaction(readonly=True) as tx:
+            account_after = dict(
+                tx.fetchone("SELECT * FROM budget_accounts WHERE id = %s", (account_id,))
+            )
+            assert all(account_after[k] == v for k, v in account_before.items())
+            assert account_after["parent_account_id"] is None
+            assert all(state == "APPLIED" for _, _, state in status(dsn))
+
+        # The replaced 0003:27-28 predicate refuses the same V1 overage with the
+        # trigger's message, on INSERT and on UPDATE (N2-2).
+        with pytest.raises(Conflict) as insert_refusal:
+            with db.transaction() as tx:
+                tx.execute(
+                    "INSERT INTO budget_accounts (id, scope_kind, season_id, episode_id,"
+                    " cap_micro_usd, accrued_micro_usd)"
+                    " VALUES (%s, 'EPISODE', %s, %s, 10000000, 10000001)",
+                    (uuid.uuid4(), season_id, episode_id),
+                )
+        assert insert_refusal.value.details.get("sqlstate") == "23514"
+        assert insert_refusal.value.message == (
+            "committed spend exceeds the effective cap unless recorded as overrun"
+        )
+        with pytest.raises(Conflict) as update_refusal:
+            with db.transaction() as tx:
+                tx.execute(
+                    "UPDATE budget_accounts SET settled_micro_usd = 10000001 WHERE id = %s",
+                    (account_id,),
+                )
+        assert update_refusal.value.message == insert_refusal.value.message
+
+        # Season-scope accounts are v3-only: a v1 season refuses SEASON_SETUP.
+        with pytest.raises(Conflict, match="season-scope budget accounts"):
+            with db.transaction() as tx:
+                tx.execute(
+                    "INSERT INTO budget_accounts (id, scope_kind, season_id, cap_micro_usd)"
+                    " VALUES (%s, 'SEASON_SETUP', %s, 0)",
+                    (uuid.uuid4(), season_id),
+                )
+
+        # Kind/cap matrix: V1 kinds keep the US$10 bound verbatim; the season kinds
+        # allow the US$1,000 sanity ceiling and nothing above it.
+        with db.transaction() as tx:
+            v3_season = _seed_v3_season(tx)
+            v3_episode = uuid.uuid4()
+            tx.execute(
+                "INSERT INTO episodes (id, season_id, episode_number, state, approved_scope_hash)"
+                " VALUES (%s, %s, 9, 'PLANNED', %s)",
+                (v3_episode, v3_season, "a" * 64),
+            )
+
+        def _insert_account(kind: str, cap: int) -> None:
+            with db.transaction() as tx:
+                tx.execute(
+                    "INSERT INTO budget_accounts (id, scope_kind, season_id, episode_id,"
+                    " cap_micro_usd) VALUES (%s, %s, %s, %s, %s)",
+                    (uuid.uuid4(), kind, v3_season, v3_episode if kind == "EPISODE" else None, cap),
+                )
+
+        with pytest.raises(Conflict, match="cap out of range"):
+            _insert_account("EPISODE", 10_000_001)  # the verbatim V1 bound
+        _insert_account("SEASON_SETUP", 1_000_000_000)  # the sanity ceiling
+        with pytest.raises(Conflict, match="cap out of range"):
+            _insert_account("SEASON_SETUP", 1_000_000_001)
+        _insert_account("SEASON", 1_000_000_000)
+
+        # Unique partial indexes: one SEASON_SETUP and one SEASON per season.
+        for kind in ("SEASON_SETUP", "SEASON"):
+            with pytest.raises(DuplicateSemanticKey):
+                _insert_account(kind, 0)
+
+        # Parent rules: only a child of this season's SEASON account, set once.
+        with db.transaction() as tx:
+            season_account = tx.fetchval(
+                "SELECT id FROM budget_accounts WHERE season_id = %s AND scope_kind = 'SEASON'",
+                (v3_season,),
+            )
+            setup_account = tx.fetchval(
+                "SELECT id FROM budget_accounts WHERE season_id = %s AND scope_kind = 'SEASON_SETUP'",
+                (v3_season,),
+            )
+            tx.execute(
+                "UPDATE budget_accounts SET parent_account_id = %s WHERE id = %s",
+                (season_account, setup_account),
+            )
+        with pytest.raises(Conflict, match="only a child account"):
+            with db.transaction() as tx:
+                tx.execute(  # the SEASON aggregate may never take a parent (and a
+                    # parentless row keeps the set-once trigger quiet, so the rules
+                    # trigger is the one that answers)
+                    "UPDATE budget_accounts SET parent_account_id = %s WHERE id = %s",
+                    (season_account, season_account),
+                )
+        with db.transaction() as tx:  # create a second season's SEASON account
+            other = _seed_v3_season(tx)
+            tx.execute(
+                "INSERT INTO budget_accounts (id, scope_kind, season_id, cap_micro_usd)"
+                " VALUES (%s, 'SEASON', %s, 0)",
+                (uuid.uuid4(), other),
+            )
+            other_season_account = tx.fetchval(
+                "SELECT id FROM budget_accounts WHERE season_id = %s AND scope_kind = 'SEASON'",
+                (other,),
+            )
+        with pytest.raises(Conflict, match="set once"):
+            with db.transaction() as tx:  # re-pointing an attached child is refused
+                tx.execute(
+                    "UPDATE budget_accounts SET parent_account_id = %s WHERE id = %s",
+                    (other_season_account, setup_account),
+                )
+        assert EXPECTED_TABLES <= _tables(dsn)
