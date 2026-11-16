@@ -1108,6 +1108,8 @@ def test_lo_c6_md_apply_cap_amendment_body_matches_registry(db) -> None:
         ((10, 2), "FROM public.budget_category_allocations WHERE account_id = p_account_id"),
     ]
     positions = [body.index(marker) for _, marker in markers]
-    assert positions == sorted(positions), list(zip(positions, (m for _, m in markers)))
+    assert positions == sorted(positions), list(
+        zip(positions, (m for _, m in markers), strict=True)
+    )
     declared = [rank for rank, _ in lt._SQL_FUNCTIONS["md_apply_cap_amendment"]]
     assert declared == [rank for rank, _ in markers]
