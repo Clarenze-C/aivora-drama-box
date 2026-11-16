@@ -179,6 +179,8 @@ def test_v2_contract_document_migration_and_json_readback(pg_server_dsn: str) ->
         "0029",
         "0030",
         "0031",
+        "0032",
+        "0033",
     ]
     with psycopg.connect(dsn) as conn:
         assert conn.execute("SELECT to_regclass('approved_slot_metadata')").fetchone()[0]
@@ -261,6 +263,8 @@ def test_season_story_ledger_migration_preserves_existing_document(pg_server_dsn
         "0029",
         "0030",
         "0031",
+        "0032",
+        "0033",
     ]
     ledger = v2_season_story_ledger()
     ledger_body = ledger.model_dump(mode="json")
@@ -331,6 +335,8 @@ def test_pre_0019_backup_restore_recovers_checkpoint(pg_server_dsn: str, tmp_pat
         "0029",
         "0030",
         "0031",
+        "0032",
+        "0033",
     ]
     restored_dsn = _fresh_db(pg_server_dsn)
     subprocess.run(
@@ -474,7 +480,7 @@ def test_a_t16_populated_0027_upgrade_to_head(pg_server_dsn: str) -> None:
             jobs_before = tx.fetchall("SELECT * FROM jobs ORDER BY id")
 
         applied = migrate(dsn)
-        assert applied == ["0028", "0029", "0030", "0031"]
+        assert applied == ["0028", "0029", "0030", "0031", "0032", "0033"]
 
         with db.transaction(readonly=True) as tx:
             # every existing row compared and unchanged in its pre-existing columns
@@ -635,7 +641,7 @@ def test_a2_0032_upgrade_on_populated_v1(pg_server_dsn: str) -> None:
                 tx.fetchone("SELECT * FROM budget_accounts WHERE id = %s", (account_id,))
             )
 
-        assert migrate(dsn) == ["0032"]
+        assert migrate(dsn) == ["0032", "0033"]
 
         with db.transaction(readonly=True) as tx:
             account_after = dict(
@@ -747,3 +753,244 @@ def test_a2_0032_upgrade_on_populated_v1(pg_server_dsn: str) -> None:
                     (other_season_account, setup_account),
                 )
         assert EXPECTED_TABLES <= _tables(dsn)
+
+
+def _seed_v1_reservation(tx, account_id: uuid.UUID, *, semantic_key: str) -> uuid.UUID:
+    """A minimal V1 reservation row (step_key NULL by construction)."""
+
+    from microdrama.contracts.cost import ExposureCeilings
+    from microdrama.contracts.enums import PriceUnit
+    from microdrama.persistence.db import jsonb
+    from microdrama.testing.fakes import fake_price_quote
+
+    reservation_id = uuid.uuid4()
+    price = fake_price_quote(unit=PriceUnit.GPU_SECOND)
+    tx.execute(
+        "INSERT INTO reservations (id, account_id, request_id, semantic_key, request_hash,"
+        " category, queue, provider, operation_kind, price, ceilings, reserved_micro_usd,"
+        " state, expires_at, season_id)"
+        " VALUES (%s, %s, %s, %s, %s, 'GPU_GENERATION', 'production', 'runpod',"
+        " 'render.frame', %s, %s, 1_000_000, 'ACTIVE', %s, %s)",
+        (
+            reservation_id,
+            account_id,
+            uuid.uuid4(),
+            semantic_key,
+            "b" * 64,
+            jsonb(price),
+            jsonb(ExposureCeilings(timeout_ms=60_000, max_units=10)),
+            tx.fetchval("SELECT now() + interval '1 hour'"),
+            tx.fetchval("SELECT season_id FROM budget_accounts WHERE id = %s", (account_id,)),
+        ),
+    )
+    return reservation_id
+
+
+def test_a2_0033_mutex_steps_and_step_attribution(pg_server_dsn: str) -> None:
+    """A-T16 (A2 part 2): 0033 applies on a populated V1 database at 0032 head.
+
+    V1 reservations/charges keep ``step_key`` NULL; ``season_budget_mutex`` is
+    v3-only and append-only; ``budget_steps`` is guarded (step-key domain, base
+    counters immutable identity, no delete); the reservation and charge step
+    rules hold for v1 (no step ever) and v3 (a budgeted step of the account's
+    kind); a reservation's step identity is immutable.
+    """
+    from microdrama.persistence.db import jsonb
+
+    dsn = _fresh_db(pg_server_dsn)
+    assert migrate(dsn, target="0032")[-1] == "0032"
+    from microdrama.testing.seed import seed_episode, seed_owner, seed_season
+
+    with Database(dsn) as db:
+        with db.transaction() as tx:
+            owner = seed_owner(tx)
+            season_id = seed_season(tx, owner_id=owner, state="SEASON_APPROVED")
+            episode_id = seed_episode(tx, season_id, state="AWAITING_FINAL_REVIEW")
+            account_id = uuid.uuid4()
+            tx.execute(
+                "INSERT INTO budget_accounts (id, scope_kind, season_id, episode_id, cap_micro_usd)"
+                " VALUES (%s, 'EPISODE', %s, %s, 10000000)",
+                (account_id, season_id, episode_id),
+            )
+            reservation_id = _seed_v1_reservation(tx, account_id, semantic_key="at16-v1-res")
+            charge_id = uuid.uuid4()
+            tx.execute(
+                "INSERT INTO charges (id, account_id, reservation_id, receipt_id, provider,"
+                " provider_receipt_id, kind, cost_basis, provenance, category, amount_micro_usd,"
+                " units, unit, observed_at, receipt)"
+                " VALUES (%s, %s, %s, %s, 'runpod', 'at16-v1-charge-1', 'ACCRUAL',"
+                " 'PROVIDER_REPORTED', 'LIVE_PROVIDER', 'GPU_GENERATION', 1_000_000, 100,"
+                " 'gpu.second', now(), %s)",
+                (charge_id, account_id, reservation_id, uuid.uuid4(), jsonb({"kind": "ACCRUAL"})),
+            )
+
+        assert migrate(dsn) == ["0033"]
+
+        with db.transaction(readonly=True) as tx:
+            assert (
+                tx.fetchval("SELECT step_key FROM reservations WHERE id = %s", (reservation_id,))
+                is None
+            )
+            assert tx.fetchval("SELECT step_key FROM charges WHERE id = %s", (charge_id,)) is None
+            assert all(state == "APPLIED" for _, _, state in status(dsn))
+
+        # v3-only: the season budget mutex exists only for v3 seasons.
+        with pytest.raises(Conflict, match="v3 budget records"):
+            with db.transaction() as tx:
+                tx.execute("INSERT INTO season_budget_mutex (season_id) VALUES (%s)", (season_id,))
+
+        with db.transaction() as tx:
+            v3_season = _seed_v3_season(tx)
+            tx.execute("INSERT INTO season_budget_mutex (season_id) VALUES (%s)", (v3_season,))
+            setup_account = uuid.uuid4()
+            tx.execute(
+                "INSERT INTO budget_accounts (id, scope_kind, season_id, cap_micro_usd)"
+                " VALUES (%s, 'SEASON_SETUP', %s, 0)",
+                (setup_account, v3_season),
+            )
+            episode_account = uuid.uuid4()
+            v3_episode = uuid.uuid4()
+            tx.execute(
+                "INSERT INTO episodes (id, season_id, episode_number, state, approved_scope_hash)"
+                " VALUES (%s, %s, 1, 'PLANNED', %s)",
+                (v3_episode, v3_season, "d" * 64),
+            )
+            tx.execute(
+                "INSERT INTO budget_accounts (id, scope_kind, season_id, episode_id, cap_micro_usd)"
+                " VALUES (%s, 'EPISODE', %s, %s, 10000000)",
+                (episode_account, v3_season, v3_episode),
+            )
+            tx.execute(
+                "INSERT INTO budget_steps (season_id, step_key, cap_micro_usd)"
+                " VALUES (%s, 'step_01', 5_000_000)",
+                (v3_season,),
+            )
+            tx.execute(
+                "INSERT INTO budget_steps (season_id, step_key, cap_micro_usd)"
+                " VALUES (%s, 'step_05', 20_000_000)",
+                (v3_season,),
+            )
+        with pytest.raises(Conflict):  # append-only mutex
+            with db.transaction() as tx:
+                tx.execute("UPDATE season_budget_mutex SET created_at = now()")
+        with pytest.raises(Conflict):
+            with db.transaction() as tx:
+                tx.execute("DELETE FROM season_budget_mutex")
+
+        # budget_steps: the step-key domain, identity immutability, no delete.
+        with pytest.raises(Conflict):
+            with db.transaction() as tx:
+                tx.execute(
+                    "INSERT INTO budget_steps (season_id, step_key, cap_micro_usd)"
+                    " VALUES (%s, 'step_11', 1)",
+                    (v3_season,),
+                )
+        with pytest.raises(Conflict, match="immutable"):
+            with db.transaction() as tx:
+                tx.execute(
+                    "UPDATE budget_steps SET step_key = 'launch' WHERE season_id = %s"
+                    " AND step_key = 'step_01'",
+                    (v3_season,),
+                )
+        with pytest.raises(Conflict):
+            with db.transaction() as tx:
+                tx.execute(
+                    "DELETE FROM budget_steps WHERE season_id = %s AND step_key = 'step_01'",
+                    (v3_season,),
+                )
+
+        # A v3 reservation on the setup account under its real step; refused
+        # for an unbudgeted step, a production step on the setup account and a
+        # NULL step; the step identity is then immutable.
+        with db.transaction() as tx:
+            v3_reservation = _seed_v3_reservation(tx, setup_account, step_key="step_01")
+        with pytest.raises(Conflict, match="budgeted step"):
+            with db.transaction() as tx:  # no such step row for the season
+                _seed_v3_reservation(
+                    tx, setup_account, step_key="launch", semantic_key="at16-no-step"
+                )
+        with pytest.raises(Conflict, match="budgeted step"):
+            with db.transaction() as tx:  # a production step on a setup account
+                _seed_v3_reservation(
+                    tx, setup_account, step_key="step_05", semantic_key="at16-wrong-kind"
+                )
+        with pytest.raises(Conflict, match="budgeted step"):
+            with db.transaction() as tx:  # NULL step on a v3 account
+                _seed_v3_reservation(
+                    tx, setup_account, step_key=None, semantic_key="at16-null-step"
+                )
+        with pytest.raises(Conflict, match="immutable"):
+            with db.transaction() as tx:
+                tx.execute(
+                    "UPDATE reservations SET step_key = 'step_02' WHERE id = %s", (v3_reservation,)
+                )
+        with pytest.raises(Conflict, match="carry no step"):
+            with db.transaction() as tx:  # a v1 reservation may never carry a step
+                tx.execute(
+                    "INSERT INTO reservations (id, account_id, request_id, semantic_key,"
+                    " request_hash, category, queue, provider, operation_kind, price, ceilings,"
+                    " reserved_micro_usd, state, expires_at, season_id, step_key)"
+                    " VALUES (%s, %s, %s, 'at16-v1-with-step', %s, 'GPU_GENERATION',"
+                    " 'production', 'runpod', 'render.frame',"
+                    " (SELECT price FROM reservations WHERE id = %s),"
+                    " (SELECT ceilings FROM reservations WHERE id = %s), 1_000_000,"
+                    " 'ACTIVE', now() + interval '1 hour', %s, 'step_01')",
+                    (
+                        uuid.uuid4(),
+                        account_id,
+                        uuid.uuid4(),
+                        "e" * 64,
+                        reservation_id,
+                        reservation_id,
+                        season_id,
+                    ),
+                )
+
+        # charges carry their reservation's step; a mismatch refuses.
+        with pytest.raises(Conflict, match="carries its reservation"):
+            with db.transaction() as tx:
+                tx.execute(
+                    "INSERT INTO charges (id, account_id, reservation_id, receipt_id, provider,"
+                    " provider_receipt_id, kind, cost_basis, provenance, category,"
+                    " amount_micro_usd, units, unit, observed_at, step_key, receipt)"
+                    " VALUES (%s, %s, %s, %s, 'runpod', 'at16-v3-charge-1', 'ACCRUAL',"
+                    " 'PROVIDER_REPORTED', 'LIVE_PROVIDER', 'RESEARCH_SCRIPT_PROMPTS_METADATA',"
+                    " 1_000_000, 100, 'gpu.second', now(), 'step_02', %s)",
+                    (
+                        uuid.uuid4(),
+                        setup_account,
+                        v3_reservation,
+                        uuid.uuid4(),
+                        jsonb({"kind": "ACCRUAL"}),
+                    ),
+                )
+
+
+def _seed_v3_reservation(tx, account_id: uuid.UUID, *, step_key, semantic_key: str = "at16-v3-res"):
+    """A v3 reservation with an explicit step (NULL allowed for negatives)."""
+    from microdrama.contracts.cost import ExposureCeilings
+    from microdrama.contracts.enums import PriceUnit
+    from microdrama.persistence.db import jsonb
+    from microdrama.testing.fakes import fake_price_quote
+
+    reservation_id = uuid.uuid4()
+    tx.execute(
+        "INSERT INTO reservations (id, account_id, request_id, semantic_key, request_hash,"
+        " category, queue, provider, operation_kind, price, ceilings, reserved_micro_usd,"
+        " state, expires_at, season_id, step_key)"
+        " VALUES (%s, %s, %s, %s, %s, 'RESEARCH_SCRIPT_PROMPTS_METADATA', 'production',"
+        " 'runpod', 'storage.write', %s, %s, 1_000_000, 'ACTIVE', %s, %s, %s)",
+        (
+            reservation_id,
+            account_id,
+            uuid.uuid4(),
+            semantic_key,
+            "c" * 64,
+            jsonb(fake_price_quote(unit=PriceUnit.GPU_SECOND)),
+            jsonb(ExposureCeilings(timeout_ms=60_000, max_units=10)),
+            tx.fetchval("SELECT now() + interval '1 hour'"),
+            tx.fetchval("SELECT season_id FROM budget_accounts WHERE id = %s", (account_id,)),
+            step_key,
+        ),
+    )
+    return reservation_id
