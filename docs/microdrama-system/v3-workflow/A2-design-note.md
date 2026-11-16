@@ -1,12 +1,22 @@
 # A2 design note: budget hierarchy (accounts, steps, amendments, forecasts, costs)
 
-**Version 1.3, 14 Nov 2026. Author: GLM (design note only; one file, no code). Round-3 residuals
-closed per [codex-a2-r3.md](codex-a2-r3.md): the five PARTIAL findings (N2R3-1..N2R3-5 — the
+**Version 1.5, 16 Nov 2026. Author: GLM (design note only; one file, no code). Round-4 closed per
+[codex-a2-r4.md](codex-a2-r4.md) and [LOCK-ORDER.md](LOCK-ORDER.md) v1.1: **N2R4-1** (a `SEASON`
+amendment stores `category_baseline='{}'`, requires empty category deltas, its category
+allocations are verified to stay zero, and the full locked baseline is captured only for spending
+accounts) folds into §2.1/§2.3/§5/§8.2/§10; **N2R4-2** (verification's LO-2 plan includes 451047
+and multi-key blocks for every family) folds into §8.2/§10; **N2R4-3** (`provider_operations`
+before `pod_leases`) is superseded by LOCK-ORDER rank 6c; and §8 no longer restates the global
+order — §8.1 is a pointer to LOCK-ORDER.md v1.1, §8.2 binds every A2-touched transaction to it
+by rank name (citations re-verified read-only @ `307a81e`), and §8.3 carries LOCK-ORDER's build
+additions (tracer bootstrap, SQL-function registry, LO-C2 ancestry queries, the LO-C3 fix; K1/K2
+stay in the V1-LOCKFIX package). v1.4: the order table moved out into LOCK-ORDER.md (`9a381bf`;
+no edit to this note). v1.3, 14 Nov: round-3 residuals closed per
+[codex-a2-r3.md](codex-a2-r3.md): the five PARTIAL findings (N2R3-1..N2R3-5 — the
 allocation-baseline evidence, the runtime-role privilege boundary, deferred step-bounds, the SQL
 hierarchy ELSE branch, the service-principal response mapping) are folded in below per their
-replacement wording, and §8's global lock order is restated as an enforceable order table
-(transaction → locks in order → writes) — **round-3 residuals closed (GLM); operator-authorized
-R4 follows**. v1.2 (13 Nov): round-2 rulings per
+replacement wording, and §8's global lock order was restated as an enforceable order table
+(superseded in v1.5 by the LOCK-ORDER.md pointer). v1.2 (13 Nov): round-2 rulings per
 [a2-recritique-rulings.md](a2-recritique-rulings.md), all 10 findings (N2R2-1..N2R2-10 from
 [codex-a2-note-recritique.md](codex-a2-note-recritique.md), 7 BLOCKING + 3 SHOULD-FIX) ACCEPTED;
 five were confirmed CLOSED by round 3. v1.1 (same day): round-1 critique per
@@ -151,7 +161,9 @@ by the set-once trigger above (the `md_benchmark_set_once` pattern,
 (Python scope resolution never returns a `SEASON` account, §3.1; 0033's step-linkage guard refuses
 any reservation whose account kind is not `EPISODE`/`SEASON_SETUP`). `lock_categories`
 (`S/budget/ledger.py:205-214`) still requires the full category set on every account, so SEASON
-accounts get category rows with `allocated_micro_usd = 0` at creation.
+accounts get category rows with `allocated_micro_usd = 0` at creation — and those allocations are
+**verified to stay zero**: a `SEASON` amendment stores `category_baseline='{}'` and requires empty
+`category_deltas`; the full locked baseline is captured only for spending accounts (N2R4-1, §2.3).
 
 ### 2.2 Migration 0033 — mutex, steps, step attribution
 
@@ -419,8 +431,10 @@ consistency guard is not a BEFORE trigger):
      `budget_steps_cap_amendment_only` rejects a valid multi-step reduction: lowering a setup
      cap 100→50 while its steps go 50/50→25/25 leaves an intermediate total of 75 at the first
      step update — commit-time state is the only sound witness (N2R3-3);
-   - the aggregate `SEASON` account: `category_deltas = '{}'`, `category_baseline = '{}'`, and
-     its allocations remain 0 (no reservation ever lands there).
+   - the aggregate `SEASON` account (**N2R4-1**): `category_deltas = '{}'`,
+     `category_baseline = '{}'`, and its category allocations are **verified to stay zero** (no
+     reservation ever lands there — §2.1's two refusals); the full locked baseline exists only
+     for spending accounts.
 
 The sanctioned write path is one SQL function, so the serialisation is not caller-dependent
 (N2-4). `md_apply_cap_amendment(p_account_id, p_predecessor_id, p_old_effective, p_new_effective,
@@ -429,7 +443,8 @@ p_idempotency_key, p_amendment_id) RETURNS integer`, called by the §5 command i
 transaction. The function runs the **same protocol as §3.2's helper** — fetch and verify the
 mutex row, re-read kind and attachment under it (N2R2-1) — then validates the prior tip under
 locks, locks the affected step/category rows and captures the **category baseline** under those
-locks (N2R3-1), before inserting (N2R2-2):
+locks — **for spending accounts only: a `SEASON` amendment stores `'{}'` and its zero allocations
+are verified instead (N2R4-1)** — before inserting (N2R2-2):
 
 ```sql
 -- §6-#7 order throughout: mutex → SEASON (child amendments) → account → amendment tip
@@ -462,11 +477,18 @@ SELECT * INTO v_tip FROM account_cap_amendments WHERE account_id = p_account_id
 PERFORM 1 FROM budget_steps s WHERE s.season_id = v_season AND s.step_key IN
   (SELECT jsonb_object_keys(p_step_deltas)) FOR UPDATE;
 PERFORM 1 FROM budget_category_allocations WHERE account_id = p_account_id FOR UPDATE;
-SELECT COALESCE(jsonb_object_agg(category, allocated_micro_usd), '{}'::jsonb)
-  INTO v_baseline FROM budget_category_allocations WHERE account_id = p_account_id;
--- ^ CAPTURE THE BASELINE (N2R3-1): every category's allocation, read under the row locks
---   taken above, BEFORE any delta is applied — stored on the amendment row as SQL-visible
---   apply-once evidence the deferred trigger reads at commit
+IF v_acct.scope_kind = 'SEASON' THEN
+  v_baseline := '{}'::jsonb;
+  -- ^ N2R4-1: the aggregate never captures a baseline — its category rows exist (§2.1) but are
+  --   verified to stay zero by the deferred guard, never snapshotted
+ELSE
+  SELECT COALESCE(jsonb_object_agg(category, allocated_micro_usd), '{}'::jsonb)
+    INTO v_baseline FROM budget_category_allocations WHERE account_id = p_account_id;
+  -- ^ CAPTURE THE BASELINE (N2R3-1), SPENDING ACCOUNTS ONLY (N2R4-1): every category's
+  --   allocation, read under the row locks taken above, BEFORE any delta is applied — stored
+  --   on the amendment row as SQL-visible apply-once evidence the deferred trigger reads at
+  --   commit
+END IF;
 -- INSERT the amendment row (carrying category_baseline) and advance the account revision
 -- atomically with the delta application; category deltas and step_deltas apply ONCE (one
 -- UPDATE per named key — each step UPDATE passes 0034's budget_steps_cap_amendment_only row
@@ -859,7 +881,8 @@ re-checked by the §2.3 SQL constraint trigger — the backstop is not Python-on
   `new_effective_child ≤ md_effective_cap(season) − (season.committed − child.committed)` — the
   raised child must still fit the season envelope around its siblings' commitments; a `SEASON`
   raise needs its own amendment row (which is what an episode-count change or extension writes,
-  with empty `category_deltas`, §2.3);
+  with empty `category_deltas` and `category_baseline='{}'`, its category allocations verified to
+  stay zero — §2.3, N2R4-1);
 - lowering: `new_effective ≥ committed` (never below existing exposure);
 - for spending accounts `Σ category_deltas = new − old` and the resulting allocations sum to
   `new_effective` (§2.3 re-checks the final state); `step_deltas` may only move caps of steps owned
@@ -1012,94 +1035,97 @@ actor_owner_id, revision}`. The `create_v3_season` response is defined here with
 The §6 table (A1 §9) row 7 in full: `season_budget_mutex → SEASON → child accounts (id order) →
 budget_steps → categories → reservations → charges/receipts`, the audit including provider-operation
 advisory locks and caller-owned billing transactions — **complete outer transactions, not just the
-shared helpers' interiors** (N2-5; N2R2-4). v1.3 states the order as an **enforceable table**
-(N2R2-4's "one ordered sequence", made concrete): §8.1 defines the global order; §8.2 binds every
-A2-touched transaction to it and lists its writes.
+shared helpers' interiors** (N2-5; N2R2-4). v1.5 cites the order instead of restating it: §8.1
+points at LOCK-ORDER.md; §8.2 binds every A2-touched transaction to it **by rank name** and lists
+its writes; §8.3 carries LOCK-ORDER's build additions into A2's deliverables.
 
-### 8.1 The global lock order (normative)
+### 8.1 The global lock order (pointer)
 
-Every transaction that takes any lock named here — a 451xxx advisory, a `season_budget_mutex`, or
-any #7 budget row lock — acquires its locks as a **subsequence of this order**: it may skip every
-family it does not need, but the relative order of the locks it does take must match the table.
-Advisory families are taken in **ascending tag order (451045 → 451051)**, each family's keys as
-one **sorted block** acquired at the outermost transaction boundary, before every stage-2/3/4
-lock.
-
-| Stage | Lock family | Order within the family | Sites |
-|---|---|---|---|
-| 1a | billing-query advisory — `pg_advisory_xact_lock(hashtextextended(key, 451045))` | one key: `query_id` | `S/budget/billing.py:256` |
-| 1b | billing-bucket advisory (…, **451046**) | **all** of the transaction's buckets, `bucket_identity_sha256` ascending | `S/budget/billing.py:297` |
-| 1c | reconciliation advisory (…, **451047**) | all of the transaction's allocation keys, ascending | `S/budget/service.py:611` |
-| 1d | verification-finalization advisory (…, **451048**) | one key | `S/budget/service.py:729` |
-| 1e | billing-recovery advisory (…, **451049**) | one key | `S/budget/service.py:761` |
-| 1f | invoice-period advisory (…, **451050**) | keys `{provider_account_ref}:{pod_id}`, ascending | `S/budget/billing.py:496` |
-| 1g | podless-create advisory (…, **451051**) | one key: `lease_id` | `S/budget/billing.py:828` |
-| 2 | evidence/provider/lease **row** locks — `runpod_billing_queries` → `runpod_billing_buckets` → `pod_leases` → `provider_operations` | rows in identity order within each table; tables in the listed order | `S/budget/billing.py:260`/`:301`/`:830`; `S/core/provider_ops.py:91-95` |
-| 3 | **every** required `season_budget_mutex` | all of the transaction's seasons, `season_id` ascending — before any account lock of any of those seasons | 0033 (§2.2) |
-| 4 | per season, in `season_id` order, the #7 chain: `SEASON` account → child accounts → `budget_steps` → categories → reservations; charge/receipt inserts last | children by `id`, steps by `step_key`, categories by category, reservations by `id` | §3.2; A1 §9 |
-
-**Why this eliminates the `#6 → #7 → #6` cycle (N2R2-4, made concrete).** The two live cycles:
-ingestion reached `:297` again *below* budget locks (bucket advisory → reconcile's advisory +
-budget chain → next bucket advisory), and invoice verification acquired its season mutexes only
-inside the per-bucket ingestion its `:666` loop triggers at `:753` — so an invoice transaction
-could hold a season mutex and request its next bucket while an ingester held that bucket and
-waited for the mutex. Under §8.1 this is impossible **by construction**: the outermost
-transaction plans **every stage-1 advisory it will ever need** — ingestion: its query key, every
-bucket key, every allocation's reconciliation key; verification: its invoice-period key, every
-synthetic query, every bucket the period may verify, its finalization key; expiry: none — and
-takes them as sorted blocks in ascending tag order **before the first stage-2/3/4 lock**. No
-transaction ever requests a stage-1 lock while holding a stage-3/4 lock; all of a transaction's
-bucket keys are held before any of them is used; cross-season transactions hold **all** their
-mutexes (stage 3) before any account lock (stage 4). The wait-for graph is acyclic because every
-edge follows one total order. Inner helpers — the `:666` loop's ingestion calls, a
-reconciliation composed after other budget work, the ingest core inside verification — **reuse
-the outer plan** and acquire nothing new.
-
-**The provider-operation family sits outside the seven.** Tag-0 advisories
-`pg_advisory_xact_lock(hashtextextended('md-job:{job_id}', 0))` then
-`hashtextextended('md-reservation:{reservation_id}', 0)`
-(`S/core/provider_ops.py:121`/`:124`, job before reservation, always in this order) are taken by
-`begin` after a reservation **FOR SHARE** read-guard (`:179-181`) and before the
-`provider_operations` insert. No transaction takes both a tag-0 and a 451xxx advisory; `begin`
-takes no counter lock and no other #7 lock beyond the read-guard; and the read-guard's only
-counterpart (`release`, taking the same row FOR UPDATE inside its own stage-4 chain) can never
-hold-and-wait against `begin` in both directions — the family is unconstrained by the stages and
-cannot join a #6↔#7 cycle (A1 §9 audited; A2 changes nothing there).
+The normative global lock order for phases A–G is [LOCK-ORDER.md](LOCK-ORDER.md) v1.1 — it
+**replaces** this note's former order table (its authority clause says so). This note does not
+restate the order: it uses LOCK-ORDER's rank names — **1** (idempotency row), **2a**
+(`season_tracks`), **2b** (`season_extensions`), **3** (`episode_tracks`), **4** (scope domain
+rows), **5** (`jobs`), **6a** (tag-0 provider-op advisories), **6b** (billing advisories, seed
+order 451045 → 451046 → 451047 → 451048 → 451049 → 451050 → 451051), **6c** (billing/provider
+rows), **7a** (`season_budget_mutex`), **7b** (the per-season budget chain) — and its rules
+**LO-1..LO-8**, guards (its §3), leaf families (§4), waivers **W1–W3** and known defects
+**K1–K2** (§5). Every §8.2 cell below is a sequence of those rank names with its concrete keys;
+every deviation needs an orchestrator ruling recorded in LOCK-ORDER §8.
 
 ### 8.2 Transaction audit (locks in order → writes)
 
-| Transaction | Locks in order (per §8.1) | Writes | Verdict |
-|---|---|---|---|
-| `reserve` (V3) | policy checks (no locks) → tx: stage 3 → stage 4 (SEASON → child → step row → categories) → replay read → all admission checks → atomic tail (§3.3) | `reservations` insert; step/category/account counters (mirrors incl. envelope + parent); spill: `budget_transfers` + category allocations; cleanup: `cost_overruns` rows, `overrun_micro_usd`, blocked flags | conforms (§3.3; N2-14) |
-| `release` (`S/budget/service.py:484-543`) | stage 3 → stage 4: SEASON → child (`:500`) → categories (`:501`) → reservation (`:502`) — today's order preserved, hierarchy prepended | reservation state; counters | conforms |
-| `expire_stale` (`S/budget/service.py:544-576`) | **today: per distinct account in `account_id` order (`:556`): hierarchy (mutex → SEASON, added by A2) → child (`:562`) → categories (`:563`) → reservations (`:566`) — a second season's mutex lands after the first season's account locks (N2R2-4).** Fix: stage 3 — every required mutex, `season_id` order — then per account in id order, stage 4: SEASON → child → categories → reservations | reservation `reserved → accrued`; counters | **fixed** — multi-season-expiry race §10 |
-| `record_usage_in_transaction` (`S/budget/service.py:864-880`) | stage 3 → stage 4: SEASON → child (`:872`) → categories (`:873`) → linked reservation (`_linked_reservation`, `:1068-1080`) | `charges` insert; counters | conforms |
-| `_record_gpu_interval` (`S/budget/service.py:882-956`) | stage 3 → stage 4: SEASON → child (`:912`) → categories (`:913`) → lease read → overlap check; the pod EXCLUDE gist 40P01 mapping (`:997-1006`) unchanged | `charges` + interval inserts; counters | conforms |
-| `settle_billed_lease` (`S/budget/billing.py:1268-1383`) | **today: child account (`:1296`) → reservation (`:1297`) → `record_usage_in_transaction` (`:1367`) — child-before-parent, the inversion the spec names.** Fix: stage 3 → stage 4 hierarchy before `:1296`; the rest unchanged | settlement `charges` insert; counters | **fixed** — competing test §10 |
-| billing ingestion — the janitor's per-pod call (`S/rendering/janitor.py:1047` → `ingest`, `S/budget/billing.py:207-241`: **one self-contained transaction per pod**; the sweep holds no lock across pods) | **today: 451045 (`:256`) → query row (`:260`) → per bucket: 451046 (`:297`) → bucket row (`:301`) → per allocation `reconcile_provider_allocation_in_transaction` (451047 + budget chain, `billing.py:370-373`) → **next** 451046 — the `#6 → #7 → #6` cycle (N2-5/N2R2-4).** Fix: stage 1 in tag order — 451045, then **every** bucket's 451046 (`bucket_identity_sha256` sorted), then **every** allocation's 451047 — then stage 2 (query + bucket rows), then stages 3–4 per season; the bucket loop reuses the plan, no reacquisition | `runpod_billing_queries` / `_query_skipped_buckets` / `_billing_buckets` / `_billing_allocations` inserts; `charges` + counters via reconcile | **fixed** — competing-ingestion + invoice-vs-ingestion tests §10 |
-| `verify_invoice_period` (`S/budget/billing.py:448-693`) | **today: 451050 (`:496`) → evidence reads → MATCHED loop (`:666`) → `_verify_bucket_revision_in_transaction` → inner `_ingest_in_transaction` (`:753`) per bucket, each taking a fresh 451045/451046 and the budget chain below held evidence state — the outer `#6 → #7 → #6` (N2R2-4).** Fix: plan up front, stage 1 in tag order — 451045 (every synthetic query), 451046 (every bucket the period may verify), 451048 (finalization), 451050 (the period) — then stage 2 (evidence + bucket rows), then stages 3–4; the `:666` loop and its `:753` calls reuse the plan and take no new lock | `runpod_billing_period_evidence` insert; verified bucket revisions + `runpod_billing_invoice_verifications` inserts; `charges` + counters (finalization / inner ingest) | **fixed** — invoice-vs-ingestion race §10 |
-| `resolve_podless_create` (`S/budget/billing.py:785-912`) | stage 1g (451051, `:828`) → stage 2 (`pod_leases` row, `:830`) → stages 3–4 via `record_usage_in_transaction` (`:911`) — one advisory, then the chain, no reacquisition | resolution insert; lease window update; `billing.podless_create_resolved` event; BILLED-0 `charges` insert; counters | audited — conforms |
-| `resolve_billing_recovery` (`S/budget/service.py:747-831`) | stage 1e (451049, `:761`, before budget) → stages 3–4: hierarchy → child (`:811`) → categories (`:812`) → charge (`:817`) → resolution insert (`:820`) | recovery `charges` insert; resolution insert; counters | **fixed** (hierarchy prepended before `:811`) |
-| `reconcile_provider_allocation_in_transaction` (`S/budget/service.py:589-…`) | stage 1c (451047, `:611`) → stage 2 (posting row FOR UPDATE, `:615`) → stages 3–4: hierarchy → child (`:654`) → categories (`:655`) → `_lease_window_reservation` FOR UPDATE (`:1040-1065`) → charge. The per-call advisory is correct for a standalone call; a caller-owned transaction that will reconcile **after** budget work carries this advisory in its outer stage-1 plan — reconciliation never takes a new #6 lock below a held #7 lock (N2R2-4/§8.1) | `charges` insert; counters | **fixed** (hierarchy before `:654`; advisory planned at the outermost transaction when composed) |
-| `record_provider_invoice_verification_in_transaction` (`S/budget/service.py:718-745`) | stage 1d (451048, `:729`) → finalization row (`:732`) — no account locks (evidence only) | finalization row | audited — no budget locks, no inversion possible |
-| `transfer` (`S/budget/service.py:1228-1272`) | stage 3 → stage 4: SEASON → child (`:1246`) → categories (`:1247`) | `budget_transfers` insert (atomic tail, `S/budget/ledger.py:417-421`); category allocations; counters | conforms |
-| `attribute_setup_cost` (V3, §6) | stage 3 → stage 4: SEASON → source (setup) → target accounts in id order | `cost_allocations` rows only — no counter moves | conforms |
-| `approve_setup_budget` / `amend_account_cap` (§5) | idempotency row (#1) → RETRY_WAIT job rows FOR UPDATE (#5) → stage 3 → stage 4: SEASON (child amendments) → account → amendment tip → steps → categories (baseline captured here, N2R3-1) → amendment insert + revision advance → step/category deltas → job UPDATE | `account_cap_amendments` row (incl. `category_baseline`); `budget_accounts.amendment_revision`; `budget_steps` caps; category allocations; `jobs.run_after` | conforms (#5 before #7; no existing path takes job→budget — A3 must preserve this; recorded as A2's only new order, with the §10 race test) |
-| STORY LOCK decision + attach (§4) | A1 §5 order (1 → 2 → 4 → episode/track inserts → 3) then stage 3 (mutex) → stage 4: setup lock → SEASON create → parent set → episode accounts → steps | `SEASON` account; `parent_account_id` attach; `EPISODE` accounts; `budget_steps` rows | conforms (inserts of not-yet-existing rows serialise under the mutex + unique indexes, per A1 §9's justification) |
-| `create_v3_season` | idempotency (#1) → A1's creation order (incl. `season_owners` creator link) → mutex row + setup account inserts | seasons + `season_tracks(IDEA)` + `season_budget_mutex` + `SEASON_SETUP` (base 0, categories 0) + `season_owners` | conforms |
-| provider-op `begin` (`S/core/provider_ops.py:144-273`) | reservation FOR SHARE read-guard (`:179-181`) → tag-0 `md-job` advisory (`:121`) → tag-0 `md-reservation` advisory (`:124`) → `provider_operations` insert | `provider_operations` row + its event | audited — outside the seven families (§8.1); no counter lock, no cycle |
-| V1 paths | helper is a no-op (no mutex row, `workflow_version='v1'`): lock sequences byte-identical to today; the stage-1 planning of ingestion/verification/expiry acquires nothing for a V1-only batch (V1 seasons have no mutex rows; single-bucket single-season behaviour unchanged) | unchanged | untouched |
+Ranks and rule numbers are LOCK-ORDER §1/§2 via §8.1's pointer; the braces name each family's
+concrete keys at `307a81e`.
 
-**Cross-season ordering (N2-5)** is stage 3: a transaction needing the budget chains of more than
+| Transaction | Locks in order (LOCK-ORDER ranks → concrete keys) | Writes | Verdict |
+|---|---|---|---|
+| `reserve` (V3) | policy checks (no locks) → tx: `7a {season}` → `7b: SEASON → child {account_id} → budget_steps {step_key} → categories {category}` → replay read → all admission checks → atomic tail (§3.3) | `reservations` insert; step/category/account counters (mirrors incl. envelope + parent); spill: `budget_transfers` + category allocations; cleanup: `cost_overruns` rows, `overrun_micro_usd`, blocked flags | conforms (§3.3; N2-14) |
+| `release` (`S/budget/service.py:496`, `release_in_transaction :512-519`) | `7a {season}` (hierarchy prepended by A2) → 7b: SEASON → child (lock_account, `:516`) → categories (`:517`) → reservation (`:518`) — today's order preserved | reservation state; counters | conforms |
+| `expire_stale` (`S/budget/service.py:561-582`) | **today: per distinct account in `account_id` order (`:578-582`): child → categories → reservations — a second season's 7a lands after the first season's 7b rows (N2R2-4; C7).** Fix: `7a {every required season, season_id ascending}` → then per account in id order `7b: SEASON → child → categories → reservations` | reservation `reserved → accrued`; counters | **fixed** — multi-season-expiry race §10 |
+| `record_usage_in_transaction` (`S/budget/service.py:880`) | `7a {season}` → 7b: SEASON → child (lock_account, `:888`) → categories (`:889`) → linked reservation | `charges` insert; counters | conforms |
+| `_record_gpu_interval` (`S/budget/service.py:898`) | `7a {season}` → 7b: SEASON → child (`:928`) → categories (`:929`) → lease read (no lock) → overlap check; the pod EXCLUDE gist 40P01 mapping unchanged | `charges` + interval inserts; counters | conforms |
+| `settle_billed_lease` (`S/budget/billing.py:1302-1400`) | **today: child account (`:1329`) → reservation (`:1330`) → `record_usage_in_transaction` (`:1400`) — child-before-parent, the inversion the spec names (C3).** Fix: `7a {season}` → `7b: SEASON → child → reservation` before `:1329`; the rest unchanged | settlement `charges` insert; counters | **fixed** — competing test §10 |
+| billing ingestion — the janitor's per-pod call (`S/rendering/janitor.py:1131` → `ingest`, `S/budget/billing.py:208-242`, core `:244`: **one self-contained transaction per pod**; the sweep holds no lock across pods) | **today: `6b: 451045 {query}` (`:256`) → `6c: query row` (`:260`) → per bucket `6b: 451046 {bucket}` (`:297`) → `6c: bucket row` (`:301`) → per allocation `reconcile_provider_allocation_in_transaction` (451047 + the 7a/7b chain, `billing.py:371`) → **next** 451046 — the `#6 → #7 → #6` cycle (N2-5/N2R2-4; C1).** Fix (LO-2): `6b: 451045 {query} → 451046 {all buckets, sorted} → 451047 {all allocations, sorted}` → 6c: query row (`:260`) → bucket rows (`:301`, guarded) → `7a {all seasons, sorted}` → `7b` per season; the bucket loop reuses the plan, no reacquisition | `runpod_billing_queries` / `_query_skipped_buckets` / `_billing_buckets` / `_billing_allocations` inserts; `charges` + counters via reconcile | **fixed** — competing-ingestion + invoice-vs-ingestion tests §10 |
+| `verify_invoice_period` (`S/budget/billing.py:449-695`) | **today: `6b: 451050 {period}` (`:496`) → evidence reads → MATCHED loop (`:667`) → `_verify_bucket_revision_in_transaction` (`:696`) → inner `_ingest_in_transaction` (`:753`) per bucket, each taking a fresh 451045/451046 and the 7a/7b chain below held evidence state — the outer `#6 → #7 → #6` (N2R2-4; C2).** Fix (LOCK-ORDER §6 N2R4-2, LO-2): `6b: 451045 {every synthetic query} → 451046 {every bucket the period may verify} → 451047 {every allocation its inner reconciliation may post} → 451048 {every finalization key} → 451050 {period key}` — each family one sorted block, **several keys per family allowed** → `6c: evidence + bucket rows (guarded)` → `7a {all seasons, sorted}` → `7b` per season; the `:667` loop and its `:753` calls reuse the plan and take no new lock | `runpod_billing_period_evidence` insert; verified bucket revisions + `runpod_billing_invoice_verifications` inserts; `charges` + counters (finalization / inner ingest) | **fixed** — invoice-vs-ingestion race §10 (multi-bucket, reconciliation active — N2R4-2) |
+| `_verify_invoice` (`S/budget/billing.py:401-416`, the bucket-row lock at `:412-414`; LO-C3) | **today: `6c: bucket row` (`:412-414`) with no 451046 in front — violates LOCK-ORDER §3's guard row (a bucket row may be locked only under its 451046); its only caller at `307a81e` is a unit test (`X/unit/budget/test_budget_billing_reconciliation.py:235`).** Fix — **the build's choice, left open by design**: plan-first (`6b: 451046 {bucket} + 451048 → 6c: bucket row (guarded)`) or removal together with its test caller; either closes LO-C3 | (today) dispute/verification rows for one bucket | **fix or remove at build** (LO-C3) — §10 race either way |
+| `resolve_podless_create` (`S/budget/billing.py:786`, tx core `:834`) | `6b: 451051 {lease_id}` (`:864`) → `6c: pod_leases {lease_id}` (`:865`) → `7a/7b` via `record_usage_in_transaction` (`:946`). **W2 (LOCK-ORDER §5)**: the canonical `BillingRepository` wrapper sits in the W2 benchmark domain (`pipeline/benchmark_service.py` + this wrapper; the benchmark's own legacy order is `benchmark_service.py:423` `_lock_gate_rows`) — **unproven until the tracer bootstrap** (§8.3a) emits the shared-lock table the orchestrator rules from; no new caller may join that domain | resolution insert; lease window update; `billing.podless_create_resolved` event; BILLED-0 `charges` insert; counters | **W2 — unproven until the bootstrap** |
+| `resolve_billing_recovery` (`S/budget/service.py:764`) | `6b: 451049 {key}` (`:777`) → `7a {season}` → 7b: SEASON → child (lock_account, `:827`) → categories (`:828`) → charge → resolution insert — 6b before 7a/7b | recovery `charges` insert; resolution insert; counters | **fixed** (hierarchy prepended before `:827`) |
+| `reconcile_provider_allocation_in_transaction` (`S/budget/service.py:605`) | standalone: `6b: 451047 {allocation key}` (`:627`) → 6c: posting row (`:631`, guarded) → `7a {season}` → 7b: SEASON → child (`:670`) → categories (`:671`) → _lease_window_reservation (`:678`; def `:1046`, `FOR UPDATE OF r` `:1063`/`:1079`) → charge. Composed in a caller-owned transaction (ingestion, verification): the 451047 key rides the caller's LO-2 plan — reconciliation never takes a new 6b lock below a held 7 lock (N2R2-4/§8.1) | `charges` insert; counters | **fixed** (hierarchy before `:670`; advisory planned at the outermost transaction when composed) |
+| `record_provider_invoice_verification_in_transaction` (`S/budget/service.py:734`) | `6b: 451048 {key}` (`:745`) → 6c: finalization row (`:750`, guarded) — no rank-7 locks (evidence only) | finalization row | audited — no budget locks, no inversion possible |
+| `transfer` (`S/budget/service.py:1244`) | `7a {season}` → 7b: SEASON → child (`:1262`) → categories (`:1263`) | `budget_transfers` insert (atomic tail, `S/budget/ledger.py:417-421`); category allocations; counters | conforms |
+| `attribute_setup_cost` (V3, §6) | `7a {season}` → `7b: SEASON → source (setup) → target accounts {id order}` | `cost_allocations` rows only — no counter moves | conforms |
+| `approve_setup_budget` / `amend_account_cap` (§5) | `1 {idempotency}` → `5 {RETRY_WAIT job rows, FOR UPDATE}` → `7a {season}` → 7b: SEASON (child amendments) → account → amendment tip → budget_steps → categories (baseline captured here for spending accounts, `'{}'` for SEASON — N2R3-1/N2R4-1) → amendment insert + revision advance → step/category deltas → job UPDATE; the `md_apply_cap_amendment` call counts as its tracer-registered sequence (§8.3b) | `account_cap_amendments` row (incl. `category_baseline`); `budget_accounts.amendment_revision`; `budget_steps` caps; category allocations; `jobs.run_after` | conforms (rank 5 before 7a; no existing path takes job→budget — A3 must preserve this; recorded as A2's only new order, with the §10 race test) |
+| STORY LOCK decision + attach (§4) | A1 §5 order (`1 → 2a → 4 → episode/track inserts → 3`, W3) → `7a {season}` → `7b: setup lock → SEASON create → parent set → episode accounts → steps` | `SEASON` account; `parent_account_id` attach; `EPISODE` accounts; `budget_steps` rows | conforms (inserts of not-yet-existing rows serialise under the mutex + unique indexes, LO-6 own-row exemption, per A1 §9's justification) |
+| `create_v3_season` | `1 {idempotency}` → A1 §6 creation order (`4 {seasons}` + `2a {season_tracks}`, incl. the `season_owners` creator link) → `7a/7b` inserts (`season_budget_mutex`, `SEASON_SETUP` base 0 + zero category rows) | seasons + `season_tracks(IDEA)` + `season_budget_mutex` + `SEASON_SETUP` (base 0, categories 0) + `season_owners` | conforms |
+| provider-op `begin` (`S/core/provider_ops.py:185`) | **V3 (composed, per A3 §7 PN8):** 2a/2b/3 SHARE {fence chain} → 5 {job SHARE} → 6a: md-job {job_id} (`:161`) → md-reservation {reservation_id} (`:165`) → 6c: provider_operations insert → 7b: reservation locks — 6 before 7, eligibility first. **V1 (entry point preserved verbatim):** 7b: reservation FOR SHARE (`:237`) → 6a (`:161-165`) → 6c: provider_operations — **W1** (LOCK-ORDER §5) | `provider_operations` row + its event | V3 conforms (A3 PN8); V1 is W1 |
+| V1 paths | helper is a no-op (no mutex row, `workflow_version='v1'`): lock sequences byte-identical to today; the 6b planning of ingestion/verification/expiry acquires nothing for a V1-only batch (V1 seasons have no mutex rows; single-bucket single-season behaviour unchanged) | unchanged | untouched |
+
+**Cross-season ordering (N2-5)** is rank 7a: a transaction needing the budget chains of more than
 one season (an ingestion batch whose buckets map to episodes of several seasons; a multi-bucket
 invoice verification; a multi-season expiry batch) takes **all** required mutexes in `season_id`
-order before any account lock of any of those seasons, then proceeds per season down stage 4.
-Combined with the stage-1 sorted blocks, every lock sequence is a subsequence of one total order —
-deterministic and cycle-free across ingesters, invoice verifiers and expiry. The lease claim's
-two-transaction pattern (`S/rendering/leases.py:702-716`: reserve tx, then lease-insert tx) stays;
-each transaction holds one lock class plus the already-held scope track lock (A1 §8/§9).
+order before any 7b lock of any of those seasons, then proceeds per season down 7b. Combined with
+LO-2's sorted 6b blocks, every lock sequence follows LOCK-ORDER's ranks — deterministic and
+cycle-free across ingesters, invoice verifiers and expiry. The lease claim's two-transaction
+pattern (`S/rendering/leases.py:740-777`: reserve tx, then lease-insert tx) stays; each
+transaction holds one lock class plus the already-held scope track lock (A1 §8/§9).
 Worker-completion job-before-track order remains A3's row (A1 §9 item 1); A2 adds no such
 transaction.
+
+### 8.3 Build additions from LOCK-ORDER
+
+LOCK-ORDER v1.1 turns four things into **A2 build deliverables** (its §7 enforcement section and
+§9 rulings) — part of the build, not options:
+
+- **(a) The lock-order tracer — the first build step.** The test-only fixture of LOCK-ORDER §7:
+  it wraps the integration suite's transaction object, records every explicit lock statement
+  (`FOR UPDATE/SHARE/KEY SHARE [OF alias]`, `pg_advisory_xact_lock` classified by seed and key
+  prefix) and checks LO-1..LO-5, each §3 guard — the **specific** guard, resolving the episode's
+  or extension's season and requiring that season's 2a row — §4 leaves, §5 waivers and the LO-6
+  own-row exemption (`INSERT … RETURNING` ids). Its **bootstrap run is on `307a81e`, before any
+  A2 change**: every violation it reports is either one of C1–C8 / W1–W3 / K1–K2 or a new finding
+  that goes to the orchestrator — never silently waived — and the run is recorded in the A2 build
+  report. The bootstrap also emits the **W2 benchmark table**: every benchmark-domain lock
+  sequence (`pipeline/benchmark_service.py` + the `resolve_podless_create` wrapper) and, for each
+  lock it shares with ranked paths (L15, L18–L20, L24, L25), the ranked paths that also take it —
+  the table the orchestrator rules W2 from (LOCK-ORDER §5/§6). The tracer then stays on for the
+  whole unit + integration suite in `make check` (§10).
+- **(b) The SQL-function registry for `md_apply_cap_amendment` (LO-C6).** Lock-taking SQL
+  functions register their declared internal lock sequence with the tracer; a call counts as
+  acquiring that sequence, and a test compares each declaration with a parse of the function body
+  from `pg_get_functiondef` — the §2.3 function's real body can never drift from its declared
+  `7a → 7b` sequence.
+- **(c) Ancestry-constrained child-lock queries (LO-C2).** A1's `lock_scope_track`
+  (`S/core/v3_gates.py:241`), `_lock_extension` (`S/core/v3_tracks.py:210`) and `open_gate`
+  (`S/core/v3_tracks.py:230`) lock their `episode_tracks` / `season_extensions` rows
+  **constrained to the owning season** (LOCK-ORDER §3's guard row: `… JOIN episodes e … WHERE
+  et.episode_id=%s AND e.season_id=%s FOR UPDATE OF et`), so a mismatched scope — an episode
+  outside the command's season — locks nothing and is refused **before any child lock**.
+- **(d) The `_verify_invoice` fix (LO-C3).** Plan-first or removal, per §8.2's row — the build
+  chooses, and the §10 race test holds either way.
+
+**K1 and K2 are out of A2's scope** (LOCK-ORDER §5's known defects): they ship in the
+**V1-LOCKFIX** Small package after the A2 build, with race tests; until then the tracer registry
+lists them under their defect ids, never as safe.
 
 ## 9. V1 unchanged
 
@@ -1160,13 +1186,16 @@ All offline, ephemeral PostgreSQL via the existing conftest, pytest `--basetemp`
 scratchpad, real runtime/composition with fakes; `make check` + V1 `make pilot` stay green. The
 conftest additionally provisions the `md_runtime` group role, a login role in it, and a second
 DSN running as that login (N2R3-2) — additive; every existing test runs unedited through the
-existing DSN. **Independent PostgreSQL connections and controlled barriers throughout (N2-15);
-deadlock or lock-wait timeout in any race case is a test failure, not a pass condition.**
+existing DSN. **The lock-order tracer (§8.3a) is on for the whole unit + integration suite**
+(LOCK-ORDER §7): any LO-1..LO-5 violation, missing specific guard, leaf-order breach or
+unregistered waiver fails the test that tripped it. **Independent PostgreSQL connections and
+controlled barriers throughout (N2-15); deadlock or lock-wait timeout in any race case is a test
+failure, not a pass condition.**
 
 | ID | File (new unless noted) | Cases |
 |---|---|---|
-| A-T9 | `X/integration/v3/test_budget_hierarchy.py` | admission-order matrix: four distinct refusals (unit price `UnknownPrice` → step `BudgetExhausted(step_key)` → child cap → season envelope) at their own thresholds; **the A-T9 arithmetic**: 10 episodes × $10 base, $30 setup approved → LOCK validates at committed 30M ≤ 100M; episode reservations beyond the remaining 70M refused at level 4 while each child cap is still 10M; **no cross-step borrowing**: step_05 capacity cannot fund a step_06 reservation (refused, and only an amendment moves caps — N2-7); **setup mutation racing STORY LOCK attach (stale-parent, N2-1/N2-15)**: two connections with a controlled barrier — the setup `reserve` reads identity, the LOCK decision completes the attach, then the setup mutation proceeds under the mutex: it re-reads the attachment, locks the parent and admits against the attached season (never skips it, never a detached parent); **setup before approval refused** (base 0 → every admission refuses; no reservation, no charge); **setup never touches episode accounts** (after LOCK + spend + attribution: episode accounts hold only their own reservations/charges; allocations exist as rows only); **amendment wakeup**: a `RETRY_WAIT`/`defer_reason='BUDGET'` job gets `run_after=now()` in the amendment transaction; **amendment rollback/replay (N2-15)**: a validation failure mid-amendment leaves no amendment row, no step-cap change, no revision advance, no job wakeup; a replayed amendment returns the stored response with no second row; a same-key/different-parameters replay raises `IdempotencyConflict`; **direct-SQL negatives (all via direct SQL, N2-8/N2-4/N2-9/N2R2-2/N2R2-3/N2R2-6)**: `UPDATE budget_accounts SET cap_micro_usd=…` (immutable trigger); `UPDATE budget_steps SET cap_micro_usd=…` without an amendment (it passing *inside* the amendment transaction, and — N2R2-6 — a same-transaction update of an amendment-named step to a **value different from its approved `step_deltas` value** refused: strict account + step + value matching; **a multi-step cap reduction** — setup cap 100→50 with step caps 50/50→25/25 — **commits** (no row-time aggregate bound refuses the intermediate 75), while a `step_deltas`-named step left un-updated, or a completed state breaking `Σ setup caps ≤ setup effective`, refuses at commit (N2R3-3)); `DELETE FROM budget_steps` / `TRUNCATE budget_steps` (refused); non-integer number writes on every new table; amendment INSERT **connected through the provisioned runtime role's login DSN** (`permission denied` — the function-only write boundary holds for the role the app actually runs as, N2R2-3/N2R3-2; the harness also asserts `md_runtime` holds no membership in the migration-owner role and that `md_apply_cap_amendment` succeeds under a session `search_path` pointing at a hostile schema — the pinned definer path cannot be redirected); with INSERT privilege regained (table owner, testing depth): amendment INSERT without a live session; amendment INSERT by an authenticated owner of a *different* season (season-owner guard, N2-9); amendment on a V1 account; amendment with deltas not summing to the change; amendment not applying its category deltas (deferred consistency trigger refuses at commit); amendment whose zero-net category redistribution (`+x/−x`) is skipped or doubled — per-category final-allocation equality against the **stored baseline** refuses where the sum alone would pass (N2R2-2/N2R3-1); amendment INSERT with missing or short `category_baseline` (NOT NULL / deferred refusal — apply-once evidence is mandatory, N2R3-1); a **second** amendment row for one account in one transaction (refused, N2R2-2); a **forged `xact_id`** (server-stamped over it, N2R2-6); reservation `step_key` UPDATE (immutable identity); charge insert whose step disagrees with its reservation's; `episode_production` reservation refused on any account; helper negatives (N2R2-1/N2R3-4): `lock_budget_hierarchy` on the **SEASON account** returns no parent (no spurious "detached"), and a **missing mutex row** raises instead of passing silently; `md_apply_cap_amendment` on a **parentless V3 EPISODE account** (aggregate not yet created) raises detached-hierarchy — the SQL branch matches the Python helper |
-| A-T10 | `X/integration/v3/test_budget_concurrency.py` | ≥2 connections, one V3 season post-LOCK: **reserve-vs-reserve boundary (N2-15/N2R2-10)**: sibling admitters (two episode accounts) and same-child admitters — the **start barrier sits before mutex acquisition**; A pauses *after* acquiring the mutex, B is confirmed blocked on that mutex (never a rendezvous inside the lock holder — the order itself would deadlock there, N2R2-10), then A commits and B re-reads and decides against the post-A state; **15 units of remaining capacity, two 10-unit requests: exactly one succeeds**, repeated with only the child limit binding — after every interleaving the stronger invariant holds: `committed ≤ effective` at the admitting level with **no admission-created overrun for ordinary paid admission** (no `cost_overruns` row, no `overrun_micro_usd` growth — overrun arises only from billing; authorized cleanup's admission-recorded overrun is asserted separately, N2R2-5); reserve vs amendment (raise lands between two reserves — second admits against the new effective cap, or `StaleRevision` on a stale `expected_old_effective`); reserve vs settlement vs release vs late billing interleaved on sibling accounts — after every interleaving, invariant asserts `committed ≤ effective + overrun` at child **and** season, `Σ step counters = account counters` (setup and production identities, §2.2), parent counters = Σ children cash exposure; expired holds keep commitment (expire under race); **truthful overrun blocks, child-only vs aggregate separated (N2-15)**: a settlement beyond a *child* cap with the season aggregate still within cap records `cost_overruns` and sets `paid_dispatch_blocked` on that child only — other children keep admitting paid work; a settlement pushing the *season* aggregate over blocks every child; in both cases cleanup is still admitted; **shutdown proceeds with exhausted caps (N2R2-5)**: cleanup reservation on an over-cap V3 account **with no recovery allocation and exhausted categories** is admitted with **no `budget_transfers` row** (no unfunded transfer attempted) and its excess recorded as overrun (child + parent, blocked flags set, `charge_id` NULL for reservation exposure) before the flush, while the same request on a V1 over-cap account is refused (today's behaviour); **the settle-vs-reserve inversion test**: conn A `settle_billed_lease` on episode 1, conn B `reserve` on episode 1's account, both V3 — serialised (no deadlock, no lock-wait inversion); **competing ingestion (N2-5/N2-15/N2R2-4)**: two connections ingesting batches whose bucket sets overlap — both pre-acquire their bucket locks in `bucket_identity_sha256` order before the budget chain; no `#6→#7→#6` cycle, no deadlock, both complete; **invoice-vs-ingestion (N2R2-4)**: an invoice-verification transaction and an ingester with overlapping bucket sets — the verification transaction plans its invoice-period + bucket advisories and season mutexes at the outermost boundary; no outer `#6→#7→#6`, no deadlock (an invoice transaction never holds a season mutex while requesting a bucket an ingester holds); **multi-season expiry (N2R2-4)**: an `expire_stale` batch spanning two seasons races admissions on both seasons — all required season mutexes pre-acquired in `season_id` order, no deadlock; `resolve_billing_recovery` racing a reserve on the target account. **Any raw or translated deadlock or lock-wait timeout in any race case is a failure, never a pass condition (N2R2-10).** |
+| A-T9 | `X/integration/v3/test_budget_hierarchy.py` | admission-order matrix: four distinct refusals (unit price `UnknownPrice` → step `BudgetExhausted(step_key)` → child cap → season envelope) at their own thresholds; **the A-T9 arithmetic**: 10 episodes × $10 base, $30 setup approved → LOCK validates at committed 30M ≤ 100M; episode reservations beyond the remaining 70M refused at level 4 while each child cap is still 10M; **no cross-step borrowing**: step_05 capacity cannot fund a step_06 reservation (refused, and only an amendment moves caps — N2-7); **setup mutation racing STORY LOCK attach (stale-parent, N2-1/N2-15)**: two connections with a controlled barrier — the setup `reserve` reads identity, the LOCK decision completes the attach, then the setup mutation proceeds under the mutex: it re-reads the attachment, locks the parent and admits against the attached season (never skips it, never a detached parent); **setup before approval refused** (base 0 → every admission refuses; no reservation, no charge); **setup never touches episode accounts** (after LOCK + spend + attribution: episode accounts hold only their own reservations/charges; allocations exist as rows only); **amendment wakeup**: a `RETRY_WAIT`/`defer_reason='BUDGET'` job gets `run_after=now()` in the amendment transaction; **amendment rollback/replay (N2-15)**: a validation failure mid-amendment leaves no amendment row, no step-cap change, no revision advance, no job wakeup; a replayed amendment returns the stored response with no second row; a same-key/different-parameters replay raises `IdempotencyConflict`; **direct-SQL negatives (all via direct SQL, N2-8/N2-4/N2-9/N2R2-2/N2R2-3/N2R2-6)**: `UPDATE budget_accounts SET cap_micro_usd=…` (immutable trigger); `UPDATE budget_steps SET cap_micro_usd=…` without an amendment (it passing *inside* the amendment transaction, and — N2R2-6 — a same-transaction update of an amendment-named step to a **value different from its approved `step_deltas` value** refused: strict account + step + value matching; **a multi-step cap reduction** — setup cap 100→50 with step caps 50/50→25/25 — **commits** (no row-time aggregate bound refuses the intermediate 75), while a `step_deltas`-named step left un-updated, or a completed state breaking `Σ setup caps ≤ setup effective`, refuses at commit (N2R3-3)); `DELETE FROM budget_steps` / `TRUNCATE budget_steps` (refused); non-integer number writes on every new table; amendment INSERT **connected through the provisioned runtime role's login DSN** (`permission denied` — the function-only write boundary holds for the role the app actually runs as, N2R2-3/N2R3-2; the harness also asserts `md_runtime` holds no membership in the migration-owner role and that `md_apply_cap_amendment` succeeds under a session `search_path` pointing at a hostile schema — the pinned definer path cannot be redirected); with INSERT privilege regained (table owner, testing depth): amendment INSERT without a live session; amendment INSERT by an authenticated owner of a *different* season (season-owner guard, N2-9); amendment on a V1 account; amendment with deltas not summing to the change; amendment not applying its category deltas (deferred consistency trigger refuses at commit); amendment whose zero-net category redistribution (`+x/−x`) is skipped or doubled — per-category final-allocation equality against the **stored baseline** refuses where the sum alone would pass (N2R2-2/N2R3-1); amendment INSERT with missing or short `category_baseline` (NOT NULL / deferred refusal — apply-once evidence is mandatory, N2R3-1); a **second** amendment row for one account in one transaction (refused, N2R2-2); a **forged `xact_id`** (server-stamped over it, N2R2-6); reservation `step_key` UPDATE (immutable identity); charge insert whose step disagrees with its reservation's; `episode_production` reservation refused on any account; helper negatives (N2R2-1/N2R3-4): `lock_budget_hierarchy` on the **SEASON account** returns no parent (no spurious "detached"), and a **missing mutex row** raises instead of passing silently; `md_apply_cap_amendment` on a **parentless V3 EPISODE account** (aggregate not yet created) raises detached-hierarchy — the SQL branch matches the Python helper; **aggregate-cap amendment then child admission (N2R4-1)**: a `SEASON` amendment raises the envelope (`category_deltas='{}'`, `category_baseline='{}'`, category allocations verified zero) and a subsequent child admission commits against the larger envelope; **mismatched-scope decision command refused before any child lock (LO-C2)**: a decision naming an episode outside the command's season locks nothing (ancestry-constrained query, §8.3c — observed by the tracer) and is refused |
+| A-T10 | `X/integration/v3/test_budget_concurrency.py` | ≥2 connections, one V3 season post-LOCK: **reserve-vs-reserve boundary (N2-15/N2R2-10)**: sibling admitters (two episode accounts) and same-child admitters — the **start barrier sits before mutex acquisition**; A pauses *after* acquiring the mutex, B is confirmed blocked on that mutex (never a rendezvous inside the lock holder — the order itself would deadlock there, N2R2-10), then A commits and B re-reads and decides against the post-A state; **15 units of remaining capacity, two 10-unit requests: exactly one succeeds**, repeated with only the child limit binding — after every interleaving the stronger invariant holds: `committed ≤ effective` at the admitting level with **no admission-created overrun for ordinary paid admission** (no `cost_overruns` row, no `overrun_micro_usd` growth — overrun arises only from billing; authorized cleanup's admission-recorded overrun is asserted separately, N2R2-5); reserve vs amendment (raise lands between two reserves — second admits against the new effective cap, or `StaleRevision` on a stale `expected_old_effective`); reserve vs settlement vs release vs late billing interleaved on sibling accounts — after every interleaving, invariant asserts `committed ≤ effective + overrun` at child **and** season, `Σ step counters = account counters` (setup and production identities, §2.2), parent counters = Σ children cash exposure; expired holds keep commitment (expire under race); **truthful overrun blocks, child-only vs aggregate separated (N2-15)**: a settlement beyond a *child* cap with the season aggregate still within cap records `cost_overruns` and sets `paid_dispatch_blocked` on that child only — other children keep admitting paid work; a settlement pushing the *season* aggregate over blocks every child; in both cases cleanup is still admitted; **shutdown proceeds with exhausted caps (N2R2-5)**: cleanup reservation on an over-cap V3 account **with no recovery allocation and exhausted categories** is admitted with **no `budget_transfers` row** (no unfunded transfer attempted) and its excess recorded as overrun (child + parent, blocked flags set, `charge_id` NULL for reservation exposure) before the flush, while the same request on a V1 over-cap account is refused (today's behaviour); **the settle-vs-reserve inversion test**: conn A `settle_billed_lease` on episode 1, conn B `reserve` on episode 1's account, both V3 — serialised (no deadlock, no lock-wait inversion); **competing ingestion (N2-5/N2-15/N2R2-4)**: two connections ingesting batches whose bucket sets overlap — both pre-acquire their bucket locks in `bucket_identity_sha256` order before the budget chain; no `#6→#7→#6` cycle, no deadlock, both complete; **invoice-vs-ingestion (N2R2-4)**: an invoice-verification transaction and an ingester with overlapping bucket sets — the verification transaction plans its invoice-period + bucket advisories and season mutexes at the outermost boundary; no outer `#6→#7→#6`, no deadlock (an invoice transaction never holds a season mutex while requesting a bucket an ingester holds); **multi-season expiry (N2R2-4)**: an `expire_stale` batch spanning two seasons races admissions on both seasons — all required season mutexes pre-acquired in `season_id` order, no deadlock; `resolve_billing_recovery` racing a reserve on the target account. **multi-bucket verification with reconciliation active vs competing ingestion (N2R4-2)**: the verification transaction plans 451045/451046/451047/451048/451050 as sorted multi-key blocks while an ingester competes for the same buckets — no outer `#6→#7→#6`, no deadlock; **caller-held child vs `md_apply_cap_amendment` (LO-C6)**: a caller holding a child account row then calling the function races a competing amendment on the same account — deadlock-free through the function's registered `7a → 7b` sequence (§8.3b), with the §8.3b registry test comparing the declared sequence against `pg_get_functiondef`; **`_verify_invoice` vs competing ingestion of the same bucket (LO-C3)**: whichever §8.2 ruling the build lands (plan-first or removal), a competing ingester of that bucket never deadlocks with it. **Any raw or translated deadlock or lock-wait timeout in any race case is a failure, never a pass condition (N2R2-10).** |
 | A-T11 | `X/integration/v3/test_cost_ledger.py` | exactly-once per canonical receipt: identical replay returns `replayed=True` (`_replay`), differing content → `IdempotencyConflict`; **multi-receipt operation**: ACCRUAL → SETTLEMENT → late ADJUSTMENT on one GPU reservation — each posts once, the settlement replaces accrued per `S/budget/ledger.py:331-349`, the adjustment adds to settled (`:316-330`); late restated SETTLEMENT refused; **late adjustment on a closed hold** recorded truthfully; **setup counted once**: setup charge + attribution to 3 episodes — cash/accrued/reserved panels unchanged by the attribution, attribution panel shows the shares, no episode counter moved; **expired exposure in its actual bucket (N2-13)**: an EXPIRED hold appears in accrued (not reserved) plus the unresolved-exposure listing, never silently zeroed; **cash/accrued/reserved/attribution/subscription/estimate/quota separate (N2-13)**: `SeasonCostsV3` fields populated from distinct sources — subscription allocation reported with `basis='unavailable'` (no ledger source), `llm.subscription` invocations counted in the subscription panel and never as charges, estimate fields returning `estimated_count`/`estimated_micro_usd`/`unknown_estimate_count` with NULL estimates preserved as unknowns (no COALESCE-to-zero), quota unknowns counted; **provider totals replacement-aware (N2-13)**: grouped totals reflect accrual→settlement replacement (an accrued-then-settled reservation counts once); forecast helper (N2-12/N2R2-9): `committed + Σ_{e ∈ unfinished} (per_ep if committed_e = 0 else max(0, per_ep − committed_e))` — a DIRECTED episode with 2M committed and a 10M estimate contributes 8M, never 12M; a full estimate only at zero commitment; blocker above the effective cap, `plan_source`/`plan_binding_sha256` in the response, pre-LOCK setup-only view; **Costs authorization (N2R2-7/N2R3-5)**: the legacy `GET /episodes/{id}/costs` on a **V3** episode returns `NotFound` for another season's owner and for service credentials **before any financial read**, with the **exact response asserted — 404 `NOT_FOUND`, never 401 `Unauthorized`** (the service-principal path maps to NotFound before `require_season_access`, whose `owner_id_in_tx` would otherwise raise Unauthorized, `S/core/auth.py:174`; a V1 episode id keeps today's response); the new V3 route returns `NotFound` for a foreign scope and for service principals **before** any workflow-mismatch or financial detail, same exact-response assertion |
 | A-T16 (A2 part) | `X/integration/persistence/test_migrations.py` (extend; upgrade test at `:122` is the pattern) | 0032–0034 apply on a populated V1 database at 0031 head: every existing row unchanged, applied 0001–0031 checksums unchanged, `step_key` NULL on all V1 reservations/charges, `EXPECTED_TABLES` superset holds, the replaced 0003:27-28 predicate refuses the same V1 overage with the trigger's message (on INSERT **and** UPDATE, N2-2), `amendment_revision=0` on all V1 accounts, `md_runtime` provisioned with exactly the runtime grants (INSERT on `account_cap_amendments` unreachable through any membership path, N2R3-2), catalog tests green on the three new tables (incl. `budget_steps` DELETE/TRUNCATE, N2-8) |
 | contracts | `X/contract/contracts/test_v3_budget_contracts.py` | `BudgetScopeKind` exact; `_scope_and_bound` setup rule (season named, episode forbidden); `UNSUPPORTED_SCOPE` error schema; `UsageReceipt.step_key` (optional; V1 `None`, V3 validated — N2-8); `SeasonCostsV3` split panels + `budget.cap_amended` examples; generated-contract drift check green (`Makefile:33`) |
