@@ -4,6 +4,42 @@
 
 Everything below this section is history. This section is the live state.
 
+### Update, 16 Nov 17:15Z (Opus session 7cfbea7c): v3 resumed, two parked items routed
+
+- **Routing rulings (Opus):**
+  - No Goldfish for any remaining item except the future D spec. B/C/E/F/G specs already went through
+    Goldfish and critiques.
+  - Packages whose spec or note is already accepted go straight to GLM build → one Codex review.
+    They get no further critique rounds.
+  - No more wording rounds on the A2 note.
+- **A0-R1 = ai-route's `dramabox_llm` role** (claude-configs worktree `/root/.claude/.claude/worktrees/a0r1-airoute`).
+  It is not DB code and is independent of A2's locks.
+  - Fix round 2 is building: tag `dramabox:a0r1-fix2`, brief `v3-workflow/a0r1-fix2-brief.md`
+    (RR2-1..7, all accepted), report `a0r1-build-REPORT.md`.
+  - Next: a narrow Codex round 3 on RR2-1..7 only, **operator-approved 16 Nov**. Brief
+    `v3-workflow/codex-a0r1-rereview-r3-brief.md`, scope `b9137f8..HEAD`. It launches once the report
+    reads `A0-R1 FIX2: ALL DONE` and the tracked tree is clean.
+- **Worktrees cleaned 16 Nov (operator OK):** 21 removed with `git worktree remove` (about 1.1 GB freed).
+  Kept: `a0d-gateway`, `t031-fix3-worktree`, `t031-native-worktree`. Gate receipts, HEADs and the
+  deliberate uncommitted diffs (`t031-r4v-prod7060`, `/tmp/t031-luna-redcheck`) are archived in
+  `drama-box/.scratch/gate-receipts/`. Receipt paths quoted in older entries below now live there,
+  under the worktree's name.
+- **A2 lock order:**
+  - Fact map done: `v3-workflow/lock-factmap.md` (39 locks, 29 paths, 8 conflicts).
+  - **`v3-workflow/LOCK-ORDER.md` v1.0 written (Opus).** It is the single ranked lock order for
+    phases A–G and replaces A2 §8.1. It has rules LO-1..8, guards, leaf families, waivers W1–W4, the
+    N2R4-1/2/3 rulings (Codex's replacements adopted), and a test-only lock-order tracer as the first
+    step of the A2 build.
+  - Codex critique running: tag `dramabox:lock-order-critique`, out `codex-lock-order-critique.md`.
+    One round only; Opus rules on its findings.
+  - Then GLM folds the result into the A2 note: N2R4-1, §8.1 → a pointer, §8.2 rows in ranks. Opus
+    checks that diff; no extra Codex round on the note. Then the A2 build on `feat/a0d-gateway`
+    (`307a81e`), tracer first.
+  - Verified 16 Nov: no code path locks both `provider_operations` and `pod_leases`; the canonical
+    `resolve_podless_create` has no callers (W2); every gate path takes `season_tracks` first (guard).
+- **Parked:** the ffmpeg flake under concurrent load (`edit.assemble_episode` / `edit.variants_and_hooks`).
+  It is a Small fix and will ride with a later build.
+
 ### Update, 16 Nov 06:5xZ (Opus session f858662b): T031 R5 ACCEPTED, weekend handoff received
 
 - **T031 R5 ACCEPTED at `45811d3`** (`feat/t031-r5`, worktree `.scratch/t031-r5`, NOT merged/pushed).
