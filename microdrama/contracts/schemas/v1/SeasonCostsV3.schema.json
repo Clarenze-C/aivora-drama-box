@@ -1,0 +1,544 @@
+{
+  "$defs": {
+    "AccountCostsPanel": {
+      "additionalProperties": false,
+      "description": "One budget account's cost surface (setup/episode accounts; the aggregate).",
+      "properties": {
+        "account_id": {
+          "format": "uuid",
+          "title": "Account Id",
+          "type": "string"
+        },
+        "accrued_micro_usd": {
+          "title": "Accrued Micro Usd",
+          "type": "integer"
+        },
+        "cap_micro_usd": {
+          "description": "The immutable base cap",
+          "title": "Cap Micro Usd",
+          "type": "integer"
+        },
+        "effective_cap_micro_usd": {
+          "description": "Amendment-aware (equals base without amendments)",
+          "title": "Effective Cap Micro Usd",
+          "type": "integer"
+        },
+        "episode_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Episode Id"
+        },
+        "overrun_micro_usd": {
+          "title": "Overrun Micro Usd",
+          "type": "integer"
+        },
+        "paid_dispatch_blocked": {
+          "title": "Paid Dispatch Blocked",
+          "type": "boolean"
+        },
+        "reserved_outstanding_micro_usd": {
+          "title": "Reserved Outstanding Micro Usd",
+          "type": "integer"
+        },
+        "schema_version": {
+          "const": "1.0",
+          "default": "1.0",
+          "description": "Unsupported/stale versions are rejected",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "scope_kind": {
+          "title": "Scope Kind",
+          "type": "string"
+        },
+        "settled_micro_usd": {
+          "title": "Settled Micro Usd",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "account_id",
+        "scope_kind",
+        "cap_micro_usd",
+        "effective_cap_micro_usd",
+        "reserved_outstanding_micro_usd",
+        "accrued_micro_usd",
+        "settled_micro_usd",
+        "overrun_micro_usd",
+        "paid_dispatch_blocked"
+      ],
+      "title": "AccountCostsPanel",
+      "type": "object"
+    },
+    "AttributionShare": {
+      "additionalProperties": false,
+      "description": "V3 setup attribution to episodes — display only, never cash, never cap\nconsumption (§6: allocations move no counters).",
+      "properties": {
+        "amount_micro_usd": {
+          "title": "Amount Micro Usd",
+          "type": "integer"
+        },
+        "schema_version": {
+          "const": "1.0",
+          "default": "1.0",
+          "description": "Unsupported/stale versions are rejected",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "target_account_id": {
+          "format": "uuid",
+          "title": "Target Account Id",
+          "type": "string"
+        },
+        "target_episode_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Target Episode Id"
+        }
+      },
+      "required": [
+        "target_account_id",
+        "amount_micro_usd"
+      ],
+      "title": "AttributionShare",
+      "type": "object"
+    },
+    "ForecastPanel": {
+      "additionalProperties": false,
+      "description": "§6's forecast: committed and the expected remainder are non-overlapping\nby construction (N2-12/N2R2-9) — an episode with any commitment contributes\nonly its residual, never a full estimate stacked on committed money.",
+      "properties": {
+        "capacity_micro_usd": {
+          "title": "Capacity Micro Usd",
+          "type": "integer"
+        },
+        "committed_micro_usd": {
+          "title": "Committed Micro Usd",
+          "type": "integer"
+        },
+        "forecast_micro_usd": {
+          "title": "Forecast Micro Usd",
+          "type": "integer"
+        },
+        "per_episode_plan_micro_usd": {
+          "title": "Per Episode Plan Micro Usd",
+          "type": "integer"
+        },
+        "phase": {
+          "description": "'pre_lock' before the aggregate exists, else 'post_lock'",
+          "title": "Phase",
+          "type": "string"
+        },
+        "plan_binding_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Plan Binding Sha256"
+        },
+        "plan_source": {
+          "default": "lock_base_cap",
+          "title": "Plan Source",
+          "type": "string"
+        },
+        "remaining_micro_usd": {
+          "title": "Remaining Micro Usd",
+          "type": "integer"
+        },
+        "schema_version": {
+          "const": "1.0",
+          "default": "1.0",
+          "description": "Unsupported/stale versions are rejected",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "setup_committed_micro_usd": {
+          "title": "Setup Committed Micro Usd",
+          "type": "integer"
+        },
+        "unfinished_episodes": {
+          "title": "Unfinished Episodes",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "phase",
+        "committed_micro_usd",
+        "setup_committed_micro_usd",
+        "forecast_micro_usd",
+        "capacity_micro_usd",
+        "remaining_micro_usd",
+        "per_episode_plan_micro_usd",
+        "unfinished_episodes"
+      ],
+      "title": "ForecastPanel",
+      "type": "object"
+    },
+    "LlmEstimatePanel": {
+      "additionalProperties": false,
+      "description": "Estimate availability kept visible: NULL estimates are counted as\nunknowns, never COALESCEd to zero (N2-13).",
+      "properties": {
+        "estimated_count": {
+          "title": "Estimated Count",
+          "type": "integer"
+        },
+        "estimated_micro_usd": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Estimated Micro Usd"
+        },
+        "schema_version": {
+          "const": "1.0",
+          "default": "1.0",
+          "description": "Unsupported/stale versions are rejected",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "unknown_estimate_count": {
+          "title": "Unknown Estimate Count",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "estimated_count",
+        "estimated_micro_usd",
+        "unknown_estimate_count"
+      ],
+      "title": "LlmEstimatePanel",
+      "type": "object"
+    },
+    "ProviderCostsPanel": {
+      "additionalProperties": false,
+      "description": "Provider attribution over each reservation's CURRENT final rows: an\naccrual later settled counts once (replacement-aware, N2-13).",
+      "properties": {
+        "accrued_micro_usd": {
+          "title": "Accrued Micro Usd",
+          "type": "integer"
+        },
+        "provider": {
+          "title": "Provider",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": "1.0",
+          "default": "1.0",
+          "description": "Unsupported/stale versions are rejected",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "settled_micro_usd": {
+          "title": "Settled Micro Usd",
+          "type": "integer"
+        },
+        "step_key": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Step Key"
+        }
+      },
+      "required": [
+        "provider",
+        "accrued_micro_usd",
+        "settled_micro_usd"
+      ],
+      "title": "ProviderCostsPanel",
+      "type": "object"
+    },
+    "QuotaObservationPanel": {
+      "additionalProperties": false,
+      "description": "Quota uncertainty preserved: invocations without a latest quota\nobservation are counted, not zero-filled (N2-13).",
+      "properties": {
+        "observed_count": {
+          "title": "Observed Count",
+          "type": "integer"
+        },
+        "quota_unknown_count": {
+          "title": "Quota Unknown Count",
+          "type": "integer"
+        },
+        "schema_version": {
+          "const": "1.0",
+          "default": "1.0",
+          "description": "Unsupported/stale versions are rejected",
+          "title": "Schema Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "observed_count",
+        "quota_unknown_count"
+      ],
+      "title": "QuotaObservationPanel",
+      "type": "object"
+    },
+    "StepCostsPanel": {
+      "additionalProperties": false,
+      "description": "One budget_steps row: production steps keep their real identities; the\nepisode_production row reports the aggregate (§2.2).",
+      "properties": {
+        "accrued_micro_usd": {
+          "title": "Accrued Micro Usd",
+          "type": "integer"
+        },
+        "cap_micro_usd": {
+          "title": "Cap Micro Usd",
+          "type": "integer"
+        },
+        "reserved_outstanding_micro_usd": {
+          "title": "Reserved Outstanding Micro Usd",
+          "type": "integer"
+        },
+        "schema_version": {
+          "const": "1.0",
+          "default": "1.0",
+          "description": "Unsupported/stale versions are rejected",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "settled_micro_usd": {
+          "title": "Settled Micro Usd",
+          "type": "integer"
+        },
+        "step_key": {
+          "title": "Step Key",
+          "type": "string"
+        }
+      },
+      "required": [
+        "step_key",
+        "cap_micro_usd",
+        "reserved_outstanding_micro_usd",
+        "accrued_micro_usd",
+        "settled_micro_usd"
+      ],
+      "title": "StepCostsPanel",
+      "type": "object"
+    },
+    "SubscriptionCostsPanel": {
+      "additionalProperties": false,
+      "description": "The unmetered subscription fee: no ledger source prices it, so the\nallocation is honestly absent until a basis exists (OQ-8/N2-13).",
+      "properties": {
+        "basis": {
+          "default": "unavailable",
+          "title": "Basis",
+          "type": "string"
+        },
+        "invocation_count": {
+          "title": "Invocation Count",
+          "type": "integer"
+        },
+        "schema_version": {
+          "const": "1.0",
+          "default": "1.0",
+          "description": "Unsupported/stale versions are rejected",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "subscription_allocation_micro_usd": {
+          "default": null,
+          "title": "Subscription Allocation Micro Usd",
+          "type": "null"
+        }
+      },
+      "required": [
+        "invocation_count"
+      ],
+      "title": "SubscriptionCostsPanel",
+      "type": "object"
+    },
+    "UnresolvedExposureRow": {
+      "additionalProperties": false,
+      "description": "An EXPIRED hold without settlement — named explicitly so no exposure is\nhidden by the reserved→accrued bucket move (N2-13).",
+      "properties": {
+        "account_id": {
+          "format": "uuid",
+          "title": "Account Id",
+          "type": "string"
+        },
+        "accrued_micro_usd": {
+          "title": "Accrued Micro Usd",
+          "type": "integer"
+        },
+        "expires_at": {
+          "format": "date-time",
+          "title": "Expires At",
+          "type": "string"
+        },
+        "reservation_id": {
+          "format": "uuid",
+          "title": "Reservation Id",
+          "type": "string"
+        },
+        "reserved_micro_usd": {
+          "title": "Reserved Micro Usd",
+          "type": "integer"
+        },
+        "schema_version": {
+          "const": "1.0",
+          "default": "1.0",
+          "description": "Unsupported/stale versions are rejected",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "step_key": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Step Key"
+        }
+      },
+      "required": [
+        "reservation_id",
+        "account_id",
+        "reserved_micro_usd",
+        "accrued_micro_usd",
+        "expires_at"
+      ],
+      "title": "UnresolvedExposureRow",
+      "type": "object"
+    }
+  },
+  "$id": "urn:microdrama:contracts:1.16.0:SeasonCostsV3",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "GET /v3/seasons/{season_id}/costs — separate quantities, each its exact\nledger query; unknowns stay unknown (N2-13).",
+  "properties": {
+    "accounts": {
+      "items": {
+        "$ref": "#/$defs/AccountCostsPanel"
+      },
+      "title": "Accounts",
+      "type": "array"
+    },
+    "accrued_micro_usd": {
+      "title": "Accrued Micro Usd",
+      "type": "integer"
+    },
+    "attribution": {
+      "items": {
+        "$ref": "#/$defs/AttributionShare"
+      },
+      "title": "Attribution",
+      "type": "array"
+    },
+    "cash_settled_micro_usd": {
+      "title": "Cash Settled Micro Usd",
+      "type": "integer"
+    },
+    "forecast": {
+      "$ref": "#/$defs/ForecastPanel"
+    },
+    "llm_estimates": {
+      "$ref": "#/$defs/LlmEstimatePanel"
+    },
+    "providers": {
+      "items": {
+        "$ref": "#/$defs/ProviderCostsPanel"
+      },
+      "title": "Providers",
+      "type": "array"
+    },
+    "quota": {
+      "$ref": "#/$defs/QuotaObservationPanel"
+    },
+    "reserved_micro_usd": {
+      "title": "Reserved Micro Usd",
+      "type": "integer"
+    },
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "description": "Unsupported/stale versions are rejected",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "season_account": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AccountCostsPanel"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "season_id": {
+      "format": "uuid",
+      "title": "Season Id",
+      "type": "string"
+    },
+    "steps": {
+      "items": {
+        "$ref": "#/$defs/StepCostsPanel"
+      },
+      "title": "Steps",
+      "type": "array"
+    },
+    "subscription": {
+      "$ref": "#/$defs/SubscriptionCostsPanel"
+    },
+    "unresolved_exposure": {
+      "items": {
+        "$ref": "#/$defs/UnresolvedExposureRow"
+      },
+      "title": "Unresolved Exposure",
+      "type": "array"
+    }
+  },
+  "required": [
+    "season_id",
+    "accounts",
+    "cash_settled_micro_usd",
+    "accrued_micro_usd",
+    "reserved_micro_usd",
+    "unresolved_exposure",
+    "attribution",
+    "steps",
+    "providers",
+    "subscription",
+    "llm_estimates",
+    "quota",
+    "forecast"
+  ],
+  "title": "SeasonCostsV3",
+  "type": "object"
+}

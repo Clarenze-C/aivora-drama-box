@@ -35,6 +35,7 @@ CORE_PAYLOADS: dict[str, type[BaseModel]] = {
     "RunpodBillingAllocation": cost.RunpodBillingAllocation,
     "BillingInvoiceVerification": cost.BillingInvoiceVerification,
     "PodLease": cost.PodLease,
+    "SeasonCostsV3": cost.SeasonCostsV3,
     "RenderRequest": cost.RenderRequest,
     "ProviderOperation": cost.ProviderOperation,
     "ProviderOperationResult": cost.ProviderOperationResult,

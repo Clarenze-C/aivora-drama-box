@@ -118,9 +118,7 @@ def world(db: Database, offline_settings, tmp_path):
 
 def _season(world, *, setup_amount: int = 30_000_000) -> tuple[Any, UUID]:
     """A v3 season through the REAL pre-LOCK protocol (§4): create + approve."""
-    principal = world.human_owner(
-        f"p5-owner-{uuid.uuid4().hex[:6]}", "pw-p5-attach-01"
-    )
+    principal = world.human_owner(f"p5-owner-{uuid.uuid4().hex[:6]}", "pw-p5-attach-01")
     result = world.v3_tracks.create_v3_season(
         principal, intake_ref="p5", idempotency_key=f"p5-season-{uuid.uuid4().hex[:8]}"
     )
@@ -163,9 +161,7 @@ def _command(world, principal, season_id: UUID, activation_id: UUID, *, key: str
     )
 
 
-def _decide(
-    world, principal, season_id: UUID, activation_id: UUID, handler, *, key: str
-):
+def _decide(world, principal, season_id: UUID, activation_id: UUID, handler, *, key: str):
     registry = GateHandlerRegistry(for_testing=True)
     registry.register(handler)
     service = V3DecisionService(
@@ -219,9 +215,7 @@ def test_story_lock_decision_attaches_the_budget(world, db: Database) -> None:
         assert str(setup_row["parent_account_id"]) == str(season_account)
         steps = {
             row["step_key"]: row
-            for row in tx.fetchall(
-                "SELECT * FROM budget_steps WHERE season_id = %s", (season_id,)
-            )
+            for row in tx.fetchall("SELECT * FROM budget_steps WHERE season_id = %s", (season_id,))
         }
         assert set(steps) >= {
             "step_01",
@@ -234,9 +228,7 @@ def test_story_lock_decision_attaches_the_budget(world, db: Database) -> None:
         }
         assert steps["episode_production"]["cap_micro_usd"] == 20_000_000
         assert (
-            tx.fetchval(
-                "SELECT revision FROM season_tracks WHERE season_id = %s", (season_id,)
-            )
+            tx.fetchval("SELECT revision FROM season_tracks WHERE season_id = %s", (season_id,))
             == 1
         )
 
@@ -268,10 +260,7 @@ def test_story_lock_refuses_when_setup_exceeds_the_envelope_oq1(world, db: Datab
     with pytest.raises(Conflict, match="setup commitment exceeds"):
         _decide(world, principal, season_id, activation_id, handler, key="p5-oq1-0001")
     with db.transaction(readonly=True) as tx:
-        assert (
-            tx.fetchval("SELECT count(*) FROM episodes WHERE season_id = %s", (season_id,))
-            == 0
-        )
+        assert tx.fetchval("SELECT count(*) FROM episodes WHERE season_id = %s", (season_id,)) == 0
         assert (
             tx.fetchval(
                 "SELECT count(*) FROM budget_accounts WHERE season_id = %s "
@@ -281,9 +270,7 @@ def test_story_lock_refuses_when_setup_exceeds_the_envelope_oq1(world, db: Datab
             == 0
         )
         assert (
-            tx.fetchval(
-                "SELECT revision FROM season_tracks WHERE season_id = %s", (season_id,)
-            )
+            tx.fetchval("SELECT revision FROM season_tracks WHERE season_id = %s", (season_id,))
             == 0
         )
         assert (
@@ -304,10 +291,7 @@ def test_story_lock_binding_count_mismatch_refuses_n2r4(world, db: Database) -> 
     with pytest.raises(Conflict, match="different episode count"):
         _decide(world, principal, season_id, activation_id, handler, key="p5-n2r4-001")
     with db.transaction(readonly=True) as tx:
-        assert (
-            tx.fetchval("SELECT count(*) FROM episodes WHERE season_id = %s", (season_id,))
-            == 0
-        )
+        assert tx.fetchval("SELECT count(*) FROM episodes WHERE season_id = %s", (season_id,)) == 0
 
 
 def test_setup_mutation_races_the_attach_stale_parent(world, db: Database, db_dsn: str) -> None:
@@ -391,8 +375,7 @@ def test_setup_mutation_races_the_attach_stale_parent(world, db: Database, db_ds
         assert reserve_out and reserve_out[0].reserved_micro_usd == 1_000_000
         with db.transaction(readonly=True) as tx:
             season_account = tx.fetchval(
-                "SELECT id FROM budget_accounts WHERE season_id = %s "
-                "AND scope_kind = 'SEASON'",
+                "SELECT id FROM budget_accounts WHERE season_id = %s AND scope_kind = 'SEASON'",
                 (season_id,),
             )
             season_row = tx.fetchone(
@@ -402,10 +385,7 @@ def test_setup_mutation_races_the_attach_stale_parent(world, db: Database, db_ds
             # the mutex (never skipped: 30M approved headroom, 1M committed here)
             assert season_row["reserved_outstanding_micro_usd"] == 1_000_000
             assert (
-                tx.fetchval(
-                    "SELECT count(*) FROM episodes WHERE season_id = %s", (season_id,)
-                )
-                == 2
+                tx.fetchval("SELECT count(*) FROM episodes WHERE season_id = %s", (season_id,)) == 2
             )
     finally:
         StoryLockAttachHandler.entered = None

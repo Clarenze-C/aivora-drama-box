@@ -41,6 +41,7 @@ from microdrama.contracts.cost import (
     RunpodBillingAllocation,
     RunpodBillingBucketObservation,
     RunpodBillingQueryObservation,
+    SeasonCostsV3,
     UsageReceipt,
     runpod_bucket_identity_sha256,
 )
@@ -1252,6 +1253,74 @@ def usage_receipt() -> UsageReceipt:
     )
 
 
+def season_costs_v3() -> SeasonCostsV3:
+    """A2 §6: a post-LOCK Costs view with every panel populated honestly."""
+    from microdrama.contracts.cost import (
+        AccountCostsPanel,
+        ForecastPanel,
+        LlmEstimatePanel,
+        ProviderCostsPanel,
+        QuotaObservationPanel,
+        StepCostsPanel,
+        SubscriptionCostsPanel,
+    )
+
+    return SeasonCostsV3(
+        season_id=uid("season-1"),
+        accounts=[
+            AccountCostsPanel(
+                account_id=uid("budget-episode-1"),
+                scope_kind="EPISODE",
+                episode_id=EP1_ID,
+                cap_micro_usd=10_000_000,
+                effective_cap_micro_usd=10_000_000,
+                reserved_outstanding_micro_usd=2_000_000,
+                accrued_micro_usd=0,
+                settled_micro_usd=1_000_000,
+                overrun_micro_usd=0,
+                paid_dispatch_blocked=False,
+            )
+        ],
+        cash_settled_micro_usd=1_000_000,
+        accrued_micro_usd=0,
+        reserved_micro_usd=2_000_000,
+        unresolved_exposure=[],
+        attribution=[],
+        steps=[
+            StepCostsPanel(
+                step_key="step_05",
+                cap_micro_usd=20_000_000,
+                reserved_outstanding_micro_usd=2_000_000,
+                accrued_micro_usd=0,
+                settled_micro_usd=1_000_000,
+            )
+        ],
+        providers=[
+            ProviderCostsPanel(
+                provider="fake-runpod",
+                step_key="step_05",
+                accrued_micro_usd=0,
+                settled_micro_usd=1_000_000,
+            )
+        ],
+        subscription=SubscriptionCostsPanel(invocation_count=3),
+        llm_estimates=LlmEstimatePanel(
+            estimated_count=1, estimated_micro_usd=None, unknown_estimate_count=2
+        ),
+        quota=QuotaObservationPanel(observed_count=1, quota_unknown_count=2),
+        forecast=ForecastPanel(
+            phase="post_lock",
+            committed_micro_usd=3_000_000,
+            setup_committed_micro_usd=0,
+            forecast_micro_usd=8_000_000,
+            capacity_micro_usd=7_000_000,
+            remaining_micro_usd=2_000_000,
+            per_episode_plan_micro_usd=10_000_000,
+            unfinished_episodes=1,
+        ),
+    )
+
+
 def pod_lease() -> PodLease:
     return PodLease(
         lease_id=uid("lease-1"),
@@ -2059,6 +2128,7 @@ VALID_BUILDERS: dict[str, Callable[[], BaseModel]] = {
     "RunpodBillingAllocation": runpod_billing_allocation,
     "BillingInvoiceVerification": billing_invoice_verification,
     "PodLease": pod_lease,
+    "SeasonCostsV3": season_costs_v3,
     "RenderRequest": render_request,
     "ProviderOperation": provider_operation,
     "ProviderOperationResult": provider_operation_result,
@@ -3017,6 +3087,13 @@ def invalid_cases() -> list[tuple[str, str, str, dict[str, Any]]]:
     )
     cases.extend(
         [
+            (
+                "SeasonCostsV3",
+                "fabricated_subscription_allocation",
+                "the subscription allocation must stay null until a pricing basis "
+                "exists (OQ-8/N2-13 — never fabricated)",
+                m(season_costs_v3, _set("subscription.subscription_allocation_micro_usd", 1)),
+            ),
             (
                 "CreativeDerivativeRef",
                 "missing_source_rights",

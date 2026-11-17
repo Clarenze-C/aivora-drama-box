@@ -2105,6 +2105,126 @@ class BudgetService:
     def cost_view(self, episode_id: UUID) -> CostView:
         return cost_view_for_episode(self._db, episode_id, self._now())
 
+    def cost_view_checked(self, principal: Any, episode_id: UUID) -> CostView:
+        """``GET /episodes/{id}/costs`` with exactly one V3-only addition
+        (N2R2-7/N2R3-5): for a V3 episode, service credentials and owners of
+        another season map to NotFound BEFORE any financial read. V1 episode ids
+        keep today's request/response behaviour byte-identical."""
+        from microdrama.review.scope import require_season_access
+
+        with self._db.transaction(readonly=True) as tx:
+            season_id = tx.fetchval(
+                "SELECT s.id FROM episodes e JOIN seasons s ON s.id = e.season_id WHERE e.id = %s",
+                (episode_id,),
+            )
+            if season_id is None:
+                raise NotFound("episode not found", episode_id=str(episode_id))
+            version = tx.fetchval(
+                "SELECT workflow_version FROM seasons WHERE id = %s", (season_id,)
+            )
+            if version == "v3":
+                if not getattr(principal, "is_human_owner", False):
+                    # the explicit mapping (N2R3-5): require_season_access would
+                    # raise Unauthorized for service credentials; the promised
+                    # response is NotFound, before any financial read
+                    raise NotFound(f"episode {episode_id} not found")
+                require_season_access(tx, principal, season_id)
+        return cost_view_for_episode(self._db, episode_id, self._now())
+
+    def season_costs(self, principal: Any, season_id: UUID) -> Any:
+        """``GET /v3/seasons/{season_id}/costs`` (§6): access before detail, in
+        that order (N2R2-7/N2R3-5) — service principals map to NotFound FIRST,
+        then the ownership helper (a foreign scope is NotFound and never learns
+        the workflow version), and only then the workflow check."""
+        from microdrama.core.workflow import require_workflow
+        from microdrama.review.scope import require_season_access
+
+        if not getattr(principal, "is_human_owner", False):
+            raise NotFound(f"season {season_id} not found")
+        with self._db.transaction(readonly=True) as tx:
+            row = tx.fetchone("SELECT id FROM seasons WHERE id = %s", (season_id,))
+            if row is None:
+                raise NotFound(f"season {season_id} not found")
+            require_season_access(tx, principal, season_id)
+            require_workflow(tx, season_id=season_id, expected="v3")
+        from microdrama.budget.reports import season_costs_v3
+
+        return season_costs_v3(self._db, season_id)
+
+    def attribute_setup_cost(
+        self,
+        *,
+        season_id: UUID,
+        source_charge_id: UUID,
+        shares: dict[UUID, int],
+        basis: str = "setup-attribution",
+    ) -> list[UUID]:
+        """§6/AC-14: V3 attribution inserts ``cost_allocations`` rows (source =
+        the setup account) WITHOUT ledger moves and WITHOUT the V1 research-share
+        refusals — allocations are display-only and never episode-cap
+        consumption. Locks: 7a mutex → SEASON → source (setup) → target accounts
+        in id order; exactly-once per (source charge, target) is the existing
+        UNIQUE — a replay with the same amount is a no-op, a different amount
+        refuses."""
+        with self._db.transaction() as tx:
+            from microdrama.core.workflow import require_workflow
+
+            require_workflow(tx, season_id=season_id, expected="v3")
+            source_id = setup_account_id(tx, season_id)
+            lock_budget_hierarchy(tx, source_id)  # 7a mutex → SEASON
+            lock_account(tx, source_id)  # the source (setup) account
+            charge = tx.fetchone(
+                "SELECT id, account_id, amount_micro_usd FROM charges WHERE id = %s",
+                (source_charge_id,),
+            )
+            if charge is None or str(charge["account_id"]) != str(source_id):
+                raise NotFound(
+                    "the source charge does not belong to the season's setup account",
+                    charge_id=str(source_charge_id),
+                )
+            if sum(shares.values()) > int(charge["amount_micro_usd"]):
+                raise SchemaInvalid("attribution shares may not exceed the source charge")
+            created: list[UUID] = []
+            for target_account_id in sorted(shares, key=str):
+                lock_account(tx, target_account_id)  # targets in id order
+                target = tx.fetchone(
+                    "SELECT season_id FROM budget_accounts WHERE id = %s",
+                    (target_account_id,),
+                )
+                if target is None or str(target["season_id"]) != str(season_id):
+                    raise NotFound(
+                        "attribution target is not an account of this season",
+                        account_id=str(target_account_id),
+                    )
+                existing = tx.fetchone(
+                    "SELECT amount_micro_usd FROM cost_allocations "
+                    "WHERE source_charge_id = %s AND target_account_id = %s",
+                    (source_charge_id, target_account_id),
+                )
+                if existing is not None:
+                    if int(existing["amount_micro_usd"]) != shares[target_account_id]:
+                        raise IdempotencyConflict(
+                            "attribution replay differs for the target account",
+                            target_account_id=str(target_account_id),
+                        )
+                    continue
+                allocation_id = self._new_id()
+                tx.execute(
+                    "INSERT INTO cost_allocations (id, source_charge_id, source_account_id, "
+                    "target_account_id, amount_micro_usd, basis) "
+                    "VALUES (%s, %s, %s, %s, %s, %s)",
+                    (
+                        allocation_id,
+                        source_charge_id,
+                        source_id,
+                        target_account_id,
+                        shares[target_account_id],
+                        basis,
+                    ),
+                )
+                created.append(allocation_id)
+            return created
+
 
 __all__ = [
     "BudgetService",

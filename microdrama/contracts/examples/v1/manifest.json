@@ -563,6 +563,12 @@
     "model": "Script",
     "reason": "line ids unique"
   },
+  "examples/v1/invalid/SeasonCostsV3__fabricated_subscription_allocation.json": {
+    "expect": "invalid",
+    "json_schema_rejects": true,
+    "model": "SeasonCostsV3",
+    "reason": "the subscription allocation must stay null until a pricing basis exists (OQ-8/N2-13 — never fabricated)"
+  },
   "examples/v1/invalid/SeasonScope__cap_above_ten_dollars.json": {
     "expect": "invalid",
     "json_schema_rejects": false,
@@ -870,6 +876,11 @@
     "canonical_sha256": "add5afa37555124fb7c696364ef1c3f5078ed87d38875485ccbdb520c59a6047",
     "expect": "valid",
     "model": "Script"
+  },
+  "examples/v1/valid/SeasonCostsV3.json": {
+    "canonical_sha256": "a14dfa1a488c4cf809396b961367956b174a46e775d6b1f98e0bdc87d40217eb",
+    "expect": "valid",
+    "model": "SeasonCostsV3"
   },
   "examples/v1/valid/SeasonScope.json": {
     "canonical_sha256": "9279a7bb2155f7eeae2d063c39c866ec3c2b46a7d232770615f9a359cf613bd5",

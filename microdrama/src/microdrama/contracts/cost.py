@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from datetime import datetime
 from enum import StrEnum
 from typing import Literal
 from uuid import UUID
@@ -789,3 +790,128 @@ class ProviderOperationResult(VersionedPayload):
             ):
                 raise ValueError("usage provenance must match the result provenance")
         return self
+
+
+# --- A2 §6: the V3 Costs data panels (SeasonCostsV3 and friends) --------------------------------
+
+
+class AccountCostsPanel(VersionedPayload):
+    """One budget account's cost surface (setup/episode accounts; the aggregate)."""
+
+    account_id: UUID
+    scope_kind: str
+    episode_id: UUID | None = None
+    cap_micro_usd: int = Field(description="The immutable base cap")
+    effective_cap_micro_usd: int = Field(
+        description="Amendment-aware (equals base without amendments)"
+    )
+    reserved_outstanding_micro_usd: int
+    accrued_micro_usd: int
+    settled_micro_usd: int
+    overrun_micro_usd: int
+    paid_dispatch_blocked: bool
+
+
+class UnresolvedExposureRow(VersionedPayload):
+    """An EXPIRED hold without settlement — named explicitly so no exposure is
+    hidden by the reserved→accrued bucket move (N2-13)."""
+
+    reservation_id: UUID
+    account_id: UUID
+    step_key: str | None = None
+    reserved_micro_usd: int
+    accrued_micro_usd: int
+    expires_at: datetime
+
+
+class AttributionShare(VersionedPayload):
+    """V3 setup attribution to episodes — display only, never cash, never cap
+    consumption (§6: allocations move no counters)."""
+
+    target_account_id: UUID
+    target_episode_id: UUID | None = None
+    amount_micro_usd: int
+
+
+class StepCostsPanel(VersionedPayload):
+    """One budget_steps row: production steps keep their real identities; the
+    episode_production row reports the aggregate (§2.2)."""
+
+    step_key: str
+    cap_micro_usd: int
+    reserved_outstanding_micro_usd: int
+    accrued_micro_usd: int
+    settled_micro_usd: int
+
+
+class ProviderCostsPanel(VersionedPayload):
+    """Provider attribution over each reservation's CURRENT final rows: an
+    accrual later settled counts once (replacement-aware, N2-13)."""
+
+    provider: str
+    step_key: str | None = None
+    accrued_micro_usd: int
+    settled_micro_usd: int
+
+
+class SubscriptionCostsPanel(VersionedPayload):
+    """The unmetered subscription fee: no ledger source prices it, so the
+    allocation is honestly absent until a basis exists (OQ-8/N2-13)."""
+
+    subscription_allocation_micro_usd: None = None
+    basis: str = Field(default="unavailable")
+    invocation_count: int
+
+
+class LlmEstimatePanel(VersionedPayload):
+    """Estimate availability kept visible: NULL estimates are counted as
+    unknowns, never COALESCEd to zero (N2-13)."""
+
+    estimated_count: int
+    estimated_micro_usd: int | None
+    unknown_estimate_count: int
+
+
+class QuotaObservationPanel(VersionedPayload):
+    """Quota uncertainty preserved: invocations without a latest quota
+    observation are counted, not zero-filled (N2-13)."""
+
+    observed_count: int
+    quota_unknown_count: int
+
+
+class ForecastPanel(VersionedPayload):
+    """§6's forecast: committed and the expected remainder are non-overlapping
+    by construction (N2-12/N2R2-9) — an episode with any commitment contributes
+    only its residual, never a full estimate stacked on committed money."""
+
+    phase: str = Field(description="'pre_lock' before the aggregate exists, else 'post_lock'")
+    committed_micro_usd: int
+    setup_committed_micro_usd: int
+    forecast_micro_usd: int
+    capacity_micro_usd: int
+    remaining_micro_usd: int
+    per_episode_plan_micro_usd: int
+    plan_source: str = Field(default="lock_base_cap")
+    plan_binding_sha256: str | None = None
+    unfinished_episodes: int
+
+
+class SeasonCostsV3(VersionedPayload):
+    """GET /v3/seasons/{season_id}/costs — separate quantities, each its exact
+    ledger query; unknowns stay unknown (N2-13)."""
+
+    season_id: UUID
+    accounts: list[AccountCostsPanel]
+    season_account: AccountCostsPanel | None = None
+    cash_settled_micro_usd: int
+    accrued_micro_usd: int
+    reserved_micro_usd: int
+    unresolved_exposure: list[UnresolvedExposureRow]
+    attribution: list[AttributionShare]
+    steps: list[StepCostsPanel]
+    providers: list[ProviderCostsPanel]
+    subscription: SubscriptionCostsPanel
+    llm_estimates: LlmEstimatePanel
+    quota: QuotaObservationPanel
+    forecast: ForecastPanel

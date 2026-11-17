@@ -10,6 +10,18 @@ from datetime import datetime
 from uuid import UUID
 
 from microdrama.budget.ledger import AccountRow, account_from_row, episode_account_id
+from microdrama.contracts.cost import (
+    AccountCostsPanel,
+    AttributionShare,
+    ForecastPanel,
+    LlmEstimatePanel,
+    ProviderCostsPanel,
+    QuotaObservationPanel,
+    SeasonCostsV3,
+    StepCostsPanel,
+    SubscriptionCostsPanel,
+    UnresolvedExposureRow,
+)
 from microdrama.contracts.enums import BudgetCategory
 from microdrama.contracts.release import CostSummary
 from microdrama.contracts.routes import CostLine, CostView
@@ -142,4 +154,291 @@ def cost_view_for_episode(db: Database, episode_id: UUID, now: datetime) -> Cost
         lines=lines,
         overruns=overrun_lines,
         unknowns=unknown_lines,
+    )
+
+
+# --- A2 §6: the V3 forecast and the Costs data API panels ---------------------------------------
+
+
+UNFINISHED_PRODUCTION_STATES = (
+    "PLANNED",
+    "DIRECTED",
+    "RENDERING",
+    "EDITING",
+    "DRAFTING",
+    "AWAITING_REVIEW",
+)
+
+
+def season_forecast(tx: Tx, season_id: UUID) -> ForecastPanel:
+    """§6's forecast, evaluated live (never cached, N2-12): ``committed`` and the
+    expected remainder are non-overlapping by construction — every episode's
+    actual holds and spend sit inside ``committed``, so an episode contributes
+    only its expected *residual* (N2R2-9), a full estimate only at zero
+    commitment. Pre-LOCK the aggregate does not exist: the setup-only view."""
+    from microdrama.budget.ledger import season_account_id, setup_account_id
+
+    season_account = season_account_id(tx, season_id)
+    setup_account = setup_account_id(tx, season_id)
+    if season_account is None:
+        # pre-LOCK (N2-12): committed = the setup counters; no episodes exist
+        row = tx.fetchone(
+            "SELECT reserved_outstanding_micro_usd + accrued_micro_usd "
+            "+ settled_micro_usd AS committed, "
+            "md_effective_cap(id) AS effective FROM budget_accounts WHERE id = %s",
+            (setup_account,),
+        )
+        committed = int(row["committed"])
+        return ForecastPanel(
+            phase="pre_lock",
+            committed_micro_usd=committed,
+            setup_committed_micro_usd=committed,
+            forecast_micro_usd=committed,
+            capacity_micro_usd=max(int(row["effective"]) - committed, 0),
+            remaining_micro_usd=0,
+            per_episode_plan_micro_usd=0,
+            plan_source="lock_base_cap",
+            plan_binding_sha256=None,
+            unfinished_episodes=0,
+        )
+    season_row = tx.fetchone(
+        "SELECT cap_micro_usd, reserved_outstanding_micro_usd + accrued_micro_usd "
+        "+ settled_micro_usd AS committed, md_effective_cap(id) AS effective "
+        "FROM budget_accounts WHERE id = %s",
+        (season_account,),
+    )
+    setup_row = tx.fetchone(
+        "SELECT reserved_outstanding_micro_usd + accrued_micro_usd "
+        "+ settled_micro_usd AS committed FROM budget_accounts WHERE id = %s",
+        (setup_account,),
+    )
+    episode_rows = tx.fetchall(
+        "SELECT a.episode_id, a.reserved_outstanding_micro_usd + a.accrued_micro_usd "
+        "+ a.settled_micro_usd AS committed FROM budget_accounts a "
+        "WHERE a.season_id = %s AND a.scope_kind = 'EPISODE'",
+        (season_id,),
+    )
+    committed_by_episode = {row["episode_id"]: int(row["committed"]) for row in episode_rows}
+    unfinished = {
+        row["episode_id"]
+        for row in tx.fetchall(
+            "SELECT et.episode_id FROM episode_tracks et WHERE et.production_state = ANY(%s)",
+            (list(UNFINISHED_PRODUCTION_STATES),),
+        )
+    }
+    unfinished_in_season = {
+        episode_id for episode_id in unfinished if episode_id in committed_by_episode
+    }
+    begun = [c for e, c in committed_by_episode.items() if e in unfinished_in_season and c > 0]
+    observed = (sum(begun) // len(begun)) if begun else 0
+    # the plan estimate's source is pinned (N2-12): the per-episode base cap
+    # bound in the STORY LOCK activation binding — the immutable base cap the
+    # episodes' accounts were created with at LOCK, NOT the amendable season
+    # envelope (an envelope amendment must not silently re-plan the episodes;
+    # it moves the blocker, below, instead)
+    binding = tx.fetchval(
+        "SELECT approved_scope_hash FROM episodes WHERE season_id = %s "
+        "ORDER BY episode_number LIMIT 1",
+        (season_id,),
+    )
+    plan = int(
+        tx.fetchval(
+            "SELECT COALESCE(MAX(cap_micro_usd), 0) FROM budget_accounts "
+            "WHERE season_id = %s AND scope_kind = 'EPISODE'",
+            (season_id,),
+        )
+        or 0
+    )
+    per_episode = max(observed, plan)
+    forecast = int(season_row["committed"]) + sum(
+        per_episode
+        if committed_by_episode[e] == 0
+        else max(0, per_episode - committed_by_episode[e])
+        for e in unfinished_in_season
+    )
+    return ForecastPanel(
+        phase="post_lock",
+        committed_micro_usd=int(season_row["committed"]),
+        setup_committed_micro_usd=int(setup_row["committed"]),
+        forecast_micro_usd=forecast,
+        capacity_micro_usd=max(int(season_row["effective"]) - int(season_row["committed"]), 0),
+        remaining_micro_usd=max(int(season_row["effective"]) - forecast, 0),
+        per_episode_plan_micro_usd=plan,
+        plan_source="lock_base_cap",
+        plan_binding_sha256=binding,
+        unfinished_episodes=len(unfinished_in_season),
+    )
+
+
+def forecast_gate_blockers(tx: Tx, season_id: UUID) -> list[str]:
+    """§5.5/§6: ``forecast > md_effective_cap(season)`` as a gate condition —
+    a blocker with the "raise the cap or cut scope" action, evaluated live
+    (never cached, N2-12). This is the callable both checkpoints inject: the
+    CAST_LOCK gate's ``conditions(tx, …)`` seam (A1's handler protocol) and the
+    V3 render lane's admission (A3's composition injects it at first render
+    dispatch, surfacing the blocker as a ``WAITING_BUDGET`` deferral on the
+    dispatching job). Both checkpoints are post-LOCK by definition, so a season
+    without the aggregate yet has no blocker to report."""
+    from microdrama.budget.ledger import season_account_id
+
+    aggregate = season_account_id(tx, season_id)
+    if aggregate is None:
+        return []
+    panel = season_forecast(tx, season_id)
+    effective = int(
+        tx.fetchval("SELECT md_effective_cap(id) FROM budget_accounts WHERE id = %s", (aggregate,))
+    )
+    if panel.forecast_micro_usd > effective:
+        return [
+            f"season forecast {panel.forecast_micro_usd} exceeds the effective cap "
+            f"{effective} — raise the cap or cut scope"
+        ]
+    return []
+
+
+def season_costs_v3(db: Database, season_id: UUID) -> SeasonCostsV3:
+    """The SeasonCostsV3 panels (§6), one REPEATABLE READ READ ONLY transaction;
+    every SUM is cast to bigint; unknowns stay unknown, never COALESCEd (N2-13)."""
+    with db.transaction(isolation=IsolationLevel.REPEATABLE_READ, readonly=True) as tx:
+        accounts = tx.fetchall(
+            "SELECT a.*, md_effective_cap(a.id) AS effective_cap_micro_usd "
+            "FROM budget_accounts a WHERE a.season_id = %s "
+            "AND a.scope_kind IN ('SEASON_SETUP','EPISODE') ORDER BY a.id",
+            (season_id,),
+        )
+        season_account = tx.fetchone(
+            "SELECT a.*, md_effective_cap(a.id) AS effective_cap_micro_usd "
+            "FROM budget_accounts a WHERE a.season_id = %s AND a.scope_kind = 'SEASON'",
+            (season_id,),
+        )
+        panels = [_account_panel(row) for row in accounts]
+        unresolved = [
+            UnresolvedExposureRow(
+                reservation_id=row["id"],
+                account_id=row["account_id"],
+                step_key=row["step_key"],
+                reserved_micro_usd=int(row["reserved_micro_usd"]),
+                accrued_micro_usd=int(row["accrued_micro_usd"]),
+                expires_at=row["expires_at"],
+            )
+            for row in tx.fetchall(
+                "SELECT r.id, r.account_id, r.step_key, r.reserved_micro_usd, "
+                "r.accrued_micro_usd, r.expires_at FROM reservations r "
+                "JOIN budget_accounts a ON a.id = r.account_id "
+                "WHERE a.season_id = %s AND r.state = 'EXPIRED' "
+                "AND r.settled_micro_usd = 0 ORDER BY r.id",
+                (season_id,),
+            )
+        ]
+        attribution = [
+            AttributionShare(
+                target_account_id=row["target_account_id"],
+                target_episode_id=row["episode_id"],
+                amount_micro_usd=int(row["amount"]),
+            )
+            for row in tx.fetchall(
+                "SELECT a.target_account_id, t.episode_id, "
+                "COALESCE(SUM(a.amount_micro_usd), 0)::bigint AS amount "
+                "FROM cost_allocations a JOIN budget_accounts t ON t.id = a.target_account_id "
+                "WHERE t.season_id = %s GROUP BY 1, 2 ORDER BY 1",
+                (season_id,),
+            )
+        ]
+        steps = [
+            StepCostsPanel(
+                step_key=row["step_key"],
+                cap_micro_usd=int(row["cap_micro_usd"]),
+                reserved_outstanding_micro_usd=int(row["reserved_outstanding_micro_usd"]),
+                accrued_micro_usd=int(row["accrued_micro_usd"]),
+                settled_micro_usd=int(row["settled_micro_usd"]),
+            )
+            for row in tx.fetchall(
+                "SELECT * FROM budget_steps WHERE season_id = %s ORDER BY step_key",
+                (season_id,),
+            )
+        ]
+        # provider totals over each reservation's CURRENT finals: an accrual a
+        # settlement later replaced counts once (replacement-aware, N2-13)
+        providers = [
+            ProviderCostsPanel(
+                provider=row["provider"],
+                step_key=row["step_key"],
+                accrued_micro_usd=int(row["accrued"]),
+                settled_micro_usd=int(row["settled"]),
+            )
+            for row in tx.fetchall(
+                "SELECT c.provider, c.step_key, "
+                "COALESCE(SUM(c.amount_micro_usd) FILTER (WHERE c.kind IN "
+                "('SETTLEMENT','ADJUSTMENT')), 0)::bigint AS settled, "
+                "COALESCE(SUM(c.amount_micro_usd) FILTER (WHERE c.kind = 'ACCRUAL' "
+                "AND (c.reservation_id IS NULL OR (r.state NOT IN ('SETTLED','RELEASED') "
+                "AND COALESCE(r.settled_micro_usd, 0) = 0))), 0)::bigint AS accrued "
+                "FROM charges c LEFT JOIN reservations r ON r.id = c.reservation_id "
+                "JOIN budget_accounts a ON a.id = c.account_id "
+                "WHERE a.season_id = %s GROUP BY 1, 2 ORDER BY 1, 2",
+                (season_id,),
+            )
+        ]
+        subscription_count = int(
+            tx.fetchval(
+                "SELECT count(*) FROM llm_invocations i "
+                "JOIN provider_operations po ON po.id = i.operation_id "
+                "WHERE i.season_id = %s AND po.operation_kind = 'llm.subscription'",
+                (season_id,),
+            )
+            or 0
+        )
+        estimates_row = tx.fetchone(
+            "SELECT count(*) FILTER (WHERE cost_estimate_microusd IS NOT NULL) AS known, "
+            "COALESCE(SUM(cost_estimate_microusd), 0)::bigint AS total, "
+            "count(*) FILTER (WHERE cost_estimate_microusd IS NULL) AS unknown "
+            "FROM llm_invocations WHERE season_id = %s",
+            (season_id,),
+        )
+        quota_row = tx.fetchone(
+            "SELECT count(*) FILTER (WHERE q.invocation_id IS NOT NULL) AS observed, "
+            "count(*) FILTER (WHERE q.invocation_id IS NULL) AS unknown "
+            "FROM llm_invocations i LEFT JOIN LATERAL ("
+            "SELECT 1 AS invocation_id FROM quota_observations q "
+            "WHERE q.invocation_id = i.invocation_id LIMIT 1) q ON true "
+            "WHERE i.season_id = %s",
+            (season_id,),
+        )
+        return SeasonCostsV3(
+            season_id=season_id,
+            accounts=panels,
+            season_account=_account_panel(season_account) if season_account else None,
+            cash_settled_micro_usd=sum(p.settled_micro_usd for p in panels),
+            accrued_micro_usd=sum(p.accrued_micro_usd for p in panels),
+            reserved_micro_usd=sum(p.reserved_outstanding_micro_usd for p in panels),
+            unresolved_exposure=unresolved,
+            attribution=attribution,
+            steps=steps,
+            providers=providers,
+            subscription=SubscriptionCostsPanel(invocation_count=subscription_count),
+            llm_estimates=LlmEstimatePanel(
+                estimated_count=int(estimates_row["known"]),
+                estimated_micro_usd=int(estimates_row["total"]),
+                unknown_estimate_count=int(estimates_row["unknown"]),
+            ),
+            quota=QuotaObservationPanel(
+                observed_count=int(quota_row["observed"]),
+                quota_unknown_count=int(quota_row["unknown"]),
+            ),
+            forecast=season_forecast(tx, season_id),
+        )
+
+
+def _account_panel(row) -> AccountCostsPanel:
+    return AccountCostsPanel(
+        account_id=row["id"],
+        scope_kind=row["scope_kind"],
+        episode_id=row["episode_id"],
+        cap_micro_usd=int(row["cap_micro_usd"]),
+        effective_cap_micro_usd=int(row["effective_cap_micro_usd"]),
+        reserved_outstanding_micro_usd=int(row["reserved_outstanding_micro_usd"]),
+        accrued_micro_usd=int(row["accrued_micro_usd"]),
+        settled_micro_usd=int(row["settled_micro_usd"]),
+        overrun_micro_usd=int(row["overrun_micro_usd"]),
+        paid_dispatch_blocked=bool(row["paid_dispatch_blocked"]),
     )
