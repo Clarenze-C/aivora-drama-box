@@ -98,10 +98,23 @@ class IdentityLocks:
                 gate=command.gate.value,
                 action=command.action.value,
             )
+        # K1 (LOCK-ORDER v1.3 §5): episode.season_id is immutable, so resolve it
+        # with a plain read and take the season row BEFORE any episode row. The
+        # episode-one approval and a later-episode claim used to take episode →
+        # season in opposite orders and could deadlock (cycle S → ep2 → S).
+        seed = tx.fetchone("SELECT season_id FROM episodes WHERE id = %s", (command.entity_id,))
+        if seed is None:
+            raise NotFound(
+                "identity lock source episode not found", episode_id=str(command.entity_id)
+            )
+        # Serialise concurrent lock creation on the season row before reading versions.
+        season = tx.fetchone("SELECT * FROM seasons WHERE id = %s FOR UPDATE", (seed["season_id"],))
+        if season is None:
+            raise NotFound("season not found", season_id=str(seed["season_id"]))
         episode = tx.fetchone(
             "SELECT * FROM episodes WHERE id = %s FOR UPDATE", (command.entity_id,)
         )
-        if episode is None:
+        if episode is None:  # pragma: no cover - the seed read found it in this transaction
             raise NotFound(
                 "identity lock source episode not found", episode_id=str(command.entity_id)
             )
@@ -111,12 +124,6 @@ class IdentityLocks:
                 "the identity lock comes from the episode-one Gate 2 approval only",
                 episode_number=episode["episode_number"],
             )
-        # Serialise concurrent lock creation on the season row before reading versions.
-        season = tx.fetchone(
-            "SELECT * FROM seasons WHERE id = %s FOR UPDATE", (episode["season_id"],)
-        )
-        if season is None:
-            raise NotFound("season not found", season_id=str(episode["season_id"]))
         stored = current_package(tx, command.entity_id)
         if stored is None:
             raise Conflict("episode one has no release package to derive the identity lock from")

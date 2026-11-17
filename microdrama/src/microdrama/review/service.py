@@ -1140,6 +1140,18 @@ class ReviewService:
     ) -> tuple[int, dict[str, Any]]:
         now = self._now()
         correlation = self._ids.new_id()
+        # K1 (LOCK-ORDER v1.3 §5): the review caller's first episode lock also
+        # follows season-before-episode. The Gate 2 approval reaches
+        # IdentityLocks.create_lock (season → episode → later episodes) inside
+        # this transaction, so an episode-first lock here would invert against
+        # every season-first writer on the same season. episode.season_id is
+        # immutable: resolve it with a plain read, lock the season, then the row.
+        seed = tx.fetchone("SELECT season_id FROM episodes WHERE id = %s", (episode_id,))
+        if seed is None:
+            raise NotFound(f"episode {episode_id} not found")
+        season = tx.fetchone("SELECT * FROM seasons WHERE id = %s FOR UPDATE", (seed["season_id"],))
+        if season is None:
+            raise NotFound(f"season of episode {episode_id} not found")
         episode = tx.fetchone("SELECT * FROM episodes WHERE id = %s FOR UPDATE", (episode_id,))
         if episode is None or not season_is_owned_by(
             tx, episode["season_id"], scoped_owner_id(tx, principal)
