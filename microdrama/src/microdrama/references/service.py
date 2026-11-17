@@ -425,8 +425,22 @@ class ReferencesService:
         """
         now = self._now()
         with self._db.transaction() as tx:
+            # K1b (LOCK-ORDER v1.3 §5, §10 B-1): episode.season_id is immutable, so
+            # resolve it with a plain read and take the season row BEFORE the episode
+            # row. The episode-first order here is K1's shape at a call site K1 does
+            # not name, and it inverts against the season-first Gate 2 approval on
+            # the same season (cycle on episode one's own row once that approval
+            # locks the season first).
+            seed = tx.fetchone("SELECT season_id FROM episodes WHERE id = %s", (episode_id,))
+            if seed is None:
+                raise NotFound("episode not found", episode_id=str(episode_id))
+            season = tx.fetchone(
+                "SELECT * FROM seasons WHERE id = %s FOR UPDATE", (seed["season_id"],)
+            )
+            if season is None:
+                raise NotFound("season not found", season_id=str(seed["season_id"]))
             episode = tx.fetchone("SELECT * FROM episodes WHERE id = %s FOR UPDATE", (episode_id,))
-            if episode is None:
+            if episode is None:  # pragma: no cover - the seed read found it in this transaction
                 raise NotFound("episode not found", episode_id=str(episode_id))
             require_workflow(tx, episode_id=episode_id, expected="v1")  # A1 §7 claim
             if episode["outcome"] is not None:
@@ -476,11 +490,6 @@ class ReferencesService:
                     episode_id=str(episode_id),
                     claim_id=str(episode["correlation_id"]),
                 )
-            season = tx.fetchone(
-                "SELECT * FROM seasons WHERE id = %s FOR UPDATE", (episode["season_id"],)
-            )
-            if season is None:
-                raise NotFound("season not found", season_id=str(episode["season_id"]))
             proposal = tx.fetchone(
                 "SELECT scope FROM season_proposals WHERE season_id = %s AND status = 'APPROVED'",
                 (season["id"],),

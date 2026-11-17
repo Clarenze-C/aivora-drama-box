@@ -176,3 +176,38 @@ def test_k1_approval_races_story_claim_without_deadlock(world: World, db: Databa
     assert lock is not None
     stamped = world.row("SELECT identity_lock_id FROM episodes WHERE id = %s", (ep2,))
     assert stamped is not None and stamped["identity_lock_id"] == lock["id"]
+
+
+def _supersede_one_line_audio(world: World, ep1: UUID) -> None:
+    """Build-review F03: one line's audio asset is superseded, so the next
+    prepare is a RE-CLAIM (not a replay) — ``_claim`` locks the episode row and
+    goes on to the season row, the exact K1b shape, even while the episode sits
+    in AWAITING_FINAL_REVIEW with its manifest already carrying bindings."""
+    from microdrama.contracts.season import Script
+
+    row = world.row("SELECT body FROM scripts WHERE episode_id = %s AND status = 'CURRENT'", (ep1,))
+    assert row is not None
+    script = Script.model_validate(row["body"])
+    line = script.scenes[0].lines[0]
+    asset_id = world.service._line_asset_id(ep1, line.line_id, line.text_th)
+    with world.db.transaction() as tx:
+        tx.execute("UPDATE assets SET state = 'SUPERSEDED' WHERE id = %s", (asset_id,))
+
+
+def test_k1b_reference_claim_races_approval_without_deadlock(world: World, db: Database) -> None:
+    season_id, scope, ep1, _outcome = world.prepared_episode()
+    _supersede_one_line_audio(world, ep1)
+    package = _approvable_episode_one(world, ep1, season_id, scope)
+
+    racers = Racers(
+        approval=lambda: world.approve_episode(ep1, package),
+        claim=lambda: world.service.prepare_episode(ep1),
+    )
+    with db.transaction() as tx:
+        tx.fetchone("SELECT * FROM seasons WHERE id = %s FOR UPDATE", (season_id,))
+        racers.start("approval")
+        assert _wait_for_blocked(db, at_least=1), "the approval never reached the season row"
+        racers.start("claim")
+        assert _wait_for_blocked(db, at_least=2), "the claim never queued on the season row"
+    racers.join()
+    racers.assert_no_deadlock()
