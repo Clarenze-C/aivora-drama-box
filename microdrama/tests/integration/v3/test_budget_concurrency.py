@@ -1560,8 +1560,7 @@ def test_recovery_reassignment_posts_on_v3_with_explicit_step(world, db: Databas
     )
     with db.transaction(readonly=True) as tx:
         charge = tx.fetchone(
-            "SELECT step_key, amount_micro_usd FROM charges "
-            "WHERE provider_receipt_id = %s",
+            "SELECT step_key, amount_micro_usd FROM charges WHERE provider_receipt_id = %s",
             (f"billing-allocation:{allocation}",),
         )
         assert charge is not None and charge["step_key"] == "step_06"
@@ -1585,7 +1584,6 @@ def test_lease_settlement_carries_the_reservations_step_on_v3(world, db: Databas
     lease hold derives its step from the reservation's immutable identity —
     the previously stepless linked receipt refused on V3 ("receipt step does
     not match its reservation")."""
-    from datetime import UTC, datetime
 
     from microdrama.rendering.leases import settle_from_recorded_usage
 

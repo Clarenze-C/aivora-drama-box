@@ -99,8 +99,9 @@ def _receipt(
     )
 
 
-def _locked_season(world, principal, *, count: int = 2, setup_amount: int = 30_000_000,
-                   cost_policy=None):
+def _locked_season(
+    world, principal, *, count: int = 2, setup_amount: int = 30_000_000, cost_policy=None
+):
     from microdrama.budget.ledger import SETUP_STEP_KEYS
 
     result = world.v3_tracks.create_v3_season(
@@ -120,7 +121,10 @@ def _locked_season(world, principal, *, count: int = 2, setup_amount: int = 30_0
     )
     with world.db.transaction() as tx:
         episodes = world.v3_tracks.create_v3_episodes_in(
-            tx, season_id=season_id, count=count, binding_hash="cd" * 32,
+            tx,
+            season_id=season_id,
+            count=count,
+            binding_hash="cd" * 32,
             cost_policy=cost_policy,
         )
     return season_id, episodes
@@ -734,7 +738,9 @@ def test_episode_summary_allowance_is_amendment_aware(world, db: Database) -> No
     from microdrama.budget.reports import summary_for_episode
 
     principal = _principal(world)
-    season_id, episodes = _locked_season(world, principal, count=10, cost_policy=_gpu_heavy_policy())
+    season_id, episodes = _locked_season(
+        world, principal, count=10, cost_policy=_gpu_heavy_policy()
+    )
     _reserve(world, episode_id=episodes[0], worst=6_000_000, key="a2r7-hold")
     with db.transaction(readonly=True) as tx:
         from microdrama.budget.ledger import episode_account_id

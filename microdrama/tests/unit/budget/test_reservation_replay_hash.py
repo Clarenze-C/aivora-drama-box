@@ -9,9 +9,9 @@ when it is ``None`` — never ``IdempotencyConflict``.
 from __future__ import annotations
 
 import uuid
-from datetime import timedelta
 
 import pytest
+from tests.unit.budget import budget_support
 
 from microdrama.budget.service import BudgetService
 from microdrama.config import Settings
@@ -22,15 +22,11 @@ from microdrama.persistence.db import Database, insert_row
 from microdrama.testing.fakes import FakeClock, SequentialIds
 from microdrama.testing.seed import seed_season
 
-from tests.unit.budget import budget_support
-
 pytestmark = pytest.mark.db
 
 
 def test_pre_a2_reservation_replays_post_a2_without_conflict(db: Database) -> None:
-    from microdrama.testing.seed import seed_episode
-
-    from microdrama.testing.seed import seed_job
+    from microdrama.testing.seed import seed_episode, seed_job
 
     with db.transaction() as tx:
         season = seed_season(tx)
