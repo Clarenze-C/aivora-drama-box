@@ -1440,3 +1440,82 @@ def test_caller_held_child_races_competing_amendment(world, db: Database) -> Non
             tx.fetchval("SELECT amendment_revision FROM budget_accounts WHERE id = %s", (child,))
             == 1
         )
+
+
+# --- A2 fix round 1: the verification plan snapshot is revalidated under the plan (A2R-1) ------------
+
+
+def test_invoice_verification_revalidates_its_plan_snapshot(world, db: Database) -> None:
+    """A2R-1: ``period_rows`` is read BEFORE the advisory plan is acquired, so an
+    ingester that commits a new bucket revision in that window must not be
+    compared against the stale snapshot — the verification restarts on a fresh
+    snapshot and MATCHES against the revision that is current UNDER the held
+    plan (never a false MISMATCHED, never evidence persisted off a stale read)."""
+    import hashlib
+    from datetime import UTC, datetime
+
+    from microdrama.budget import billing as billing_module
+    from microdrama.budget.billing import BillingRepository
+
+    principal = _principal(world)
+    _paid_billing(world)
+    season_id, episodes = _locked_season(world, principal, count=2)
+    t0 = datetime(2026, 11, 2, tzinfo=UTC)
+    hour = timedelta(hours=1)
+    with db.transaction() as tx:
+        _seed_lease(tx, episodes[0], pod_id="pod-a2r1", hold=900_000)
+    repository = BillingRepository(world.db, budget_service=world.budget)
+    query_1, bucket_1 = _bucket_observation(pod_id="pod-a2r1", start=t0, end=t0 + hour, gpu=500_000)
+    repository.ingest(query_1, [bucket_1])
+    # the revision the ingester lands between the verification's snapshot read
+    # and its plan acquisition: the same bucket restated at 600_000
+    query_2, bucket_2 = _bucket_observation(
+        pod_id="pod-a2r1",
+        start=t0,
+        end=t0 + hour,
+        gpu=600_000,
+        revision=2,
+        prior_observation=bucket_1.observation_id,
+        prior_raw=bucket_1.raw_response_sha256,
+    )
+    real_plan = billing_module._plan_billing_advisories
+    raced = threading.Event()
+
+    def ingest_then_plan(tx, plan):
+        # Codex's A2R-1 reproduction window: the verification has already read
+        # its unlocked snapshot (period_rows) and is about to acquire the plan.
+        # A separate connection ingests revision 2 NOW — it commits and releases
+        # its own advisories before the verification's plan is taken, so the
+        # verification proceeds holding a plan built from the revision-1
+        # snapshot while the bucket's current revision is 2.
+        if not raced.is_set():
+            raced.set()
+            repository.ingest(query_2, [bucket_2])
+        return real_plan(tx, plan)
+
+    original_plan = billing_module._plan_billing_advisories
+    billing_module._plan_billing_advisories = ingest_then_plan  # type: ignore[assignment]
+    try:
+        result = repository.verify_invoice_period(
+            provider_account_ref="acct:runpod-t10",
+            pod_id="pod-a2r1",
+            period_start=t0,
+            period_end=t0 + hour,
+            amount_micro_usd=600_000,
+            currency="USD",
+            evidence_sha256=hashlib.sha256(b"a2r1-evidence").hexdigest(),
+            source="INVOICE",
+            observed_at=t0 + 2 * hour,
+        )
+    finally:
+        billing_module._plan_billing_advisories = original_plan  # type: ignore[assignment]
+    assert result.outcome == "MATCHED", result
+    assert result.bucket_sum_micro_usd == 600_000, result
+    with db.transaction(readonly=True) as tx:
+        stored = tx.fetchone(
+            "SELECT outcome, bucket_sum_micro_usd FROM runpod_billing_period_evidence "
+            "WHERE period_evidence_id = %s",
+            (result.period_evidence_id,),
+        )
+    assert stored["outcome"] == "MATCHED" and stored["bucket_sum_micro_usd"] == 600_000
+    _assert_budget_invariants(db, season_id)

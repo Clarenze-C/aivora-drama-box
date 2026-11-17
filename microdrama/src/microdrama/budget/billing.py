@@ -43,6 +43,7 @@ from microdrama.contracts.errors import (
     IdempotencyConflict,
     NotFound,
     SchemaInvalid,
+    ServiceUnavailable,
 )
 from microdrama.contracts.hashing import sha256_hex
 from microdrama.core.events import append_event
@@ -659,6 +660,35 @@ class BillingRepository:
                     if prior_allocation["owner_id"] != "recovery_pool"
                 ],
             )
+            # A2R-1: the snapshot above was read BEFORE this plan was held, so an
+            # ingester may have committed a new bucket revision or allocation in
+            # that window. Revalidate under the held plan: with every 451046
+            # bucket key and every involved season mutex held, the re-read is
+            # stable with respect to ingestion — anything that still moved means
+            # the plan was built from a stale snapshot, and the whole transaction
+            # restarts on a fresh one (bounded by run_in_transaction's retries;
+            # on exhaustion the retryable error surfaces). Never persist evidence
+            # decided against a snapshot that was not serialized.
+            fresh_rows = tx.fetchall(
+                "SELECT DISTINCT ON (bucket_identity_sha256) * FROM runpod_billing_buckets "
+                "WHERE provider_account_ref=%s AND pod_id=%s AND bucket_start < %s "
+                "AND bucket_end > %s ORDER BY bucket_identity_sha256, revision DESC",
+                (provider_account_ref, pod_id, period_end, period_start),
+            )
+            fresh_allocations = {
+                row["observation_id"]: tx.fetchall(
+                    "SELECT component, owner_id FROM runpod_billing_allocations "
+                    "WHERE bucket_observation_id=%s",
+                    (row["observation_id"],),
+                )
+                for row in fresh_rows
+            }
+            if fresh_rows != period_rows or fresh_allocations != prior_allocation_rows:
+                raise ServiceUnavailable(
+                    "invoice verification snapshot changed while its plan was acquired; "
+                    "restarting on a fresh snapshot",
+                    retryable=True,
+                )
             existing = tx.fetchone(
                 "SELECT * FROM runpod_billing_period_evidence WHERE provider_account_ref=%s "
                 "AND pod_id=%s AND period_start=%s AND period_end=%s AND evidence_sha256=%s",
@@ -763,7 +793,7 @@ class BillingRepository:
                 raise Conflict(
                     "the period still contains skipped-open buckets; retry once they settle"
                 )
-            rows = period_rows  # fetched once above, under the plan's serialization
+            rows = period_rows  # revalidated above: stable under the held plan (A2R-1)
             # T045-FIX A-N4: a bucket that straddles a period edge must refuse the
             # verification even when aligned buckets exist at both edges — its amount
             # is not this period's.
