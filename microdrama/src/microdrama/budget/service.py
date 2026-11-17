@@ -29,6 +29,7 @@ from microdrama.budget.ledger import (
     StepRow,
     episode_account_id,
     lock_account,
+    lock_account_in_season,
     lock_budget_hierarchy,
     lock_categories,
     lock_envelope,
@@ -2270,67 +2271,104 @@ class BudgetService:
         the setup account) WITHOUT ledger moves and WITHOUT the V1 research-share
         refusals — allocations are display-only and never episode-cap
         consumption. Locks: 7a mutex → SEASON → source (setup) → target accounts
-        in id order; exactly-once per (source charge, target) is the existing
-        UNIQUE — a replay with the same amount is a no-op, a different amount
-        refuses."""
+        in id order, each target's locking query CONSTRAINED to the owning
+        season (A2R-5: a mismatched target is refused without being locked);
+        exactly-once per (source charge, target) is the existing UNIQUE — a
+        replay with the same amount is a no-op, a different amount refuses — and
+        the attribution total is validated ACROSS CALLS (A2R-8): existing
+        allocations plus the new targets' shares may not exceed the source
+        charge."""
         with self._db.transaction() as tx:
-            from microdrama.core.workflow import require_workflow
+            return self.attribute_setup_cost_in_transaction(
+                tx,
+                season_id=season_id,
+                source_charge_id=source_charge_id,
+                shares=shares,
+                basis=basis,
+            )
 
-            require_workflow(tx, season_id=season_id, expected="v3")
-            source_id = setup_account_id(tx, season_id)
-            lock_budget_hierarchy(tx, source_id)  # 7a mutex → SEASON
-            lock_account(tx, source_id)  # the source (setup) account
-            charge = tx.fetchone(
-                "SELECT id, account_id, amount_micro_usd FROM charges WHERE id = %s",
+    def attribute_setup_cost_in_transaction(
+        self,
+        tx: Tx,
+        *,
+        season_id: UUID,
+        source_charge_id: UUID,
+        shares: dict[UUID, int],
+        basis: str = "setup-attribution",
+    ) -> list[UUID]:
+        """The ``attribute_setup_cost`` core inside a caller-owned transaction
+        (the ``record_usage_in_transaction`` pattern): the caller can observe
+        the refusal's lock behaviour while its own transaction stays open
+        (A2R-5's NOWAIT probe)."""
+        from microdrama.core.workflow import require_workflow
+
+        require_workflow(tx, season_id=season_id, expected="v3")
+        source_id = setup_account_id(tx, season_id)
+        lock_budget_hierarchy(tx, source_id)  # 7a mutex → SEASON
+        lock_account(tx, source_id)  # the source (setup) account
+        charge = tx.fetchone(
+            "SELECT id, account_id, amount_micro_usd FROM charges WHERE id = %s",
+            (source_charge_id,),
+        )
+        if charge is None or str(charge["account_id"]) != str(source_id):
+            raise NotFound(
+                "the source charge does not belong to the season's setup account",
+                charge_id=str(source_charge_id),
+            )
+        # A2R-8: the attribution total is validated across CALLS, not just
+        # this one — existing allocations for the source charge plus the
+        # NEW targets' shares may not exceed the source amount (identical
+        # replays of already-attributed targets add nothing). The read is
+        # stable under the season mutex + source lock this method holds.
+        existing_allocations = {
+            row["target_account_id"]: int(row["amount_micro_usd"])
+            for row in tx.fetchall(
+                "SELECT target_account_id, amount_micro_usd FROM cost_allocations "
+                "WHERE source_charge_id = %s",
                 (source_charge_id,),
             )
-            if charge is None or str(charge["account_id"]) != str(source_id):
-                raise NotFound(
-                    "the source charge does not belong to the season's setup account",
-                    charge_id=str(source_charge_id),
+        }
+        for target_account_id, amount in existing_allocations.items():
+            if target_account_id in shares and amount != shares[target_account_id]:
+                raise IdempotencyConflict(
+                    "attribution replay differs for the target account",
+                    target_account_id=str(target_account_id),
                 )
-            if sum(shares.values()) > int(charge["amount_micro_usd"]):
-                raise SchemaInvalid("attribution shares may not exceed the source charge")
-            created: list[UUID] = []
-            for target_account_id in sorted(shares, key=str):
-                lock_account(tx, target_account_id)  # targets in id order
-                target = tx.fetchone(
-                    "SELECT season_id FROM budget_accounts WHERE id = %s",
-                    (target_account_id,),
-                )
-                if target is None or str(target["season_id"]) != str(season_id):
-                    raise NotFound(
-                        "attribution target is not an account of this season",
-                        account_id=str(target_account_id),
-                    )
-                existing = tx.fetchone(
-                    "SELECT amount_micro_usd FROM cost_allocations "
-                    "WHERE source_charge_id = %s AND target_account_id = %s",
-                    (source_charge_id, target_account_id),
-                )
-                if existing is not None:
-                    if int(existing["amount_micro_usd"]) != shares[target_account_id]:
-                        raise IdempotencyConflict(
-                            "attribution replay differs for the target account",
-                            target_account_id=str(target_account_id),
-                        )
-                    continue
-                allocation_id = self._new_id()
-                tx.execute(
-                    "INSERT INTO cost_allocations (id, source_charge_id, source_account_id, "
-                    "target_account_id, amount_micro_usd, basis) "
-                    "VALUES (%s, %s, %s, %s, %s, %s)",
-                    (
-                        allocation_id,
-                        source_charge_id,
-                        source_id,
-                        target_account_id,
-                        shares[target_account_id],
-                        basis,
-                    ),
-                )
-                created.append(allocation_id)
-            return created
+        new_targets = [target for target in shares if target not in existing_allocations]
+        projected_total = sum(existing_allocations.values()) + sum(
+            shares[target] for target in new_targets
+        )
+        if projected_total > int(charge["amount_micro_usd"]):
+            raise SchemaInvalid(
+                "attribution shares may not exceed the source charge",
+                source_charge_id=str(source_charge_id),
+                already_attributed_micro_usd=sum(existing_allocations.values()),
+                requested_new_micro_usd=sum(shares[target] for target in new_targets),
+                source_amount_micro_usd=int(charge["amount_micro_usd"]),
+            )
+        created: list[UUID] = []
+        for target_account_id in sorted(shares, key=str):
+            # A2R-5: the locking query is constrained to the owning season —
+            # a mismatched target is refused without being locked
+            lock_account_in_season(tx, target_account_id, season_id)
+            if target_account_id in existing_allocations:
+                continue  # an identical replay (validated above): no new row
+            allocation_id = self._new_id()
+            tx.execute(
+                "INSERT INTO cost_allocations (id, source_charge_id, source_account_id, "
+                "target_account_id, amount_micro_usd, basis) "
+                "VALUES (%s, %s, %s, %s, %s, %s)",
+                (
+                    allocation_id,
+                    source_charge_id,
+                    source_id,
+                    target_account_id,
+                    shares[target_account_id],
+                    basis,
+                ),
+            )
+            created.append(allocation_id)
+        return created
 
 
 __all__ = [

@@ -263,6 +263,26 @@ def lock_account(tx: Tx, account_id: UUID) -> AccountRow:
     return account_from_row(row)
 
 
+def lock_account_in_season(tx: Tx, account_id: UUID, season_id: UUID) -> AccountRow:
+    """Lock an account row CONSTRAINED to the owning season (A2R-5, LOCK-ORDER
+    §3's LO-C2 shape for attribution targets): the locking query itself carries
+    the immutable season ancestry, so a mismatched target locks NOTHING and is
+    refused — two invalid cross-season attributions can never each hold their
+    own season mutex and wait on the other's account row."""
+    row = tx.fetchone(
+        "SELECT a.*, md_effective_cap(a.id) AS effective_cap_micro_usd "
+        "FROM budget_accounts a WHERE a.id = %s AND a.season_id = %s FOR UPDATE",
+        (account_id, season_id),
+    )
+    if row is None:
+        raise NotFound(
+            "attribution target is not an account of this season",
+            account_id=str(account_id),
+            season_id=str(season_id),
+        )
+    return account_from_row(row)
+
+
 def lock_step(tx: Tx, season_id: UUID, step_key: str | None) -> StepRow | None:
     """The V3 step row a reservation/charge moves; None for V1 (no step)."""
     if step_key is None:

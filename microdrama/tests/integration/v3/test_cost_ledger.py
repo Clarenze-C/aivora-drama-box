@@ -764,3 +764,125 @@ def test_episode_summary_allowance_is_amendment_aware(world, db: Database) -> No
     after = summary_for_episode(db, episodes[0])
     assert after.episode_cap_micro_usd == 14_000_000  # amendment-aware allowance
     assert after.remaining_micro_usd == 14_000_000 - 6_000_000 - 250_000
+
+
+# --- A2 fix round 1: attribution ancestry-before-lock (A2R-5) + cross-call totals (A2R-8) ------------
+
+
+def _setup_charge(world, principal, season_id: UUID, amount: int = 1_000_000) -> UUID:
+    """One committed setup charge to attribute (setup hold + settlement)."""
+    world.budget.reserve(
+        BudgetReservationRequest(
+            request_id=uuid.uuid4(),
+            semantic_key=f"a2r8-hold-{uuid.uuid4().hex[:6]}",
+            scope_kind=BudgetScopeKind.SEASON_SETUP,
+            episode_id=None,
+            season_id=season_id,
+            category=BudgetCategory.RESEARCH_SCRIPT_PROMPTS_METADATA,
+            queue=QueueName.PRODUCTION,
+            provider="fake-runpod",
+            operation_kind="storage.write",
+            price=fake_price_quote(PriceUnit.GPU_SECOND),
+            ceilings=ExposureCeilings(timeout_ms=60_000, max_units=1),
+            worst_case_micro_usd=amount,
+            expires_at=fake_price_quote(PriceUnit.GPU_SECOND).as_of + timedelta(days=90),
+            step_key="step_01",
+        )
+    )
+    result = world.budget.record_usage(
+        UsageReceipt(
+            receipt_id=receipt_id_for("fake-runpod", f"a2r8-settle-{uuid.uuid4().hex[:6]}"),
+            provider="fake-runpod",
+            provider_receipt_id=f"a2r8-settle-{uuid.uuid4().hex[:6]}",
+            kind=ReceiptKind.SETTLEMENT,
+            cost_basis=CostBasis.SYNTHETIC_FAKE,
+            reservation_id=None,
+            episode_id=None,
+            season_id=season_id,
+            category=BudgetCategory.RESEARCH_SCRIPT_PROMPTS_METADATA,
+            amount_micro_usd=amount,
+            units=0,
+            unit=PriceUnit.GPU_SECOND,
+            observed_at=fake_price_quote(PriceUnit.GPU_SECOND).as_of,
+            provenance=Provenance.FAKE_SYNTHETIC,
+            step_key="step_01",
+        )
+    )
+    return result.charge_id
+
+
+def test_attribution_total_enforced_across_calls(world, db: Database) -> None:
+    """A2R-8: attributing a charge's full amount to target A, then its full
+    amount to target B, must refuse — the existing allocations plus the new
+    targets may not exceed the source charge; an identical replay of A is a
+    no-op (excluded from the total)."""
+    principal = _principal(world)
+    season_id, episodes = _locked_season(world, principal)
+    charge_id = _setup_charge(world, principal, season_id, amount=1_000_000)
+    from microdrama.contracts.errors import SchemaInvalid
+
+    accounts = _episode_accounts(world, season_id)
+    created = world.budget.attribute_setup_cost(
+        season_id=season_id, source_charge_id=charge_id, shares={accounts[0]: 600_000}
+    )
+    assert len(created) == 1
+    # the identical replay adds nothing and stays a no-op
+    replay = world.budget.attribute_setup_cost(
+        season_id=season_id, source_charge_id=charge_id, shares={accounts[0]: 600_000}
+    )
+    assert replay == []
+    # a second call whose share would take the CROSS-CALL total past the source
+    # charge refuses: 600k existing + 500k new > the 1M source charge (the
+    # pre-fix check compared only the current call's shares)
+    with pytest.raises(SchemaInvalid, match="may not exceed the source charge"):
+        world.budget.attribute_setup_cost(
+            season_id=season_id, source_charge_id=charge_id, shares={accounts[1]: 500_000}
+        )
+    # within the remainder the second call still fits exactly
+    partial = world.budget.attribute_setup_cost(
+        season_id=season_id, source_charge_id=charge_id, shares={accounts[1]: 400_000}
+    )
+    assert len(partial) == 1
+    with db.transaction(readonly=True) as tx:
+        total = tx.fetchval(
+            "SELECT COALESCE(SUM(amount_micro_usd), 0) FROM cost_allocations "
+            "WHERE source_charge_id = %s",
+            (charge_id,),
+        )
+    assert total == 1_000_000
+
+
+def test_attribution_foreign_target_refused_without_being_locked(
+    world, db: Database, db_dsn: str
+) -> None:
+    """A2R-5: a cross-season target is refused BEFORE its account row is
+    locked — proven while the refusing transaction is still open: a second
+    connection takes the foreign account row FOR UPDATE NOWAIT immediately."""
+    import psycopg
+
+    principal = _principal(world)
+    season_id, episodes = _locked_season(world, principal)
+    other_season, _other_episodes = _locked_season(world, principal)
+    charge_id = _setup_charge(world, principal, season_id, amount=1_000_000)
+    foreign_target = _episode_accounts(world, other_season)[0]
+    from microdrama.contracts.errors import NotFound
+
+    with db.transaction() as tx:
+        with pytest.raises(NotFound, match="not an account of this season"):
+            world.budget.attribute_setup_cost_in_transaction(
+                tx,
+                season_id=season_id,
+                source_charge_id=charge_id,
+                shares={foreign_target: 500_000},
+            )
+        # the refusing transaction is still open, holding its own season's
+        # locks — the FOREIGN account row must be free to take (pre-A2R-5 the
+        # target row was locked before its season was checked, so this NOWAIT
+        # probe failed with LockNotAvailable)
+        with psycopg.connect(db_dsn) as conn:
+            row = conn.execute(
+                "SELECT 1 FROM budget_accounts WHERE id = %s FOR UPDATE NOWAIT",
+                (foreign_target,),
+            ).fetchone()
+            conn.commit()
+        assert row is not None
