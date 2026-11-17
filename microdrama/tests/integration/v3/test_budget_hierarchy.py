@@ -738,6 +738,13 @@ def test_amendment_guard_negatives_via_direct_sql(world, db: Database) -> None:
                     row["idempotency_key"],
                 ),
             )
+            # the deferred guard requires the account's revision counter to
+            # equal the tip row's revision (the fix1 Minor): a witness that
+            # means to be otherwise-valid advances it in the same transaction
+            tx.execute(
+                "UPDATE budget_accounts SET amendment_revision = %s WHERE id = %s",
+                (row["account_revision"], row["account_id"]),
+            )
         return row["id"]
 
     # a healthy direct row first (prove the guard accepts a CONSISTENT row before
@@ -803,30 +810,74 @@ def test_amendment_guard_negatives_via_direct_sql(world, db: Database) -> None:
             },
             idempotency_key=f"at9-zeronet-{uuid.uuid4().hex[:8]}",
         )
-    # a forged xact_id is server-stamped over: two rows for one account in ONE
-    # transaction refuse (N2R2-2)
-    with pytest.raises(Conflict):
+    # Two otherwise-valid rows for one account in ONE transaction refuse
+    # (N2R2-2): the lineage chains (rev 3 onto the healthy tip, rev 4 onto rev
+    # 3), the baselines cover every category, the deltas sum to zero, the
+    # account's revision counter advances to the final row's revision — the
+    # witness violates ONLY the account's same-transaction amendment rules, and
+    # the forged xact_id is stamped over (N2R2-6). Three guards refuse it, all
+    # intended for exactly this shape: the account's single revision counter
+    # cannot equal BOTH rows' revisions (the fix1 Minor's check fires for the
+    # earlier row first, deterministically), the earlier row is no longer the
+    # tip, and two rows share one stamped xact. The assertion names exactly
+    # those three intended rejections — nothing unrelated can pass it.
+    with pytest.raises(
+        Conflict,
+        match="amendment_revision must equal the tip amendment's revision"
+        "|one cap amendment per account per transaction"
+        "|is not the account's tip",
+    ):
         with db.transaction() as tx:
-            # a forged text xact_id (xid8 input); the server stamp overwrites it
-            # (N2R2-6), so two same-account rows in ONE transaction still refuse
+            baseline = {
+                "RESEARCH_SCRIPT_PROMPTS_METADATA": 40_000_000,
+                "REFERENCES_DIALOGUE": 0,
+                "GPU_GENERATION": 0,
+                "QA_CAPTIONS": 0,
+                "CPU_STORAGE_TRANSFER": 0,
+                "METERED_MANAGEMENT": 0,
+                "RECOVERY_HEADROOM": 0,
+            }
             forged = "424242"
-            for revision in (3, 4):
-                tx.execute(
-                    "INSERT INTO account_cap_amendments (id, account_id, account_revision, "
-                    "old_effective_micro_usd, new_effective_micro_usd, category_deltas, "
-                    "category_baseline, step_deltas, actor_owner_id, actor_session_id, reason, "
-                    "idempotency_key, xact_id) VALUES (%s, %s, %s, 40_000_000, 40_000_000, "
-                    "'{}'::jsonb, '{}'::jsonb, '{}'::jsonb, %s, %s, 'forged', %s, %s::xid8)",
-                    (
-                        uuid.uuid4(),
-                        setup,
-                        revision,
-                        actor[0],
-                        actor[1],
-                        f"at9-forged-{revision}-{uuid.uuid4().hex[:6]}",
-                        forged,
-                    ),
-                )
+            row3 = uuid.uuid4()
+            tx.execute(
+                "INSERT INTO account_cap_amendments (id, account_id, predecessor_id, "
+                "account_revision, old_effective_micro_usd, new_effective_micro_usd, "
+                "category_deltas, category_baseline, step_deltas, actor_owner_id, "
+                "actor_session_id, reason, idempotency_key, xact_id) "
+                "VALUES (%s, %s, %s, 3, 40_000_000, 40_000_000, '{}'::jsonb, %s, "
+                "'{}'::jsonb, %s, %s, 'forged', %s, %s::xid8)",
+                (
+                    row3,
+                    setup,
+                    healthy_id,
+                    jsonb(baseline),
+                    actor[0],
+                    actor[1],
+                    f"at9-forged-3-{uuid.uuid4().hex[:6]}",
+                    forged,
+                ),
+            )
+            tx.execute(
+                "INSERT INTO account_cap_amendments (id, account_id, predecessor_id, "
+                "account_revision, old_effective_micro_usd, new_effective_micro_usd, "
+                "category_deltas, category_baseline, step_deltas, actor_owner_id, "
+                "actor_session_id, reason, idempotency_key, xact_id) "
+                "VALUES (%s, %s, %s, 4, 40_000_000, 40_000_000, '{}'::jsonb, %s, "
+                "'{}'::jsonb, %s, %s, 'forged', %s, %s::xid8)",
+                (
+                    uuid.uuid4(),
+                    setup,
+                    row3,
+                    jsonb(baseline),
+                    actor[0],
+                    actor[1],
+                    f"at9-forged-4-{uuid.uuid4().hex[:6]}",
+                    forged,
+                ),
+            )
+            # the account's counter matches the FINAL row's revision — the only
+            # unmet rules are the same-transaction ones
+            tx.execute("UPDATE budget_accounts SET amendment_revision = 4 WHERE id = %s", (setup,))
 
 
 def test_season_aggregate_amendment_then_child_admission_n2r4_1(world, db: Database) -> None:

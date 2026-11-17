@@ -167,6 +167,12 @@ BEGIN
   IF NEW.predecessor_id IS NULL THEN
     IF NEW.account_revision <> 1 THEN
       RAISE EXCEPTION 'first cap amendment must be revision 1' USING ERRCODE='check_violation'; END IF;
+    -- A first amendment's old_effective is the BASE CAP (the row it chains onto
+    -- is the account itself). Checking it here closes the privileged-write gap
+    -- the sanctioned function's under-lock validation already covers (A2 fix1).
+    IF NEW.old_effective_micro_usd <> account.cap_micro_usd THEN
+      RAISE EXCEPTION 'a first cap amendment must state the account''s base cap as its old_effective'
+        USING ERRCODE='check_violation'; END IF;
   ELSE
     SELECT * INTO pred FROM public.account_cap_amendments WHERE id = NEW.predecessor_id;
     IF NOT FOUND OR pred.account_id <> NEW.account_id
@@ -174,6 +180,12 @@ BEGIN
        OR NEW.old_effective_micro_usd <> pred.new_effective_micro_usd THEN
       RAISE EXCEPTION 'cap amendment lineage is broken' USING ERRCODE='check_violation'; END IF;
   END IF;
+  -- The account's revision counter advanced to THIS row's revision (the
+  -- sanctioned path advances it atomically with the insert; a direct INSERT
+  -- that skips the advance leaves the account's amendment_revision behind).
+  IF account.amendment_revision <> NEW.account_revision THEN
+    RAISE EXCEPTION 'budget account amendment_revision must equal the tip amendment''s revision'
+      USING ERRCODE='check_violation'; END IF;
   -- The row is the account's final tip (the UNIQUE constraints make a fork impossible).
   IF EXISTS (SELECT 1 FROM public.account_cap_amendments o
               WHERE o.account_id = NEW.account_id AND o.account_revision > NEW.account_revision) THEN
@@ -419,14 +431,17 @@ BEGIN
   END IF;
 
   -- the §6-#7 tail: named steps (family block), then categories; the baseline is
-  -- captured HERE, under these locks, BEFORE any delta is applied (N2R3-1)
+  -- captured HERE, under these locks, BEFORE any delta is applied (N2R3-1).
+  -- LOCK-ORDER v1.3 rank 7b: every multi-row lock query in this rank — these
+  -- included — carries an ORDER BY matching the rank's stated order (A2R-6).
   IF p_step_deltas IS NOT NULL AND p_step_deltas <> '{}'::jsonb THEN
     PERFORM 1 FROM public.budget_steps s
       WHERE s.season_id = v_season
-        AND s.step_key IN (SELECT jsonb_object_keys(p_step_deltas)) FOR UPDATE;
+        AND s.step_key IN (SELECT jsonb_object_keys(p_step_deltas))
+      ORDER BY s.step_key FOR UPDATE;
   END IF;
   PERFORM 1 FROM public.budget_category_allocations WHERE account_id = p_account_id
-    FOR UPDATE;
+    ORDER BY category FOR UPDATE;
   IF v_acct.scope_kind = 'SEASON' THEN
     IF COALESCE(p_category_deltas, '{}'::jsonb) <> '{}'::jsonb THEN
       RAISE EXCEPTION 'a SEASON amendment carries no category deltas' USING ERRCODE='check_violation';

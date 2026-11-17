@@ -1,4 +1,4 @@
-"""The LOCK-ORDER.md v1.1 §7 lock-order tracer — TEST-ONLY, never imported by production.
+"""The LOCK-ORDER.md v1.3 §7 lock-order tracer — TEST-ONLY, never imported by production.
 
 Wraps the transaction object the test suites use (``Database.transaction`` yields a
 ``Tx``; ``install_lock_tracer`` swaps in ``TracingTx``) and records every explicit
@@ -44,7 +44,7 @@ import os
 import re
 import sys
 import threading
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
@@ -106,6 +106,32 @@ _TABLES_7B = {
 }
 
 LEAF = (99, 0)
+
+# Every legal budget_steps key (0033's CHECK), for multi-parameter key pickup.
+_STEP_KEYS = frozenset(
+    {
+        "step_01",
+        "step_02",
+        "step_03",
+        "step_04",
+        "step_05",
+        "step_06",
+        "step_07",
+        "step_08",
+        "step_09",
+        "step_10",
+        "launch",
+        "episode_production",
+    }
+)
+
+
+def _step_order_key(step_key: str) -> tuple[int, str]:
+    """LOCK-ORDER v1.3 rank 7b: production steps by ``step_key``, THEN the
+    ``episode_production`` envelope row (A2R-6 — 'episode_production' sorts
+    first lexicographically but is locked last)."""
+    return (1, "") if step_key == "episode_production" else (0, step_key)
+
 
 TABLE_RANKS: dict[str, tuple[int, int]] = {
     "idempotency_records": RANK_IDEMPOTENCY,
@@ -172,10 +198,24 @@ _LOCK_CLAUSE_RE = re.compile(
     r"(?:\s+OF\s+([A-Za-z_]\w*))?(?:\s+(SKIP\s+LOCKED|NOWAIT))?",
     re.IGNORECASE,
 )
-_FROM_JOIN_RE = re.compile(r"\b(?:FROM|JOIN)\s+([a-zA-Z_][a-zA-Z0-9_]*)", re.IGNORECASE)
-_ALIAS_DEF_RE = re.compile(
-    r"\b(?:FROM|JOIN)\s+([a-zA-Z_][a-zA-Z0-9_]*)\s+(?:AS\s+)?([a-zA-Z_]\w*)\b", re.IGNORECASE
+_FROM_JOIN_RE = re.compile(
+    r"\b(?:FROM|JOIN)\s+([a-zA-Z_][a-zA-Z0-9_]*(?:\.[a-zA-Z_][a-zA-Z0-9_]*)?)", re.IGNORECASE
 )
+_ALIAS_DEF_RE = re.compile(
+    r"\b(?:FROM|JOIN)\s+([a-zA-Z_][a-zA-Z0-9_]*(?:\.[a-zA-Z_][a-zA-Z0-9_]*)?)\s+"
+    r"(?:AS\s+)?([a-zA-Z_]\w*)\b",
+    re.IGNORECASE,
+)
+
+
+def _normalize_table(name: str | None) -> str | None:
+    """A2R-12: schema-qualified names normalize to their table ('public.'
+    and any other schema prefix is stripped — the ranks key on tables)."""
+    if name is None:
+        return None
+    return name.rsplit(".", 1)[-1] if "." in name else name
+
+
 _KEYWORDS_AFTER_TABLE = frozenset(
     {
         "where",
@@ -211,18 +251,51 @@ _ADVISORY_RE = re.compile(r"pg_(try_)?advisory_xact_lock\s*\(", re.IGNORECASE)
 _HASHTEXT_RE = re.compile(r"hashtextextended\s*\(\s*%s\s*,\s*(\d+)\s*\)", re.IGNORECASE)
 _INSERT_RE = re.compile(r"^\s*INSERT\s+INTO\s+([a-zA-Z_][a-zA-Z0-9_]*)", re.IGNORECASE)
 
-_SQL_FUNCTIONS: dict[str, tuple[tuple[tuple[int, int], str], ...]] = {
-    # LO-C6: declared internal lock sequences of lock-taking SQL functions. A call
-    # counts as acquiring this sequence. P3's test compares this declaration with
-    # a parse of pg_get_functiondef — the function body can never drift from its
-    # declared 7a → 7b sequence.
+# LO-C6: declared internal lock sequences of lock-taking SQL functions. A call
+# counts as acquiring this sequence, with every entry resolved to a CONCRETE
+# lock identity from the call's parameters (A2R-13: re-entrancy holds only for
+# the same identity — same table AND same row/key — never another row of the
+# same table). The integration test compares the COMPLETE parsed locking
+# sequence of pg_get_functiondef with this declaration: every FOR UPDATE
+# statement, in order, with the multi-row ORDER BY requirement of v1.3 7b.
+SQL_FUNCTION_DECLARATIONS: dict[str, tuple[dict[str, Any], ...]] = {
     "md_apply_cap_amendment": (
-        (RANK_7A, "season_budget_mutex:{season}"),
-        ((10, 0), "budget_accounts:{parent-if-child}"),
-        ((10, 0), "budget_accounts:{account}"),
-        ((10, 0), "account_cap_amendments:{tip}"),
-        ((10, 1), "budget_steps:{named}"),
-        ((10, 2), "budget_category_allocations:{account}"),
+        {
+            "table": "season_budget_mutex",
+            "resolve": "season_of_account",  # p_account_id -> its season
+            "optional": False,
+            "multi_row": False,
+        },
+        {
+            "table": "budget_accounts",
+            "resolve": "parent_of_account",  # skipped when the account has no parent
+            "optional": True,
+            "multi_row": False,
+        },
+        {
+            "table": "budget_accounts",
+            "resolve": "direct",  # p_account_id itself
+            "optional": False,
+            "multi_row": False,
+        },
+        {
+            "table": "account_cap_amendments",
+            "resolve": "tip_by_account",  # skipped when p_predecessor_id IS NULL
+            "optional": True,
+            "multi_row": False,
+        },
+        {
+            "table": "budget_steps",
+            "resolve": "step_deltas_keys",  # one concrete identity per key, sorted
+            "optional": True,
+            "multi_row": True,  # v1.3 7b: the body's lock query must ORDER BY
+        },
+        {
+            "table": "budget_category_allocations",
+            "resolve": "direct",
+            "optional": False,
+            "multi_row": True,  # v1.3 7b: ORDER BY required
+        },
     ),
 }
 
@@ -246,6 +319,8 @@ class LockEvent:
     waiting: bool
     statement: str
     caller: str
+    context: str | None = None  # the statement's first bind parameter (identity
+    # context: for lock_step statements this is the season the step belongs to)
 
     def describe(self) -> str:
         return f"{self.target} key={self.key} mode={self.mode} waiting={self.waiting}"
@@ -294,8 +369,8 @@ class TxTrace:
         self.own_ids: dict[str, set[str]] = {}
         self.row_modes: dict[tuple[str, str], int] = {}
         self.in_benchmark_domain = False
-        self._chain_start = 0  # index of the newest 7b account-chain start
         self.tx: TracingTx | None = None
+        self._candidate_keys: list[str] = []  # this statement's bind parameters
 
     # -- statement entry points ----------------------------------------------------------
 
@@ -313,9 +388,11 @@ class TxTrace:
             if result_row is not None and "id" in result_row:
                 self.own_ids.setdefault(table, set()).add(str(result_row["id"]))
             return
-        for name in _SQL_FUNCTIONS:
+        for name in SQL_FUNCTION_DECLARATIONS:
             if re.search(rf"\b{re.escape(name)}\s*\(", sql):
-                self._observe_sql_function(name, sql)
+                if "pg_get_functiondef" in sql or "::regprocedure" in sql:
+                    return  # a catalog lookup ABOUT the function, not a call of it
+                self._observe_sql_function(name, sql, params)
                 return
 
     def _next_event(
@@ -369,23 +446,113 @@ class TxTrace:
         nonwait = match.group(3) is not None
         alias_map: dict[str, str] = {}
         for table, alias in _ALIAS_DEF_RE.findall(sql):
+            table = _normalize_table(table) or table
             if alias.lower() not in _KEYWORDS_AFTER_TABLE and alias.lower() != table.lower():
                 alias_map[alias.lower()] = table
-        table = (
+        table = _normalize_table(
             alias_map.get(of_alias.lower(), of_alias)
             if of_alias
             else next(iter(_FROM_JOIN_RE.findall(sql)), None)
         )
         if table is None:
             return
-        key = str(params[0]) if isinstance(params, (tuple, list)) and len(params) == 1 else None
-        self._acquire(
-            self._next_event("row", table, TABLE_RANKS.get(table), key, mode, not nonwait, sql)
+        # A2R-12: retain the ACTUAL identity — every bind parameter is a
+        # candidate key (multi-parameter queries keep their composite identity;
+        # guard checks probe each candidate), and budget_steps statements pick
+        # the parameter that names the step.
+        candidates = (
+            [str(item) for item in params] if isinstance(params, (tuple, list)) and params else []
         )
+        # The comparison key is only set where it is an UNAMBIGUOUS row
+        # identity: a single-parameter statement names its row directly, and a
+        # budget_steps statement names its step. A multi-row block statement
+        # (multi-parameter, no step param) carries no single key: its ORDER BY
+        # is the v1.3 requirement, checked on the statement (A2R-6).
+        key: str | None = None
+        if table == "budget_steps":
+            step_params = [item for item in candidates if item in _STEP_KEYS]
+            key = step_params[0] if step_params else None
+        elif len(candidates) == 1:
+            key = candidates[0]
+        context = candidates[0] if candidates and candidates[0] != key else None
+        self._candidate_keys = candidates  # for the LO-3 guard probes
+        event = self._next_event("row", table, TABLE_RANKS.get(table), key, mode, not nonwait, sql)
+        event.context = context
+        self._acquire(event)
+        self._candidate_keys = []
 
-    def _observe_sql_function(self, name: str, sql: str) -> None:
-        for rank, target in _SQL_FUNCTIONS[name]:
-            self._acquire(self._next_event("sqlfn", target, rank, None, "SQLFN", True, sql))
+    def _observe_sql_function(self, name: str, sql: str, params: Any) -> None:
+        """LO-C6: a call counts as acquiring the declared internal sequence,
+        with every entry resolved to a CONCRETE identity from the call's
+        parameters (A2R-13). Re-entrancy holds only for the same table AND
+        the same key — the caller's pre-locked rows — never for another row
+        of the same table."""
+        call_params = [item for item in params] if isinstance(params, (tuple, list)) else []
+        for event in self._resolve_sqlfn_events(name, sql, call_params):
+            self._acquire(event)
+
+    def _resolve_sqlfn_events(self, name: str, sql: str, call_params: list[Any]):
+        events: list[LockEvent] = []
+        for entry in SQL_FUNCTION_DECLARATIONS[name]:
+            table = entry["table"]
+            identities: list[str | None]
+            if entry["resolve"] == "season_of_account":
+                season = self._plain_read(
+                    "SELECT season_id FROM budget_accounts WHERE id = %s", call_params[0]
+                )
+                if season is None:
+                    continue  # the function itself raises; nothing is locked
+                identities = [str(season)]
+            elif entry["resolve"] == "parent_of_account":
+                row = self._plain_read_two(
+                    "SELECT parent_account_id, scope_kind FROM budget_accounts WHERE id = %s",
+                    call_params[0],
+                )
+                if row is None or row[0] is None or row[1] == "SEASON":
+                    continue  # no parent lock: the aggregate, or a pre-LOCK child
+                identities = [str(row[0])]
+            elif entry["resolve"] == "tip_by_account":
+                if not call_params[1]:
+                    continue  # no predecessor: no tip row exists to lock
+                identities = [str(call_params[0])]
+            elif entry["resolve"] == "step_deltas_keys":
+                raw = (
+                    getattr(call_params[5], "obj", call_params[5]) if len(call_params) > 5 else None
+                )
+                if not isinstance(raw, Mapping) or not raw:
+                    continue
+                identities = sorted(str(key) for key in raw)
+            else:  # direct: the account itself
+                identities = [str(call_params[0])]
+            for identity in identities:
+                event = self._next_event(
+                    "row", table, TABLE_RANKS.get(table), identity, "SQLFN", True, sql
+                )
+                if entry["resolve"] == "season_of_account":
+                    event.context = identity  # the resolved season id
+                events.append(event)
+        return events
+
+    def _plain_read(self, sql: str, param: Any) -> Any:
+        if self.tx is None:
+            return None
+        try:
+            row = self.tx.fetchone(sql, (param,))
+        except Exception:  # noqa: BLE001 - a failed probe read must never mask the trace
+            return None
+        return None if row is None else next(iter(row.values()))
+
+    def _plain_read_two(self, sql: str, param: Any) -> tuple[Any, Any] | None:
+        if self.tx is None:
+            return None
+        try:
+            row = self.tx.fetchone(sql, (param,))
+        except Exception:  # noqa: BLE001
+            return None
+        if row is None:
+            return None
+        values = list(row.values())
+        return (values[0], values[1]) if len(values) >= 2 else None
 
     # -- rule engine ---------------------------------------------------------------------
 
@@ -394,24 +561,20 @@ class TxTrace:
             own = self.own_ids.get(event.target)
             if own is not None and event.key in own:
                 return  # LO-6: this transaction inserted the row; the lock cannot wait
-        # Re-entrancy: re-acquiring a lock this transaction already holds cannot
-        # wait (Postgres no-ops it) — LO-2's re-entrant clause. A SQL-function
-        # call (LO-C6) re-locks the very rows its caller pre-locked under §5's
-        # protocol, so a declared target matches any held lock on that table:
-        # the templated targets carry no key, and the function's internal order
-        # is separately pinned by the LO-C6 pg_get_functiondef body test.
-        base_target = event.target.split(":{", 1)[0] if event.kind == "sqlfn" else None
-        reentrant = any(
-            (h.kind == event.kind and h.target == event.target and h.key == event.key)
-            or (base_target is not None and h.target == base_target)
-            for h in self.held
-        )
-        if not reentrant:
-            # Most specific rules first: a 6b-after-7 breach is LO-2 (and also an
-            # LO-1 rank inversion); a ranked-after-leaf breach is the LEAF rule.
-            self._check_leaf_after(event)
-            self._check_lo2(event)
-            self._check_lo1(event)
+        # Re-entrancy (LO-2's clause, corrected by A2R-13): re-acquiring the
+        # SAME lock identity — same table AND same row/key — cannot wait
+        # (Postgres no-ops it) and is not re-recorded. Another row of the same
+        # table is a NEW acquisition: a SQL function's internal locks re-enter
+        # only where its caller pre-locked that very row, and the function's
+        # internal order is pinned by the LO-C6 pg_get_functiondef body test.
+        if any(h.target == event.target and h.key == event.key for h in self.held):
+            self._check_lo5(event)
+            return
+        # Most specific rules first: a 6b-after-7 breach is LO-2 (and also an
+        # LO-1 rank inversion); a ranked-after-leaf breach is the LEAF rule.
+        self._check_leaf_after(event)
+        self._check_lo2(event)
+        self._check_lo1(event)
         self._check_guards(event)
         self._check_lo5(event)
         self.held.append(event)
@@ -430,7 +593,9 @@ class TxTrace:
             self._check_lo1_7b(event)
             return
         for held_lock in self.held:
-            if not held_lock.waiting or held_lock.rank is None or held_lock.rank == LEAF:
+            # LO-4: a non-waiting acquisition is exempt AS an acquisition, but
+            # the lock counts as held for every later check — no waiting filter.
+            if held_lock.rank is None or held_lock.rank == LEAF:
                 continue
             if held_lock.target in _ADVISORY_GUARDS:
                 continue  # same §3 exemption, in the held direction
@@ -459,37 +624,112 @@ class TxTrace:
                 return
 
     def _check_lo1_7b(self, event: LockEvent) -> None:
-        """Rank 7b: per-account chains (LOCK-ORDER §2 rank 7b's order-inside-rank).
+        """Rank 7b per LOCK-ORDER v1.3 (A2R-6): the tracer enforces the v1.3
+        order, not per-account chains.
 
-        Within one season: the SEASON row, then per child account: account →
-        budget_steps → categories → reservations. A NEW account key opens a fresh
-        chain (deeper sublevels of prior accounts may be held); inside a chain the
-        sublevels are monotone — a reservation may not precede its account's
-        categories (C3). Child-account id order across a multi-account chain is
-        enforced by the code's ``ORDER BY id`` (LO-8's review regime): the SEASON
-        parent's id is unordered against its children, so the tracer cannot
-        compare keys generically.
+        Inside one season the families are a monotone block: budget_accounts
+        (the SEASON row first — kind-aware, then children by id) → budget_steps
+        (step_key order, the episode_production envelope LAST) → categories →
+        reservations. A transaction spanning several seasons takes complete
+        per-season blocks in season_id order: a new season's 7b block may not
+        start while a lexicographically smaller season's 7b locks are held.
         """
         rank = event.rank
         assert rank is not None
-        if rank[1] == 0:  # a budget_accounts row: a new chain opens here
-            self._chain_start = len(self.held)
-            return
-        # a deeper 7b family: monotone inside the current account's chain only
-        start = self._chain_start
-        for held_lock in self.held[start:]:
-            if not held_lock.waiting or held_lock.rank is None or held_lock.rank[0] != 10:
+        season = self._season_of_7b(event)
+        if season is None:
+            return  # unresolvable identity: the code's own guards still apply
+        held_same_family = [h for h in self.held if h.rank == rank and h.key is not None]
+        for held_lock in self.held:
+            # LO-4: non-waiting acquisitions count as held here too
+            if held_lock.rank is None or held_lock.rank[0] != 10:
                 continue
             if held_lock.target in _ADVISORY_GUARDS:
                 continue
+            held_season = self._season_of_7b(held_lock)
+            if held_season is None:
+                continue
+            if held_season != season:
+                if held_season > season:
+                    self._violation(
+                        "LO-1",
+                        event,
+                        f"{event.target} (season {season}) acquired while season "
+                        f"{held_season}'s 7b block is still held (per-season blocks "
+                        "in season_id order)",
+                    )
+                    return
+                continue  # an earlier season's block: fine
             if held_lock.rank[1] > rank[1]:
                 self._violation(
                     "LO-1",
                     event,
                     f"{event.target} (rank {rank}) acquired after {held_lock.target} "
-                    f"(rank {held_lock.rank}) inside one account's 7b chain",
+                    f"(rank {held_lock.rank}) inside season {season}'s 7b block",
                 )
                 return
+        # within-family key comparison (restored, A2R-12): the v1.3 §2 order
+        # inside each family — budget_accounts kind-aware (SEASON before
+        # children), budget_steps with the envelope last, reservations by id
+        if event.key is not None and event.target != "budget_category_allocations":
+            order = self._family_order_key(event.target, event.key)
+            for held_lock in held_same_family:
+                if held_lock.target != event.target or held_lock.key is None:
+                    continue
+                if self._season_of_7b(held_lock) != season:
+                    continue
+                if order < self._family_order_key(held_lock.target, held_lock.key):
+                    self._violation(
+                        "LO-1",
+                        event,
+                        f"{event.target} key {event.key} acquired after key "
+                        f"{held_lock.key} (within-family order inside season {season}'s "
+                        "7b block)",
+                    )
+                    return
+
+    def _season_of_7b(self, event: LockEvent) -> str | None:
+        """The 7b row's owning season, resolved with a plain read (identity)."""
+        if self.tx is None or event.key is None:
+            return None
+        if event.target == "budget_steps" and event.context is not None:
+            return event.context  # the lock_step statement's season parameter
+        sql_by_table = {
+            "budget_accounts": "SELECT season_id FROM budget_accounts WHERE id = %s",
+            "budget_steps": None,
+            "budget_category_allocations": (
+                "SELECT a.season_id FROM budget_category_allocations c "
+                "JOIN budget_accounts a ON a.id = c.account_id "
+                "WHERE c.account_id = %s"
+            ),
+            "reservations": (
+                "SELECT a.season_id FROM reservations r "
+                "JOIN budget_accounts a ON a.id = r.account_id WHERE r.id = %s"
+            ),
+            "account_cap_amendments": (
+                "SELECT a.season_id FROM account_cap_amendments m "
+                "JOIN budget_accounts a ON a.id = m.account_id WHERE m.account_id = %s"
+            ),
+        }
+        sql = sql_by_table.get(event.target)
+        if sql is None:
+            return None
+        try:
+            row = self.tx.fetchone(sql, (event.key,))
+        except Exception:  # noqa: BLE001 - a failed probe read must never mask the trace
+            return None
+        return None if row is None else str(next(iter(row.values())))
+
+    def _family_order_key(self, table: str, key: str) -> tuple[int, str]:
+        """The v1.3 §2 within-family comparison key for one 7b row identity."""
+        if table == "budget_steps":
+            return _step_order_key(key)
+        if table == "budget_accounts":
+            # kind-aware: the SEASON aggregate precedes its children (its id is
+            # unordered against theirs); children compare by id
+            kind = self._plain_read("SELECT scope_kind FROM budget_accounts WHERE id = %s", key)
+            return (0 if kind == "SEASON" else 1, key)
+        return (0, key)
 
     def _check_lo2(self, event: LockEvent) -> None:
         rank = event.rank
@@ -510,7 +750,7 @@ class TxTrace:
         if rank is None or not event.waiting or rank == LEAF:
             return
         for held_lock in self.held:
-            if held_lock.rank == LEAF and held_lock.waiting:
+            if held_lock.rank == LEAF:  # LO-4: waiting or not, a held leaf blocks
                 self._violation(
                     "LEAF",
                     event,
@@ -522,15 +762,39 @@ class TxTrace:
         if event.kind != "row":
             return
         if event.target in ("episode_tracks", "season_extensions"):
-            season = self._guard_season_for(event.target, event.key)
-            if season is None:
-                return  # missing row: the lock finds nothing; the traced code raises anyway
-            if not any(h.target == "season_tracks" and h.key == season for h in self.held):
+            # A2R-12: EVERY bind parameter of the statement is a candidate
+            # identity — a multi-parameter query keeps its composite identity.
+            # An ancestry-constrained query (LOCK-ORDER §3 LO-C2: ``… AND
+            # e.season_id = %s``) names the guarding season AS a parameter: when
+            # that season's track row is held the guard holds, and a scope that
+            # mismatches the constraint simply locks nothing (the code refuses —
+            # A-T9's NOWAIT probe is that oracle). Otherwise every candidate
+            # that resolves as an episode/extension must have its owning
+            # season's track row held.
+            candidates = self._candidate_keys or ([event.key] if event.key else [])
+            if not candidates:
+                return
+            for candidate in candidates:
+                if any(h.target == "season_tracks" and h.key == candidate for h in self.held):
+                    return  # the query's own season constraint is guarded
+            seasons = {
+                season
+                for season in (self._guard_season_for(event.target, c) for c in candidates)
+                if season is not None
+            }
+            if not seasons:
+                return  # nothing resolvable: the lock finds nothing; the code raises
+            missing = [
+                season
+                for season in seasons
+                if not any(h.target == "season_tracks" and h.key == season for h in self.held)
+            ]
+            if missing:
                 self._violation(
                     "LO-3",
                     event,
-                    f"{event.target} {event.key} (season {season}) locked without that "
-                    f"season's season_tracks row held",
+                    f"{event.target} {event.key} (seasons {sorted(seasons)}) locked without "
+                    f"those seasons' season_tracks rows held",
                 )
             return
         guard_target = _ADVISORY_GUARDS.get(event.target)
@@ -578,7 +842,7 @@ class TxTrace:
 
     def _violation(self, rule: str, event: LockEvent, detail: str) -> None:
         held = [h.describe() for h in self.held]
-        classification = self.store.classify(rule, event.caller, event.target)
+        classification = self.store.classify(rule, event.caller, event.target, held)
         self.store.record_violation(
             Violation(rule, event.caller, event.statement.strip(), detail, held, classification)
         )
@@ -594,59 +858,90 @@ class LockOrderViolation(AssertionError):
     """A LOCK-ORDER rule breach the REGISTRY does not cover (enforce mode)."""
 
 
-# --- the registry (LOCK-ORDER §5 waivers + known defects + pending rulings) --------------------
-# Caller-path signatures are matched as substrings of the full "inner <- outer"
-# path. Classifications come from the bootstrap run and cite LOCK-ORDER ids.
-# K1/K2 are known defects (never safe); W1..W3 are waivers; ``pending-ruling:``
-# entries await the orchestrator and never raise and never count as safe.
+# --- the registry (LOCK-ORDER §5 waivers + known defects; v1.3) ----------------------------------
+# Each entry matches the precise ruled path AND the violation shape: the rule,
+# the offending lock target, and (where the ruling names it) a required shape
+# of the held set (A2R-11). Caller patterns are substrings of the full
+# "inner <- outer" path. W1..W3 are waivers; K1/K1b/K2/K3 are known defects
+# (V1-LOCKFIX owns the fixes; never safe). Classifications cite LOCK-ORDER §5
+# and the A2 build report's bootstrap table (the evidence).
 
-REGISTRY: dict[str, list[str]] = {
-    # "classification-id": [caller-path substrings, ...]
-    #
-    # Populated from the bootstrap run at 307a81e (the A2 build report's P0
-    # table is the evidence; every entry below cites a LOCK-ORDER §5/§6 id or
-    # is a pending-ruling NEW item). C1/C2/C3 are the baseline classification
-    # of the sites the A2 build FIXES: the fix commit that removes the violating
-    # sequence also removes the entry, so a regression of the fix raises again.
-    #
-    # LOCK-ORDER §5 waivers:
-    "W1": [  # V1 begin: reservation FOR SHARE (7b) before the 6a advisories
-        "provider_ops._lock_linked",
-    ],
-    "W2": [  # the T031 benchmark domain (LOCK-ORDER §5 W2; unproven pending the
-        # orchestrator's ruling from the bootstrap table — never marked safe)
-        "benchmark_service.BenchmarkService",
-        "benchmark_experiments.ExperimentBudgetService",
-        "experimental_world.",
-        "resolve_podless_create",
-    ],
-    # LOCK-ORDER §5 known defects (V1-LOCKFIX owns the fixes; never safe):
-    "K1": [  # episode → season (create_lock vs _claim_episode cycle)
-        "identity_lock.IdentityLocks.create_lock",
-        "service.StoryService._claim_episode",
-    ],
-    "K2": [  # platform_posts before the episode (publishing submit/poll)
-        "service.PublishingService._mark_publishing",
-        "service.PublishingService._maybe_complete_episode",
-    ],
+REGISTRY: dict[str, dict[str, Any]] = {
+    # "classification-id": {
+    #   "callers": [...],              # caller-path substrings of the ruled path
+    #   "rules": {...},                # the ruled violation rule(s)
+    #   "targets": {...} or None,      # the offending lock target(s)
+    #   "held_any": [(target, mode-substr or None), ...] or None,
+    # }
+    "W1": {
+        # LOCK-ORDER §5 W1: V1 begin/resubmit ONLY — the 6a advisories taken
+        # while THIS transaction holds the SAME V1 reservation FOR SHARE. The
+        # held-shape requirement is what separates W1 from K3 (whose 6a-after
+        # 6c composition holds provider_operations, not a FOR SHARE hold).
+        "callers": ["provider_ops.begin", "provider_ops.resubmit"],
+        "rules": {"LO-1"},
+        "targets": {"advisory:md-job", "advisory:md-reservation"},
+        "held_any": [("reservations", "SHARE")],
+    },
+    "W2": {
+        # LOCK-ORDER §5 W2: the T031 benchmark domain — the named §5 call sites
+        # (function-level, not whole classes/modules: A2R-11) plus the canonical
+        # resolve_podless_create wrapper. Unproven-by-construction (the B-3
+        # ruling accepts it on the 40P01 rollback argument); never marked safe.
+        "callers": [
+            "benchmark_service.BenchmarkService._lock_gate_rows",
+            "benchmark_service.BenchmarkService.sweep",
+            "benchmark_service.BenchmarkService.resolve_create",
+            "benchmark_experiments.ExperimentBudgetService.reserve_linked",
+            "resolve_podless_create",
+        ],
+        "rules": {"LEAF", "LO-1", "LO-2"},
+        "targets": None,
+        "held_any": None,
+    },
+    "K1": {
+        # LOCK-ORDER §5 K1: episodes → seasons (create_lock vs _claim_episode)
+        "callers": [
+            "identity_lock.IdentityLocks.create_lock",
+            "service.StoryService._claim_episode",
+        ],
+        "rules": {"LO-1"},
+        "targets": {"seasons"},
+        "held_any": None,
+    },
+    "K1b": {
+        # §10 B-1: ReferencesService._claim — K1's shape at a call site K1 does
+        # not name (renamed from pending-ruling:NEW-1 by the B-1 ruling)
+        "callers": ["service.ReferencesService._claim"],
+        "rules": {"LO-1"},
+        "targets": {"seasons"},
+        "held_any": None,
+    },
+    "K2": {
+        # LOCK-ORDER §5 K2: platform_posts before the episode (publishing)
+        "callers": [
+            "service.PublishingService._mark_publishing",
+            "service.PublishingService._maybe_complete_episode",
+        ],
+        "rules": {"LO-1"},
+        "targets": {"episodes"},
+        "held_any": None,
+    },
+    "K3": {
+        # §10 B-2: PublishingService._rearm_absent → resubmit_allowed takes the
+        # 6a advisories while provider_operations (6c) is held — 6a after 6c
+        # (renamed from pending-ruling:NEW-2 by the B-2 ruling). The held-shape
+        # requirement keeps W1 from shadowing this classification.
+        "callers": ["service.PublishingService._rearm_absent"],
+        "rules": {"LO-1"},
+        "targets": {"advisory:md-job", "advisory:md-reservation"},
+        "held_any": [("provider_operations", None)],
+    },
     # The C1/C2/C3 baseline classifications of the bootstrap were removed by the
     # A2 P4 fix commit together with the violating sequences (LOCK-ORDER §5's
     # "existing inversions the A2 build fixes"): the sites now raise again if a
     # regression reintroduces the old order. Their evidence lives in the A2
     # build report's bootstrap table.
-    #
-    # NEW bootstrap findings the orchestrator has not ruled on yet (never safe,
-    # never silently waived — the A2 report carries the evidence):
-    "pending-ruling:NEW-1-references-claim-episode-season": [
-        # episodes locked before seasons, the K1 shape at a call site LOCK-ORDER's
-        # K1 does not name (references/service.py's episode claim)
-        "service.ReferencesService._claim",
-    ],
-    "pending-ruling:NEW-2-publishing-rearm-6a-after-6c": [
-        # PublishingService._rearm_absent → resubmit_allowed: platform_posts (4)
-        # → provider_operations (6c) → md-job/md-reservation advisories (6a)
-        "service.PublishingService._rearm_absent",
-    ],
 }
 
 
@@ -660,10 +955,37 @@ class TracerStore:
         self.benchmark_sequences: list[list[dict[str, Any]]] = []
         self.lock_id_taken: dict[str, dict[str, list[str]]] = {}
 
-    def classify(self, rule: str, caller: str, target: str) -> str:
-        for classification, patterns in REGISTRY.items():
-            if any(pattern in caller for pattern in patterns):
-                return classification
+    def classify(
+        self,
+        rule: str,
+        caller: str,
+        target: str,
+        held: list[str] | None = None,
+    ) -> str:
+        """First registry entry whose precise ruled path AND violation shape
+        both match (A2R-11): the rule, the offending target, and — where the
+        ruling names it — a required shape of the held set."""
+        for classification, entry in REGISTRY.items():
+            if not any(pattern in caller for pattern in entry["callers"]):
+                continue
+            if rule not in entry["rules"]:
+                continue
+            targets = entry.get("targets")
+            if targets is not None and target not in targets:
+                continue
+            required = entry.get("held_any")
+            if required is not None:
+                held = held if held is not None else []
+                if not any(
+                    any(
+                        req_target in description
+                        and (req_mode is None or f"mode={req_mode}" in description)
+                        for description in held
+                    )
+                    for req_target, req_mode in required
+                ):
+                    continue
+            return classification
         return "unclassified"
 
     def record(self, event: LockEvent, trace: TxTrace) -> None:

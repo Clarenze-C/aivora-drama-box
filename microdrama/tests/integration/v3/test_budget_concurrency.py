@@ -61,16 +61,62 @@ _TOLERATED = (
 
 
 def _is_deadlock_or_timeout(exc: BaseException) -> bool:
+    """A2R-14: a deadlock or lock-wait timeout is a failure in ANY shape it
+    surfaces — the RAW psycopg error, or the TRANSLATED retryable
+    ServiceUnavailable production transaction handling raises (sqlstate kept
+    in the details)."""
     import psycopg.errors
 
-    return isinstance(
+    from microdrama.contracts.errors import ServiceUnavailable
+
+    if isinstance(
         exc,
         (
             psycopg.errors.DeadlockDetected,
             getattr(psycopg.errors, "LockNotAvailable", ()),
             psycopg.errors.QueryCanceled,
         ),
+    ):
+        return True
+    return isinstance(exc, ServiceUnavailable) and exc.details.get("sqlstate") in (
+        "40P01",  # deadlock detected
+        "55P03",  # lock not available
+        "57014",  # query canceled (the lock_timeout firing)
     )
+
+
+@pytest.fixture(autouse=True)
+def _bounded_races(monkeypatch):
+    """A2R-14: every connection this file's races use carries a bounded
+    PostgreSQL ``lock_timeout`` (a stuck wait fails in seconds, never hangs on
+    a thread join), and ``run_in_transaction``'s deadlock RETRIES are disabled
+    for these assertions — a deadlock must SURFACE (translated), never be
+    silently retried into a pass."""
+    import contextlib
+
+    from microdrama.persistence.db import Database as _Db
+
+    original_run = _Db.run_in_transaction
+
+    def no_retry_run(self, fn, *, isolation=None, retries=0):  # noqa: ARG001
+        from microdrama.persistence.db import IsolationLevel
+
+        isolation = isolation or IsolationLevel.READ_COMMITTED
+        return original_run(self, fn, isolation=isolation, retries=0)
+
+    monkeypatch.setattr(_Db, "run_in_transaction", no_retry_run)
+    traced_transaction = _Db.transaction
+
+    @contextlib.contextmanager
+    def bounded_transaction(self, *, isolation=None, readonly=False):
+        from microdrama.persistence.db import IsolationLevel
+
+        isolation = isolation or IsolationLevel.READ_COMMITTED
+        with traced_transaction(self, isolation=isolation, readonly=readonly) as tx:
+            tx.execute("SET LOCAL lock_timeout = '15000ms'")
+            yield tx
+
+    monkeypatch.setattr(_Db, "transaction", bounded_transaction)
 
 
 @pytest.fixture
@@ -1084,19 +1130,19 @@ def test_competing_ingestion_overlapping_buckets(world, db: Database) -> None:
         _seed_lease(tx, episodes[0], pod_id="pod-t10-ing-a", hold=900_000)
         _seed_lease(tx, episodes[1], pod_id="pod-t10-ing-b", hold=900_000)
     repository = BillingRepository(world.db, budget_service=world.budget)
-    _, shared = _bucket_observation(pod_id="pod-t10-ing-b", start=t0, end=t0 + hour, gpu=300_000)
+    # the shared bucket: BOTH sweeps deliver it byte-identically under its ONE
+    # canonical query (a concurrent double delivery of one provider response —
+    # the FK on the bucket's query linkage makes re-linking it to each sweep's
+    # own query a different, refused content). A2R-14: BOTH racers must SUCCEED
+    # (one stores, one replays the identical content), never a tolerated error.
+    query_s, shared = _bucket_observation(
+        pod_id="pod-t10-ing-b", start=t0, end=t0 + hour, gpu=300_000
+    )
 
     def sweep(pod: str, window: tuple, gpu: int) -> Any:
         query, bucket = _bucket_observation(pod_id=pod, start=window[0], end=window[1], gpu=gpu)
-        # the same shared bucket re-presented under THIS sweep's query linkage
-        shared_view = type(shared).model_validate(
-            shared.model_dump(mode="python") | {"query_id": query.query_id}
-        )
-        query = type(query).model_validate(
-            query.model_dump(mode="python")
-            | {"bucket_observation_ids": [bucket.observation_id, shared_view.observation_id]}
-        )
-        return repository.ingest(query, [bucket, shared_view])
+        repository.ingest(query, [bucket])  # this sweep's own window
+        return repository.ingest(query_s, [shared])  # the shared delivery, identically
 
     racers = Racers(
         one=lambda: sweep("pod-t10-ing-a", (t0, t0 + hour), 400_000),
@@ -1106,6 +1152,7 @@ def test_competing_ingestion_overlapping_buckets(world, db: Database) -> None:
     racers.join()
     errors = racers.errors()
     _assert_no_deadlock(errors)  # the #6→#7→#6 cycle is the failure mode under test
+    assert errors == {}, errors  # A2R-14: competing ingestion — both racers succeed
     with db.transaction(readonly=True) as tx:
         stored = tx.fetchval(
             "SELECT count(*) FROM runpod_billing_buckets WHERE bucket_identity_sha256 = %s",
@@ -1626,4 +1673,241 @@ def test_lease_settlement_carries_the_reservations_step_on_v3(world, db: Databas
             (reservation_id,),
         )
     assert settlement is not None and settlement["step_key"] == "step_05"
+    _assert_budget_invariants(db, season_id)
+
+
+def test_expiry_across_one_seasons_accounts_takes_family_blocks(world, db: Database) -> None:
+    """A2R-6 (LOCK-ORDER v1.3 rank 7b): an expiry batch spanning SEVERAL
+    accounts of ONE season takes the season's complete family block — SEASON →
+    every due child account (id order) → the step block → envelope → categories
+    → the due reservations — never per-account interleaved chains (the tracer
+    raises on the interleaved order in enforce mode)."""
+    principal = _principal(world)
+    season_id, episodes = _locked_season(world, principal, count=3)
+    _reserve(world, episode_id=episodes[0], worst=700_000, key="a2r6-exp-a", step="step_05")
+    _reserve(world, episode_id=episodes[1], worst=800_000, key="a2r6-exp-b", step="step_06")
+    _reserve(world, episode_id=episodes[2], worst=900_000, key="a2r6-exp-c", step="step_07")
+    world.fakes.clock.advance(seconds=60 * 60 * 24 * 91)
+    expired = world.budget.expire_stale()  # enforce mode: the interleaved order raises here
+    assert expired == 3
+    _assert_budget_invariants(db, season_id)
+    with db.transaction(readonly=True) as tx:
+        states = tx.fetchall(
+            "SELECT r.state FROM reservations r JOIN budget_accounts a ON a.id = r.account_id "
+            "WHERE a.season_id = %s ORDER BY r.id",
+            (season_id,),
+        )
+    assert [row["state"] for row in states] == ["EXPIRED"] * 3
+
+
+# --- A2 fix round 1: the direct _verify_invoice race (A2R-14) and real charge postings ----------
+
+
+def test_verify_invoice_bucket_races_competing_ingestion_directly(world, db: Database) -> None:
+    """A2R-14: the per-bucket ``_verify_invoice`` (LO-C3's plan-first fix)
+    raced DIRECTLY against a competing ingester of the same bucket — the
+    internal helper public period verification never calls. Both complete:
+    the verification holds its 451046+451048 plan before the bucket row, the
+    ingester holds its 451045→451046 block first — serialized, no deadlock."""
+    from datetime import UTC, datetime
+
+    from microdrama.budget.billing import BillingInvoiceVerification, BillingRepository
+    from microdrama.contracts.cost import BillingVerificationResult
+
+    principal = _principal(world)
+    _paid_billing(world)
+    season_id, episodes = _locked_season(world, principal, count=2)
+    t0 = datetime(2026, 11, 2, tzinfo=UTC)
+    hour = timedelta(hours=1)
+    with db.transaction() as tx:
+        _seed_lease(tx, episodes[0], pod_id="pod-a2r14-vi", hold=900_000)
+    repository = BillingRepository(world.db, budget_service=world.budget)
+    query_1, bucket_1 = _bucket_observation(
+        pod_id="pod-a2r14-vi", start=t0, end=t0 + hour, gpu=500_000
+    )
+    repository.ingest(query_1, [bucket_1])
+    query_2, bucket_2 = _bucket_observation(
+        pod_id="pod-a2r14-vi",
+        start=t0,
+        end=t0 + hour,
+        gpu=500_000,
+        revision=2,
+        prior_observation=bucket_1.observation_id,
+        prior_raw=bucket_1.raw_response_sha256,
+    )
+    verification = BillingInvoiceVerification(
+        verification_id=uuid.uuid4(),
+        provider_account_ref=bucket_1.provider_account_ref,
+        bucket_identity_sha256=bucket_1.bucket_identity_sha256,
+        bucket_observation_id=bucket_1.observation_id,
+        bucket_revision=bucket_1.revision,
+        evidence_source="INVOICE",
+        evidence_sha256="ab" * 32,
+        evidence_observed_at=t0 + 2 * hour,
+        verified_at=t0 + 2 * hour,
+        currency="USD",
+        amount_micro_usd=bucket_1.total_amount_micro_usd,
+        result=BillingVerificationResult.MATCHED,
+    )
+
+    racers = Racers(
+        verify=lambda: repository._verify_invoice(bucket_1, verification),
+        ingest=lambda: repository.ingest(query_2, [bucket_2]),
+    )
+    racers.start()
+    racers.join()
+    errors = racers.errors()
+    _assert_no_deadlock(errors)
+    # the revision-2 ingester may win the race (the verification then refuses:
+    # the bucket moved) — but the VERIFICATION itself never deadlocks or times
+    # out, and whichever order holds, both complete typed
+    assert "ingest" not in errors or isinstance(errors["ingest"], _TOLERATED), errors
+    assert "verify" not in errors or isinstance(errors["verify"], _TOLERATED), errors
+    _assert_budget_invariants(db, season_id)
+
+
+def test_multi_bucket_verification_posts_real_charges_under_race(world, db: Database) -> None:
+    """A2R-14: multi-bucket verification whose MATCHED loop posts REAL,
+    non-zero charges — the first bucket was ingested BILLING-ONLY (no budget
+    service: durable evidence, no posting), and matched evidence finalizes its
+    accrual during verification — while an ingester competes for the second
+    bucket. No outer ``#6 → #7 → #6``, no deadlock, the charge exists once."""
+    from datetime import UTC, datetime
+    from hashlib import sha256
+
+    from microdrama.budget.billing import BillingRepository
+
+    principal = _principal(world)
+    _paid_billing(world)
+    season_id, episodes = (
+        _locked_season(world, count=2) if False else _locked_season(world, principal, count=2)
+    )
+    t0 = datetime(2026, 11, 2, tzinfo=UTC)
+    hour = timedelta(hours=1)
+    with db.transaction() as tx:
+        _seed_lease(tx, episodes[0], pod_id="pod-a2r14-mb", hold=900_000)
+    # bucket F (first hour): ingested BILLING-ONLY — real money, no posting —
+    # under a query whose windows span the WHOLE 2h period (the covering-query
+    # rule: one completed query must cover the verified period end to end)
+    billing_only = BillingRepository(world.db)
+    query_f, bucket_f = _bucket_observation(
+        pod_id="pod-a2r14-mb", start=t0, end=t0 + hour, gpu=400_000
+    )
+    query_f = type(query_f).model_validate(
+        query_f.model_dump(mode="python")
+        | {
+            "requested_window_start": t0,
+            "requested_window_end": t0 + 2 * hour,
+            "provider_resolved_window_start": t0,
+            "provider_resolved_window_end": t0 + 2 * hour,
+        }
+    )
+    bucket_f = type(bucket_f).model_validate(
+        bucket_f.model_dump(mode="python")
+        | {
+            "provider_resolved_window_start": t0,
+            "provider_resolved_window_end": t0 + 2 * hour,
+        }
+    )
+    billing_only.ingest(query_f, [bucket_f])
+    with db.transaction(readonly=True) as tx:
+        unposted = tx.fetchval(
+            "SELECT count(*) FROM runpod_billing_budget_postings p "
+            "JOIN runpod_billing_allocations a ON a.allocation_id = p.allocation_id "
+            "JOIN runpod_billing_buckets b ON b.observation_id = a.bucket_observation_id "
+            "WHERE b.pod_id = 'pod-a2r14-mb'"
+        )
+    assert unposted == 0, "the billing-only ingest posted nothing (the premise)"
+    # bucket S (second hour): ingested through the FULL repository (posted),
+    # under the same 2h provider-resolved covering window (the verified
+    # revision carries the prior's resolved windows and must match its
+    # synthetic period query)
+    repository = BillingRepository(world.db, budget_service=world.budget)
+    query_s, bucket_s = _bucket_observation(
+        pod_id="pod-a2r14-mb", start=t0 + hour, end=t0 + 2 * hour, gpu=200_000
+    )
+    query_s = type(query_s).model_validate(
+        query_s.model_dump(mode="python")
+        | {
+            "requested_window_start": t0,
+            "requested_window_end": t0 + 2 * hour,
+            "provider_resolved_window_start": t0,
+            "provider_resolved_window_end": t0 + 2 * hour,
+        }
+    )
+    bucket_s = type(bucket_s).model_validate(
+        bucket_s.model_dump(mode="python")
+        | {
+            "provider_resolved_window_start": t0,
+            "provider_resolved_window_end": t0 + 2 * hour,
+        }
+    )
+    repository.ingest(query_s, [bucket_s])
+    # the competing ingester revises bucket S while the verification runs
+    query_r, bucket_r = _bucket_observation(
+        pod_id="pod-a2r14-mb",
+        start=t0 + hour,
+        end=t0 + 2 * hour,
+        gpu=200_000,
+        revision=2,
+        prior_observation=bucket_s.observation_id,
+        prior_raw=bucket_s.raw_response_sha256,
+    )
+    query_r = type(query_r).model_validate(
+        query_r.model_dump(mode="python")
+        | {
+            "requested_window_start": t0,
+            "requested_window_end": t0 + 2 * hour,
+            "provider_resolved_window_start": t0,
+            "provider_resolved_window_end": t0 + 2 * hour,
+        }
+    )
+    bucket_r = type(bucket_r).model_validate(
+        bucket_r.model_dump(mode="python")
+        | {
+            "provider_resolved_window_start": t0,
+            "provider_resolved_window_end": t0 + 2 * hour,
+        }
+    )
+
+    def verify():
+        return repository.verify_invoice_period(
+            provider_account_ref="acct:runpod-t10",
+            pod_id="pod-a2r14-mb",
+            period_start=t0,
+            period_end=t0 + 2 * hour,
+            amount_micro_usd=600_000,
+            currency="USD",
+            evidence_sha256=sha256(b"a2r14-mb").hexdigest(),
+            source="INVOICE",
+            observed_at=t0 + 3 * hour,
+        )
+
+    racers = Racers(verify=verify, ingest=lambda: repository.ingest(query_r, [bucket_r]))
+    racers.start()
+    racers.join()
+    errors = racers.errors()
+    _assert_no_deadlock(errors)
+    assert "verify" not in errors, errors  # the verification always completes
+    assert not errors or all(isinstance(exc, _TOLERATED) for exc in errors.values()), errors
+    with db.transaction(readonly=True) as tx:
+        posted_f = tx.fetchval(
+            "SELECT COALESCE(SUM(p.delta_micro_usd), 0)::bigint FROM runpod_billing_budget_postings p "
+            "JOIN runpod_billing_allocations a ON a.allocation_id = p.allocation_id "
+            "JOIN runpod_billing_buckets b ON b.observation_id = a.bucket_observation_id "
+            "WHERE b.pod_id = 'pod-a2r14-mb' AND b.bucket_start = %s",
+            (t0,),
+        )
+        charge_total = tx.fetchval(
+            "SELECT COALESCE(SUM(c.amount_micro_usd), 0)::bigint FROM charges c "
+            "JOIN reservations r ON r.id = c.reservation_id "
+            "JOIN pod_leases l ON l.reservation_id = r.id "
+            "WHERE l.pod_id = 'pod-a2r14-mb'"
+        )
+    assert posted_f == 400_000, "verification posted the un-posted prior allocation"
+    # the REAL, non-zero charge posted DURING verification: bucket F's 400k
+    # accrues on the lease's reservation (its hour overlaps the compute
+    # window). Bucket S's 200k posted at its own ingestion as RECOVERY
+    # evidence — its window falls outside the lease, so no second charge.
+    assert charge_total == 400_000, (posted_f, charge_total)
     _assert_budget_invariants(db, season_id)

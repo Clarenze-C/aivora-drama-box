@@ -1089,8 +1089,14 @@ def test_a2_0034_cap_amendments_and_runtime_role(pg_server_dsn: str, runtime_log
 
 
 def test_lo_c6_md_apply_cap_amendment_body_matches_registry(db) -> None:
-    """LO-C6: the tracer's declared lock sequence for md_apply_cap_amendment is
-    the order the function body actually takes (pg_get_functiondef)."""
+    """LO-C6 (A2R-13): the tracer's declaration for md_apply_cap_amendment is
+    the COMPLETE locking sequence the function body actually takes — every FOR
+    UPDATE statement, in order, parsed from pg_get_functiondef, with the
+    multi-row ORDER BY requirement of LOCK-ORDER v1.3 rank 7b. An extra lock
+    statement, a missing one, or a lost ORDER BY breaks the comparison; no
+    marker-position shortcut remains."""
+    import re
+
     import lock_tracer as lt
 
     with db.transaction(readonly=True) as tx:
@@ -1099,17 +1105,28 @@ def test_lo_c6_md_apply_cap_amendment_body_matches_registry(db) -> None:
             "(uuid,uuid,bigint,bigint,jsonb,jsonb,uuid,uuid,text,text,uuid)'::regprocedure)"
         )
     assert body is not None
-    markers = [
-        (lt.RANK_7A, "FROM public.season_budget_mutex WHERE season_id = v_season"),
-        ((10, 0), "WHERE id = v_parent FOR UPDATE"),
-        ((10, 0), "INTO v_committed FROM public.budget_accounts WHERE id = p_account_id"),
-        ((10, 0), "FROM public.account_cap_amendments WHERE account_id = p_account_id"),
-        ((10, 1), "FROM public.budget_steps s"),
-        ((10, 2), "FROM public.budget_category_allocations WHERE account_id = p_account_id"),
+    # every statement carrying a locking clause, in body order
+    statements = [part.strip() for part in body.split(";")]
+    parsed = []
+    for statement in statements:
+        if not re.search(r"FOR\s+UPDATE", statement, re.IGNORECASE):
+            continue
+        table_match = re.search(
+            r"FROM\s+((?:public\.)?[a-zA-Z_][a-zA-Z0-9_]*)", statement, re.IGNORECASE
+        )
+        assert table_match is not None, statement[:120]
+        table = table_match.group(1).rsplit(".", 1)[-1]
+        ordered = re.search(r"ORDER\s+BY", statement, re.IGNORECASE) is not None
+        parsed.append((table, ordered))
+    declared = [
+        (entry["table"], bool(entry["multi_row"]))
+        for entry in lt.SQL_FUNCTION_DECLARATIONS["md_apply_cap_amendment"]
     ]
-    positions = [body.index(marker) for _, marker in markers]
-    assert positions == sorted(positions), list(
-        zip(positions, (m for _, m in markers), strict=True)
+    # the optional parent/tip/step entries materialize as statements only when
+    # their guard admits; the ORDER-REQUIRED flag applies to those very rows
+    assert [table for table, _ in parsed] == [table for table, _ in declared], list(
+        zip(parsed, declared, strict=True)
     )
-    declared = [rank for rank, _ in lt._SQL_FUNCTIONS["md_apply_cap_amendment"]]
-    assert declared == [rank for rank, _ in markers]
+    for (table, ordered), (_, order_required) in zip(parsed, declared, strict=True):
+        if order_required:
+            assert ordered, f"{table}: v1.3 rank 7b requires the multi-row lock's ORDER BY"

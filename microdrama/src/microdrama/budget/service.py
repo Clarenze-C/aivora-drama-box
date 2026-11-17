@@ -859,38 +859,73 @@ class BudgetService:
                 )
                 is not None
             }
-            for season_id in sorted(
-                {
-                    info["season_id"]
+            seasons = sorted({info["season_id"] for info in account_info.values()})
+            for season_id in seasons:
+                if not any(
+                    info["workflow_version"] == "v3"
                     for info in account_info.values()
-                    if info["workflow_version"] == "v3"
-                }
-            ):
+                    if info["season_id"] == season_id
+                ):
+                    continue  # V1 seasons have no mutex row
                 tx.fetchone(
                     "SELECT 1 FROM season_budget_mutex WHERE season_id = %s FOR UPDATE",
                     (season_id,),
                 )  # a missing mutex row is corruption: lock_budget_hierarchy raises below
-            for account_id in accounts:  # account_id order (the SQL above)
-                info = account_info.get(account_id)
-                v3 = info is not None and info["workflow_version"] == "v3"
-                parent = lock_budget_hierarchy(tx, account_id) if v3 else None
-                acct = lock_account(tx, account_id)
-                # Rank 7b's within-chain order — account → steps → categories →
-                # reservations — puts the whole budget chain BEFORE the due
-                # reservation rows: the step keys come from a plain read (step
-                # identity is immutable), then the rows are locked FOR UPDATE.
-                due_candidates = tx.fetchall(
-                    "SELECT id, step_key FROM reservations WHERE account_id = %s "
-                    "AND state = 'ACTIVE' AND expires_at <= %s ORDER BY id",
-                    (account_id, when),
+            # A2R-6 (LOCK-ORDER v1.3 rank 7b): a transaction spanning several
+            # seasons takes COMPLETE per-season blocks in season_id order — and
+            # inside one season the family order is accounts (SEASON first, then
+            # children by id) → budget_steps (step_key) → envelope → categories →
+            # reservations, never per-account interleaved chains.
+            for season_id in seasons:
+                season_accounts = sorted(
+                    account_id
+                    for account_id, info in account_info.items()
+                    if info["season_id"] == season_id
                 )
-                if not due_candidates:
+                # the hierarchy locks the season's mutex (re-entrant here) and the
+                # SEASON account; every child account of the block follows, id order
+                parents: dict[UUID, AccountRow | None] = {}
+                locked_accounts: dict[UUID, AccountRow] = {}
+                season_parent: AccountRow | None = None
+                for account_id in season_accounts:
+                    info = account_info[account_id]
+                    v3 = info["workflow_version"] == "v3"
+                    if v3:
+                        hierarchy_parent = lock_budget_hierarchy(tx, account_id)
+                        if season_parent is None:
+                            season_parent = hierarchy_parent
+                    else:
+                        hierarchy_parent = None
+                    # every ledger of the season shares ONE parent row object —
+                    # the same database row, mirrored and flushed sequentially
+                    parents[account_id] = season_parent if v3 else None
+                    locked_accounts[account_id] = lock_account(tx, account_id)
+                due_candidates = {
+                    account_id: tx.fetchall(
+                        "SELECT id, step_key FROM reservations WHERE account_id = %s "
+                        "AND state = 'ACTIVE' AND expires_at <= %s ORDER BY id",
+                        (account_id, when),
+                    )
+                    for account_id in season_accounts
+                }
+                season_accounts = [
+                    account_id for account_id in season_accounts if due_candidates[account_id]
+                ]
+                if not season_accounts:
                     continue
+                # the season's step block (one ORDER BY step_key query over every
+                # needed key), then the envelope once
                 steps: dict[str, StepRow] | None = None
                 envelope: StepRow | None = None
-                if v3:
+                v3_season = account_info[season_accounts[0]]["workflow_version"] == "v3"
+                if v3_season:
                     step_keys = sorted(
-                        {row["step_key"] for row in due_candidates if row["step_key"] is not None}
+                        {
+                            row["step_key"]
+                            for account_id in season_accounts
+                            for row in due_candidates[account_id]
+                            if row["step_key"] is not None
+                        }
                     )
                     if step_keys:
                         steps = {
@@ -898,35 +933,91 @@ class BudgetService:
                             for row in tx.fetchall(
                                 "SELECT * FROM budget_steps WHERE season_id = %s "
                                 "AND step_key = ANY(%s) ORDER BY step_key FOR UPDATE",
-                                (acct.season_id, step_keys),
+                                (season_id, step_keys),
                             )
                         }
                     if any(key in PRODUCTION_STEP_KEYS for key in step_keys):
-                        envelope = lock_envelope(tx, acct.season_id)
-                cats = lock_categories(tx, account_id)
-                due = tx.fetchall(
-                    "SELECT * FROM reservations WHERE account_id = %s AND state = 'ACTIVE' "
-                    "AND expires_at <= %s ORDER BY id FOR UPDATE",
-                    (account_id, when),
-                )
-                ledger = Ledger(
-                    tx,
-                    acct,
-                    cats,
-                    now=when,
-                    new_id=self._new_id,
-                    steps=steps,
-                    envelope=envelope,
-                    parent=parent,
-                )
-                for res_row in due:
-                    res = reservation_from_row(res_row)
-                    ledger.expire(res)
-                    expired_total += 1
-                ledger.flush()
+                        envelope = lock_envelope(tx, season_id)
+                # categories per account, account id order
+                cats = {
+                    account_id: lock_categories(tx, account_id) for account_id in season_accounts
+                }
+                # the due reservation rows per account, id order (7b last)
+                due = {
+                    account_id: tx.fetchall(
+                        "SELECT * FROM reservations WHERE account_id = %s "
+                        "AND state = 'ACTIVE' AND expires_at <= %s ORDER BY id FOR UPDATE",
+                        (account_id, when),
+                    )
+                    for account_id in season_accounts
+                }
+                for account_id in season_accounts:
+                    ledger = Ledger(
+                        tx,
+                        locked_accounts[account_id],
+                        cats[account_id],
+                        now=when,
+                        new_id=self._new_id,
+                        steps=steps,
+                        envelope=envelope,
+                        parent=parents[account_id],
+                    )
+                    for res_row in due[account_id]:
+                        res = reservation_from_row(res_row)
+                        ledger.expire(res)
+                        expired_total += 1
+                    ledger.flush()  # shared mirror rows (parent/steps/envelope) keep
+                    # their in-memory revisions current across the block's
+                    # sequential flushes, so a later account's flush passes its
+                    # own revision guard on the same rows
         return expired_total
 
     # --- usage -------------------------------------------------------------------------
+
+    def _lock_budget_blocks_for_episodes(self, tx: Tx, episode_ids) -> None:
+        """A2R-6 (LOCK-ORDER v1.3 rank 7b): pre-lock the COMPLETE per-season 7b
+        blocks — SEASON + the batch's accounts (id order) → the production step
+        block + envelope → the accounts' categories — in season_id order, BEFORE
+        the per-allocation reconciliation chains run. The reconcile calls that
+        follow are then re-entrant no-ops on these rows (their own chains stay
+        single-account conformant), so a composed ingestion/verification
+        transaction takes family blocks per season, never interleaved
+        per-account chains. V1 seasons have no mutex/steps: the accounts and
+        categories still form the family block."""
+        from microdrama.core.workflow import season_workflow_version
+
+        episodes = sorted({str(episode_id) for episode_id in episode_ids})
+        if not episodes:
+            return
+        rows = tx.fetchall(
+            "SELECT e.id AS episode_id, a.id AS account_id, a.season_id "
+            "FROM episodes e LEFT JOIN budget_accounts a "
+            "ON a.episode_id = e.id AND a.scope_kind = 'EPISODE' "
+            "WHERE e.id = ANY(%s)",
+            (episodes,),
+        )
+        by_season: dict[str, list[str]] = {}
+        for row in rows:
+            if row["account_id"] is not None:
+                by_season.setdefault(str(row["season_id"]), []).append(str(row["account_id"]))
+        for season_id in sorted(by_season):
+            accounts = sorted(set(by_season[season_id]))
+            v3 = season_workflow_version(tx, season_id=UUID(season_id)) == "v3"
+            if v3:
+                for account_id in accounts:  # locks the mutex (re-entrant) + SEASON
+                    lock_budget_hierarchy(tx, UUID(account_id))
+            locked = {account_id: lock_account(tx, UUID(account_id)) for account_id in accounts}
+            if v3:
+                tx.fetchall(
+                    "SELECT * FROM budget_steps WHERE season_id = %s AND step_key IN "
+                    "('step_05','step_06','step_07','step_08','step_09') "
+                    "ORDER BY step_key FOR UPDATE",
+                    (UUID(season_id),),
+                )
+                lock_envelope(tx, UUID(season_id))
+            for account_id in accounts:
+                lock_categories(tx, UUID(account_id))
+            _ = locked  # the rows are re-read by the reconcile chains that follow
 
     def reconcile_provider_allocation(
         self,
@@ -1840,12 +1931,15 @@ class BudgetService:
         results: list[ResearchAllocation] = []
         research_id = research_account_id(tx, season_id)
         target_ids = {ep: episode_account_id(tx, ep) for ep in episodes}
-        locked: dict[UUID, tuple] = {}
-        for account_id in sorted({research_id, *target_ids.values()}):
-            locked[account_id] = (
-                lock_account(tx, account_id),
-                lock_categories(tx, account_id),
-            )
+        # A2R-6 (LOCK-ORDER v1.3 rank 7b): one family block — EVERY account
+        # (id order) first, then every account's categories — never interleaved
+        # per-account chains.
+        ordered_ids = sorted({research_id, *target_ids.values()})
+        accounts = {account_id: lock_account(tx, account_id) for account_id in ordered_ids}
+        locked: dict[UUID, tuple] = {
+            account_id: (accounts[account_id], lock_categories(tx, account_id))
+            for account_id in ordered_ids
+        }
         for episode_id in episodes:
             target = locked[target_ids[episode_id]][0]
             if target.season_id != season_id:

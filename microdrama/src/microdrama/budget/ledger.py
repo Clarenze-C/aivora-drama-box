@@ -749,6 +749,7 @@ class Ledger:
             )
             if updated != 1:
                 raise StaleRevision("budget account changed while locked", account_id=str(acct.id))
+            acct.revision += 1  # keep the in-memory guard current for a later flush
         if self._parent_dirty and self.parent is not None:
             parent = self.parent
             updated = self.tx.execute(
@@ -773,6 +774,7 @@ class Ledger:
                 raise StaleRevision(
                     "season account changed while locked", account_id=str(parent.id)
                 )
+            parent.revision += 1  # keep the in-memory guard current for a later flush
         for step_key in sorted(self._dirty_steps):
             step: StepRow | None = None
             if self.steps is not None and step_key in self.steps:
@@ -802,6 +804,7 @@ class Ledger:
                     season_id=str(step.season_id),
                     step_key=step.step_key,
                 )
+            step.revision += 1  # keep the in-memory guard current for a later flush
         for category in sorted(self._dirty_categories, key=lambda c: c.value):
             cat = self.categories[category]
             updated = self.tx.execute(
@@ -821,6 +824,7 @@ class Ledger:
             )
             if updated != 1:
                 raise StaleRevision("budget category changed while locked", category=category.value)
+            cat.revision += 1  # keep the in-memory guard current for a later flush
         for res in self._dirty_reservations.values():
             updated = self.tx.execute(
                 "UPDATE reservations SET accrued_micro_usd = %s, settled_micro_usd = %s, "
@@ -839,3 +843,4 @@ class Ledger:
             )
             if updated != 1:
                 raise StaleRevision("reservation changed while locked", reservation_id=str(res.id))
+            res.revision += 1  # keep the in-memory guard current for a later flush

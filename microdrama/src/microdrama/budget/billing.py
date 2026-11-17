@@ -334,6 +334,18 @@ class BillingRepository:
                 if a.owner_kind == "EPISODE"
             ],
         )
+        if self.budget_service is not None:
+            # A2R-6: the complete per-season 7b blocks precede the bucket loop —
+            # the per-allocation reconcile chains below are re-entrant on them
+            self.budget_service._lock_budget_blocks_for_episodes(
+                tx,
+                [
+                    a.owner_id
+                    for allocs in planned.values()
+                    for a in allocs
+                    if a.owner_kind == "EPISODE"
+                ],
+            )
         tx.fetchval(
             "SELECT pg_advisory_xact_lock(hashtextextended(%s, 451045))",
             (str(query.query_id),),
@@ -599,7 +611,7 @@ class BillingRepository:
             evidence_id = uuid4()
             prior_allocation_rows = {
                 row["observation_id"]: tx.fetchall(
-                    "SELECT component, owner_id FROM runpod_billing_allocations "
+                    "SELECT allocation_id, component, owner_id FROM runpod_billing_allocations "
                     "WHERE bucket_observation_id=%s",
                     (row["observation_id"],),
                 )
@@ -634,6 +646,11 @@ class BillingRepository:
                             ),
                         )
                     )
+                    # A2R-14: a MATCHED verification finalizes the budget accrual
+                    # of any prior allocation a billing-only ingest recorded but
+                    # never posted — that reconcile takes THIS advisory key, so
+                    # it joins the plan up front (LO-2)
+                    billing_plan.append((451047, str(prior_allocation["allocation_id"])))
             billing_plan += [
                 (
                     451048,
@@ -660,6 +677,18 @@ class BillingRepository:
                     if prior_allocation["owner_id"] != "recovery_pool"
                 ],
             )
+            if self.budget_service is not None:
+                # A2R-6: the complete per-season 7b blocks precede the MATCHED
+                # loop; the inner ingests' reconcile chains are re-entrant on them
+                self.budget_service._lock_budget_blocks_for_episodes(
+                    tx,
+                    [
+                        prior_allocation["owner_id"]
+                        for allocations in prior_allocation_rows.values()
+                        for prior_allocation in allocations
+                        if prior_allocation["owner_id"] != "recovery_pool"
+                    ],
+                )
             # A2R-1: the snapshot above was read BEFORE this plan was held, so an
             # ingester may have committed a new bucket revision or allocation in
             # that window. Revalidate under the held plan: with every 451046
@@ -677,7 +706,7 @@ class BillingRepository:
             )
             fresh_allocations = {
                 row["observation_id"]: tx.fetchall(
-                    "SELECT component, owner_id FROM runpod_billing_allocations "
+                    "SELECT allocation_id, component, owner_id FROM runpod_billing_allocations "
                     "WHERE bucket_observation_id=%s",
                     (row["observation_id"],),
                 )
@@ -688,6 +717,7 @@ class BillingRepository:
                     "invoice verification snapshot changed while its plan was acquired; "
                     "restarting on a fresh snapshot",
                     retryable=True,
+                    restart=True,  # the driver's own bounded restart loop handles this
                 )
             existing = tx.fetchone(
                 "SELECT * FROM runpod_billing_period_evidence WHERE provider_account_ref=%s "
@@ -872,17 +902,27 @@ class BillingRepository:
                 bucket_sum_micro_usd=bucket_sum,
             )
 
-        try:
-            return self.db.run_in_transaction(operation)
-        except DuplicateSemanticKey as exc:
-            # A concurrent verification won the unique keys: surface the typed replay
-            # answer instead of an integrity error (R6).
-            constraint = str(exc.details.get("constraint") or "")
-            if "period_evidence" in constraint:
-                raise IdempotencyConflict(
-                    "invoice evidence was already recorded for this period"
-                ) from exc
-            raise Conflict("invoice evidence conflicts with an existing verification") from exc
+        # A2R-1: the stale-snapshot restart is DETERMINISTIC (rebuild the plan
+        # on fresh data), so it rides its own bounded loop here — never the
+        # deadlock-retry loop, which race assertions may legitimately disable
+        # (A2R-14). On exhaustion the retryable error surfaces.
+        restarts_left = 3
+        while True:
+            try:
+                return self.db.run_in_transaction(operation)
+            except ServiceUnavailable as exc:
+                if not exc.details.get("restart") or restarts_left == 0:
+                    raise
+                restarts_left -= 1
+            except DuplicateSemanticKey as exc:
+                # A concurrent verification won the unique keys: surface the typed
+                # replay answer instead of an integrity error (R6).
+                constraint = str(exc.details.get("constraint") or "")
+                if "period_evidence" in constraint:
+                    raise IdempotencyConflict(
+                        "invoice evidence was already recorded for this period"
+                    ) from exc
+                raise Conflict("invoice evidence conflicts with an existing verification") from exc
 
     def _verify_bucket_revision_in_transaction(
         self,
@@ -930,29 +970,53 @@ class BillingRepository:
         # allocations with deterministic ids — every 451047 key the inner
         # reconciliation may touch is plannable by verify_invoice_period's
         # up-front plan, and nothing new is acquired below held rank-7 locks.
+        prior_allocation_rows_full = tx.fetchall(
+            "SELECT payload FROM runpod_billing_allocations WHERE bucket_observation_id=%s",
+            (prior.observation_id,),
+        )
+        prior_allocations = [
+            RunpodBillingAllocation.model_validate(item["payload"])
+            for item in prior_allocation_rows_full
+        ]
         verified_allocations = [
             RunpodBillingAllocation(
                 allocation_id=uuid5(
                     NAMESPACE_URL,
                     f"runpod-period-alloc:{evidence_id}:"
-                    f"{verified.bucket_identity_sha256}:{row['component']}:{row['owner_id']}",
+                    f"{verified.bucket_identity_sha256}:{allocation.component}:"
+                    f"{allocation.owner_id}",
                 ),
                 bucket_identity_sha256=verified.bucket_identity_sha256,
                 bucket_observation_id=verified.observation_id,
                 bucket_revision=verified.revision,
-                component=row["component"],
-                owner_kind="RECOVERY" if row["owner_id"] == "recovery_pool" else "EPISODE",
-                owner_id=row["owner_id"],
-                allocation_basis=row["allocation_basis"],
+                component=allocation.component,
+                owner_kind=allocation.owner_kind,
+                owner_id=allocation.owner_id,
+                allocation_basis=allocation.allocation_basis,
                 delta_micro_usd=0,
                 allocated_at=observed_at,
             )
-            for row in tx.fetchall(
-                "SELECT component, owner_id, allocation_basis FROM runpod_billing_allocations "
-                "WHERE bucket_observation_id=%s",
-                (prior.observation_id,),
-            )
+            for allocation in prior_allocations
         ]
+        if self.budget_service is not None:
+            # A2R-14: matched evidence FINALIZES the budget accrual of any prior
+            # allocation a billing-only ingest recorded but never posted (the
+            # posting table is the exactly-once guard; the verified revision's
+            # own zero-delta allocations stay evidence-only). The reconcile
+            # rides the caller's plan (451047 on the prior allocation id) and
+            # the pre-locked 7b blocks — real, non-zero charge posting DURING
+            # verification, under the same serialization.
+            for allocation in prior_allocations:
+                if allocation.delta_micro_usd <= 0 or allocation.owner_kind != "EPISODE":
+                    continue
+                posted = tx.fetchone(
+                    "SELECT 1 FROM runpod_billing_budget_postings WHERE allocation_id=%s",
+                    (allocation.allocation_id,),
+                )
+                if posted is None:
+                    self.budget_service.reconcile_provider_allocation_in_transaction(
+                        tx, prior, allocation
+                    )
         query = RunpodBillingQueryObservation(
             query_id=verified.query_id,
             provider_account_ref=provider_account_ref,

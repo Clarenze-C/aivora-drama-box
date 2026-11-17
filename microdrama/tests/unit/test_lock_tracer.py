@@ -1,4 +1,5 @@
-"""Unit tests for the LOCK-ORDER §7 tracer's parsing and rule engine (P0)."""
+"""Unit tests for the LOCK-ORDER §7 tracer's parsing and rule engine (P0;
+A2 fix round 1: the A2R-11/12/13 probes)."""
 
 from __future__ import annotations
 
@@ -13,15 +14,47 @@ class _Store(lt.TracerStore):
 
 
 class _StubTx:
-    """Answers the tracer's plain-read ancestry probes."""
+    """Answers the tracer's plain-read identity probes."""
 
-    def __init__(self, seasons: dict[str, str]) -> None:
-        self._seasons = seasons
+    def __init__(
+        self,
+        seasons: dict[str, str] | None = None,
+        accounts: dict[str, dict[str, str]] | None = None,
+        reservations: dict[str, str] | None = None,
+    ) -> None:
+        self._seasons = seasons or {}
+        self._accounts = accounts or {}
+        self._reservations = reservations or {}
 
     def fetchone(self, sql: str, params):  # noqa: ANN001, ANN202
         key = str(params[0])
-        if "episodes" in sql or "season_extensions" in sql:
+        if "FROM episodes" in sql or "FROM season_extensions" in sql:
             season = self._seasons.get(key)
+            return None if season is None else {"season_id": season}
+        # join probes first (their sql contains the JOINed table's name too)
+        if "FROM budget_category_allocations" in sql:
+            account = self._accounts.get(key, {})
+            season = account.get("season_id")
+            return None if season is None else {"season_id": season}
+        if "FROM reservations r" in sql:
+            season = self._reservations.get(key)
+            return None if season is None else {"season_id": season}
+        if "FROM account_cap_amendments" in sql:
+            account = self._accounts.get(key, {})
+            season = account.get("season_id")
+            return None if season is None else {"season_id": season}
+        if "FROM budget_accounts" in sql:
+            if "scope_kind" in sql:
+                account = self._accounts.get(key, {})
+                return {"scope_kind": account.get("scope_kind", "EPISODE")}
+            if "parent_account_id" in sql:
+                account = self._accounts.get(key, {})
+                return {
+                    "parent_account_id": account.get("parent_account_id"),
+                    "scope_kind": account.get("scope_kind", "EPISODE"),
+                }
+            account = self._accounts.get(key, {})
+            season = account.get("season_id")
             return None if season is None else {"season_id": season}
         raise AssertionError(f"unexpected probe: {sql}")
 
@@ -82,8 +115,12 @@ def test_lo1_rank_inversion_detected_and_enforce_raises() -> None:
 
 def test_lo1_inside_7b_sublevel_order() -> None:
     # C3's shape: a reservation locked before its account's categories, inside
-    # one account's 7b chain.
-    trace = _trace(mode="enforce")
+    # one season's 7b block.
+    stub = _StubTx(
+        accounts={"a": {"season_id": "s1"}},
+        reservations={"r1": "s1"},
+    )
+    trace = _trace(mode="enforce", stub=stub)
     trace.observe("SELECT * FROM budget_accounts WHERE id = %s FOR UPDATE", ("a",))
     trace.observe("SELECT * FROM reservations WHERE id = %s FOR UPDATE", ("r1",))
     with pytest.raises(lt.LockOrderViolation, match="LO-1"):
@@ -92,20 +129,86 @@ def test_lo1_inside_7b_sublevel_order() -> None:
         )
 
 
-def test_lo1_7b_new_account_opens_fresh_chain() -> None:
-    # The expire/ingest shape: A → cats(A) → B → cats(B) — a new account key may
-    # follow a prior account's deeper sublevels.
-    trace = _trace(mode="enforce")
+def test_lo1_7b_interleaved_accounts_refused_v13() -> None:
+    # A2R-6: v1.3 rank 7b is per-season FAMILY BLOCKS, not per-account chains —
+    # account A → A's categories → account B inside one season refuses (all of
+    # the season's accounts precede the deeper families).
+    stub = _StubTx(accounts={"a1": {"season_id": "s1"}, "a2": {"season_id": "s1"}})
+    trace = _trace(mode="enforce", stub=stub)
     trace.observe("SELECT * FROM budget_accounts WHERE id = %s FOR UPDATE", ("a1",))
     trace.observe(
         "SELECT * FROM budget_category_allocations WHERE account_id = %s FOR UPDATE", ("a1",)
     )
-    trace.observe("SELECT * FROM reservations WHERE id = %s FOR UPDATE", ("r1",))
+    with pytest.raises(lt.LockOrderViolation, match="LO-1"):
+        trace.observe("SELECT * FROM budget_accounts WHERE id = %s FOR UPDATE", ("a2",))
+
+
+def test_lo1_7b_season_blocks_in_season_order() -> None:
+    # v1.3: complete per-season blocks in season_id order — season s2's block
+    # may not start while s1's is still open, and vice versa.
+    stub = _StubTx(accounts={"a2": {"season_id": "s2"}, "a1": {"season_id": "s1"}})
+    trace = _trace(mode="enforce", stub=stub)
     trace.observe("SELECT * FROM budget_accounts WHERE id = %s FOR UPDATE", ("a2",))
+    with pytest.raises(lt.LockOrderViolation, match="season_id order"):
+        trace.observe("SELECT * FROM budget_accounts WHERE id = %s FOR UPDATE", ("a1",))
+
+
+def test_lo1_7b_within_family_step_keys_envelope_last() -> None:
+    # v1.3 rank 7b (A2R-6): steps by step_key, THEN the episode_production
+    # envelope — and a step may not follow the envelope.
+    stub = _StubTx(accounts={"a": {"season_id": "s1"}})
+    trace = _trace(mode="enforce", stub=stub)
+    trace.observe("SELECT * FROM budget_accounts WHERE id = %s FOR UPDATE", ("a",))
     trace.observe(
-        "SELECT * FROM budget_category_allocations WHERE account_id = %s FOR UPDATE", ("a2",)
+        "SELECT * FROM budget_steps WHERE season_id = %s AND step_key = %s FOR UPDATE",
+        ("s1", "step_05"),
     )
-    assert len(trace.held) == 5
+    trace.observe(
+        "SELECT * FROM budget_steps WHERE season_id = %s AND step_key = %s FOR UPDATE",
+        ("s1", "step_06"),
+    )
+    trace.observe(
+        "SELECT * FROM budget_steps WHERE season_id = %s AND step_key = %s FOR UPDATE",
+        ("s1", "episode_production"),
+    )
+    with pytest.raises(lt.LockOrderViolation, match="within-family"):
+        trace.observe(
+            "SELECT * FROM budget_steps WHERE season_id = %s AND step_key = %s FOR UPDATE",
+            ("s1", "step_07"),
+        )
+
+
+def test_lo1_7b_descending_step_keys_refused() -> None:
+    stub = _StubTx(accounts={"a": {"season_id": "s1"}})
+    trace = _trace(mode="enforce", stub=stub)
+    trace.observe("SELECT * FROM budget_accounts WHERE id = %s FOR UPDATE", ("a",))
+    trace.observe(
+        "SELECT * FROM budget_steps WHERE season_id = %s AND step_key = %s FOR UPDATE",
+        ("s1", "step_06"),
+    )
+    with pytest.raises(lt.LockOrderViolation, match="within-family"):
+        trace.observe(
+            "SELECT * FROM budget_steps WHERE season_id = %s AND step_key = %s FOR UPDATE",
+            ("s1", "step_05"),
+        )
+
+
+def test_lo1_7b_season_before_children_kind_aware() -> None:
+    # The SEASON aggregate precedes its children whatever their ids; a child
+    # precedes the SEASON only at the tracer's peril.
+    stub = _StubTx(
+        accounts={
+            "child": {"season_id": "s1", "scope_kind": "EPISODE", "parent_account_id": "agg"},
+            "agg": {"season_id": "s1", "scope_kind": "SEASON"},
+        }
+    )
+    trace = _trace(mode="enforce", stub=stub)
+    trace.observe("SELECT * FROM budget_accounts WHERE id = %s FOR UPDATE", ("agg",))
+    trace.observe("SELECT * FROM budget_accounts WHERE id = %s FOR UPDATE", ("child",))
+    descending = _trace(mode="enforce", stub=stub)
+    descending.observe("SELECT * FROM budget_accounts WHERE id = %s FOR UPDATE", ("child",))
+    with pytest.raises(lt.LockOrderViolation, match="within-family"):
+        descending.observe("SELECT * FROM budget_accounts WHERE id = %s FOR UPDATE", ("agg",))
 
 
 def test_lo1_within_family_key_order() -> None:
@@ -136,6 +239,41 @@ def test_lo3_specific_guard_episode_requires_owning_season_track() -> None:
     trace.observe("SELECT * FROM season_tracks WHERE season_id = %s FOR UPDATE", ("season-OTHER",))
     with pytest.raises(lt.LockOrderViolation, match="LO-3"):
         trace.observe("SELECT * FROM episode_tracks WHERE episode_id = %s FOR UPDATE", ("ep-1",))
+
+
+def test_lo3_composite_two_param_identity_checked_per_candidate() -> None:
+    # A2R-12's probe: the ancestry-constrained TWO-parameter episode-track lock
+    # keeps its composite identity — while only ANOTHER season's guard is held,
+    # the lock raises (the pre-fix tracer discarded multi-parameter identities).
+    stub = _StubTx({"ep-of-b": "season-B"})
+    trace = _trace(mode="enforce", stub=stub)
+    trace.observe("SELECT * FROM season_tracks WHERE season_id = %s FOR UPDATE", ("season-A",))
+    with pytest.raises(lt.LockOrderViolation, match="LO-3"):
+        trace.observe(
+            "SELECT et.* FROM episode_tracks et JOIN episodes e ON e.id = et.episode_id "
+            "WHERE et.episode_id = %s AND e.season_id = %s FOR UPDATE OF et",
+            ("ep-of-b", "season-B"),
+        )
+
+
+def test_lo4_nonwaiting_held_lock_counts_in_later_checks() -> None:
+    # A2R-12's probe: a job acquired with SKIP LOCKED, then a WAITING lock of a
+    # lower rank — the non-waiting acquisition is exempt as an acquisition but
+    # counts as held (LO-4), so the later waiting lock is an LO-1 inversion.
+    trace = _trace(mode="enforce")
+    trace.observe("SELECT id FROM jobs WHERE id = %s FOR UPDATE SKIP LOCKED", ("j1",))
+    with pytest.raises(lt.LockOrderViolation, match="LO-1"):
+        trace.observe("SELECT * FROM episode_tracks WHERE episode_id = %s FOR UPDATE", ("e1",))
+
+
+def test_schema_qualified_tables_normalize() -> None:
+    # A2R-12's probe: 'public.reservations' resolved to table 'public' with no
+    # rank before; schema-qualified names now normalize to their tables.
+    stub = _StubTx(accounts={"a": {"season_id": "s1"}})
+    trace = _trace(mode="enforce", stub=stub)
+    trace.observe("SELECT * FROM budget_accounts WHERE id = %s FOR UPDATE", ("a",))
+    with pytest.raises(lt.LockOrderViolation, match="LO-1"):
+        trace.observe("SELECT * FROM public.pod_leases WHERE id = %s FOR UPDATE", ("lease-1",))
 
 
 def test_lo3_billing_row_requires_its_advisory_key() -> None:
@@ -194,7 +332,12 @@ def test_leaf_then_ranked_refused() -> None:
 
 
 def test_record_mode_never_raises_and_classifies_via_registry() -> None:
-    lt.REGISTRY["W-test"] = ["test_record_mode_never_raises"]
+    lt.REGISTRY["W-test"] = {
+        "callers": ["test_record_mode_never_raises"],
+        "rules": {"LO-1"},
+        "targets": None,
+        "held_any": None,
+    }
     try:
         trace = _trace(mode="record")
         trace.observe("SELECT * FROM reservations WHERE id = %s FOR UPDATE", ("r1",))
@@ -206,20 +349,152 @@ def test_record_mode_never_raises_and_classifies_via_registry() -> None:
         lt.REGISTRY.pop("W-test", None)
 
 
-def test_sql_function_call_counts_as_declared_sequence() -> None:
-    trace = _trace()
+# --- the SQL-function registry (LO-C6) and same-identity re-entrancy (A2R-13) ---------------------
+
+
+class _JsonbLike:
+    """Stands in for the jsonb() bind wrapper on the step-deltas parameter."""
+
+    def __init__(self, obj) -> None:  # noqa: ANN001
+        self.obj = obj
+
+
+_CALL = "SELECT * FROM md_apply_cap_amendment(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)"
+
+
+def _amendment_call(trace, account, predecessor, step_deltas) -> None:
     trace.observe(
-        "SELECT * FROM md_apply_cap_amendment(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)", (1,) * 11
+        _CALL,
+        (
+            account,
+            predecessor,
+            10,
+            20,
+            "{}",
+            _JsonbLike(step_deltas) if step_deltas is not None else None,
+            "owner",
+            "session",
+            "reason",
+            "key",
+            "amend",
+        ),
     )
-    assert [e.rank for e in trace.held] == [
-        lt.RANK_7A,
-        (10, 0),
-        (10, 0),
-        (10, 0),
-        (10, 1),
-        (10, 2),
+
+
+def test_sql_function_call_resolves_concrete_identities() -> None:
+    # A2R-13: the call counts as acquiring the declared sequence with every
+    # entry resolved to a CONCRETE identity from the parameters — a parentless
+    # pre-LOCK setup amendment skips the parent entry, a NULL predecessor skips
+    # the tip, and the step keys arrive sorted (v1.3 7b).
+    stub = _StubTx(accounts={"acct": {"season_id": "s1", "scope_kind": "SEASON_SETUP"}})
+    trace = _trace(stub=stub)
+    _amendment_call(trace, "acct", None, {"step_02": 5, "step_01": 4})
+    assert [(e.target, e.key) for e in trace.held] == [
+        ("season_budget_mutex", "s1"),
+        ("budget_accounts", "acct"),
+        ("budget_steps", "step_01"),
+        ("budget_steps", "step_02"),
+        ("budget_category_allocations", "acct"),
     ]
-    assert all(e.kind == "sqlfn" for e in trace.held)
+
+
+def test_sql_function_reentrancy_only_for_the_same_identity() -> None:
+    # A2R-13's probe: the caller holds season A's mutex/account/categories and
+    # calls an amendment for ACCOUNT B (season B) — same tables, different rows:
+    # NOT re-entrant; the function's season-B mutex acquisition happens while
+    # season A's 7b block is held and raises.
+    stub = _StubTx(
+        accounts={
+            "acctA": {"season_id": "sA", "scope_kind": "EPISODE", "parent_account_id": "aggA"},
+            "aggA": {"season_id": "sA", "scope_kind": "SEASON"},
+            "acctB": {"season_id": "sB", "scope_kind": "EPISODE", "parent_account_id": "aggB"},
+            "aggB": {"season_id": "sB", "scope_kind": "SEASON"},
+        }
+    )
+    trace = _trace(mode="enforce", stub=stub)
+    trace.observe("SELECT 1 FROM season_budget_mutex WHERE season_id = %s FOR UPDATE", ("sA",))
+    trace.observe("SELECT * FROM budget_accounts WHERE id = %s FOR UPDATE", ("aggA",))
+    trace.observe("SELECT * FROM budget_accounts WHERE id = %s FOR UPDATE", ("acctA",))
+    trace.observe(
+        "SELECT * FROM budget_category_allocations WHERE account_id = %s FOR UPDATE", ("acctA",)
+    )
+    with pytest.raises(lt.LockOrderViolation, match="LO-1"):
+        _amendment_call(trace, "acctB", None, None)
+
+
+def test_sql_function_reentrant_for_the_callers_prelocked_rows() -> None:
+    # The §5 protocol shape: the caller pre-locks the verified chain — the
+    # function's re-acquisitions of THOSE rows are no-ops; only the step and
+    # category entries land as new (in-order) acquisitions.
+    stub = _StubTx(
+        accounts={
+            "acct": {"season_id": "s1", "scope_kind": "EPISODE", "parent_account_id": "agg"},
+            "agg": {"season_id": "s1", "scope_kind": "SEASON"},
+        }
+    )
+    trace = _trace(stub=stub)
+    trace.observe("SELECT 1 FROM season_budget_mutex WHERE season_id = %s FOR UPDATE", ("s1",))
+    trace.observe("SELECT * FROM budget_accounts WHERE id = %s FOR UPDATE", ("agg",))
+    trace.observe("SELECT * FROM budget_accounts WHERE id = %s FOR UPDATE", ("acct",))
+    trace.observe(
+        "SELECT * FROM account_cap_amendments WHERE account_id = %s "
+        "ORDER BY account_revision DESC LIMIT 1 FOR UPDATE",
+        ("acct",),
+    )
+    before = len(trace.held)
+    _amendment_call(trace, "acct", "tip-id", None)
+    fresh = trace.held[before:]
+    assert [(e.target, e.key) for e in fresh] == [
+        ("budget_category_allocations", "acct"),
+    ]
+
+
+def test_classification_w1_and_k3_are_not_shadowed() -> None:
+    # A2R-11: W1 matches ONLY the ruled V1 begin shape (a reservations FOR SHARE
+    # hold beneath the 6a advisories); the publishing-rearm K3 shape — the same
+    # _lock_linked statement under provider_operations — classifies K3.
+    store = _Store("record")
+    w1 = store.classify(
+        "LO-1",
+        "provider_ops._lock_linked <- provider_ops.begin <- test_w1",
+        "advisory:md-job",
+        ["reservations key=r1 mode=SHARE waiting=true"],
+    )
+    k3 = store.classify(
+        "LO-1",
+        "provider_ops._lock_linked <- provider_ops.resubmit_allowed <- "
+        "service.PublishingService._rearm_absent <- test_k3",
+        "advisory:md-job",
+        ["provider_operations key=op1 mode=UPDATE waiting=true"],
+    )
+    assert w1 == "W1"
+    assert k3 == "K3"
+
+
+def test_classification_w2_function_level_only() -> None:
+    # A2R-11: W2 matches the §5-named benchmark call sites; a same-module
+    # caller outside the ruled domain does not inherit the waiver.
+    store = _Store("record")
+    assert (
+        store.classify(
+            "LO-1",
+            "benchmark_service.BenchmarkService._lock_gate_rows <- test",
+            "budget_accounts",
+        )
+        == "W2"
+    )
+    assert (
+        store.classify(
+            "LO-1",
+            "benchmark_service.BenchmarkService.some_new_method <- test",
+            "budget_accounts",
+        )
+        == "unclassified"
+    )
+    assert (
+        store.classify("LO-1", "experimental_world.build <- test", "budget_accounts")
+        == "unclassified"
+    )
 
 
 def _store_violations(trace: lt.TxTrace) -> list[lt.Violation]:
