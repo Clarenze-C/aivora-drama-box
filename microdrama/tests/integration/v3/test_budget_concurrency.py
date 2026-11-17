@@ -1519,3 +1519,106 @@ def test_invoice_verification_revalidates_its_plan_snapshot(world, db: Database)
         )
     assert stored["outcome"] == "MATCHED" and stored["bucket_sum_micro_usd"] == 600_000
     _assert_budget_invariants(db, season_id)
+
+
+# --- A2 fix round 1: complete step attribution on every posting path (A2R-2) -------------------------
+
+
+def test_recovery_reassignment_posts_on_v3_with_explicit_step(world, db: Database) -> None:
+    """A2R-2: an audited recovery reassignment onto a V3 episode posts its
+    charge under an explicit, budgeted step — locking and mirroring the step
+    and the production envelope in the 7b order. Without a derivation (no
+    lease covers the bucket) the stepless path refused on V3; now the resolver
+    requires the operator's step and the counters mirror it."""
+    from datetime import UTC, datetime
+
+    from microdrama.budget.billing import BillingRepository
+    from microdrama.contracts.errors import Conflict as BudgetConflict
+
+    principal = _principal(world)
+    _paid_billing(world)
+    season_id, episodes = _locked_season(world, principal, count=2)
+    t0 = datetime(2026, 11, 2, tzinfo=UTC)
+    # a bucket for a pod with NO lease: the whole GPU amount is UNCOVERED and
+    # leaves a recovery-pool allocation to reassign onto a V3 episode
+    repository = BillingRepository(world.db, budget_service=world.budget)
+    query, bucket = _bucket_observation(
+        pod_id="pod-a2r2-rec", start=t0, end=t0 + timedelta(hours=1), gpu=500_000
+    )
+    repository.ingest(query, [bucket])
+    with db.transaction(readonly=True) as tx:
+        allocation = tx.fetchval(
+            "SELECT a.allocation_id FROM runpod_billing_allocations a "
+            "WHERE a.owner_kind = 'RECOVERY' LIMIT 1"
+        )
+    assert allocation is not None
+    # the loud refusal: no derivation and no explicit step
+    with pytest.raises(BudgetConflict, match="explicit budget step"):
+        world.budget.resolve_billing_recovery(
+            allocation,
+            assigned_episode_id=episodes[0],
+            actor_ref="a2r2-operator",
+            reason="A2R-2 stepless refusal",
+        )
+    world.budget.resolve_billing_recovery(
+        allocation,
+        assigned_episode_id=episodes[0],
+        actor_ref="a2r2-operator",
+        reason="A2R-2 explicit step reassignment",
+        step_key="step_06",
+    )
+    with db.transaction(readonly=True) as tx:
+        charge = tx.fetchone(
+            "SELECT step_key, amount_micro_usd FROM charges "
+            "WHERE provider_receipt_id = %s",
+            (f"billing-allocation:{allocation}",),
+        )
+        assert charge is not None and charge["step_key"] == "step_06"
+        step = tx.fetchone(
+            "SELECT settled_micro_usd FROM budget_steps WHERE season_id = %s "
+            "AND step_key = 'step_06'",
+            (season_id,),
+        )
+        envelope = tx.fetchone(
+            "SELECT settled_micro_usd FROM budget_steps WHERE season_id = %s "
+            "AND step_key = 'episode_production'",
+            (season_id,),
+        )
+    assert step["settled_micro_usd"] == 500_000  # the step mirror
+    assert envelope["settled_micro_usd"] == 500_000  # the envelope mirror
+    _assert_budget_invariants(db, season_id)
+
+
+def test_lease_settlement_carries_the_reservations_step_on_v3(world, db: Database) -> None:
+    """A2R-2 (rendering/leases.py): the offline synthetic settlement of a V3
+    lease hold derives its step from the reservation's immutable identity —
+    the previously stepless linked receipt refused on V3 ("receipt step does
+    not match its reservation")."""
+    from datetime import UTC, datetime
+
+    from microdrama.rendering.leases import settle_from_recorded_usage
+
+    principal = _principal(world)
+    season_id, episodes = _locked_season(world, principal, count=2)
+    with db.transaction() as tx:
+        lease = _seed_lease(tx, episodes[0], pod_id="pod-a2r2-lease", hold=900_000)
+    # recorded usage on the hold (a step-carrying ACCRUAL through the service)
+    with db.transaction(readonly=True) as tx:
+        reservation_id = tx.fetchval(
+            "SELECT reservation_id FROM pod_leases WHERE id = %s", (lease,)
+        )
+    accrual = _receipt(
+        "a2r2-accrual", ReceiptKind.ACCRUAL, 400_000, episodes[0], reservation=reservation_id
+    )
+    world.budget.record_usage(accrual)
+    settled = settle_from_recorded_usage(
+        db, world.budget, world.settings, lease_id=lease, context="a2r2"
+    )
+    assert settled.settled_micro_usd == 400_000
+    with db.transaction(readonly=True) as tx:
+        settlement = tx.fetchone(
+            "SELECT step_key FROM charges WHERE reservation_id = %s AND kind = 'SETTLEMENT'",
+            (reservation_id,),
+        )
+    assert settlement is not None and settlement["step_key"] == "step_05"
+    _assert_budget_invariants(db, season_id)
