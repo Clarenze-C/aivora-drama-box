@@ -84,6 +84,60 @@ Everything below this section is history. This section is the live state.
       `claude` child; ai-route returned 75 and the loop resumes after its 600 s sleep. Run 1 left
       about 1.7k lines uncommitted (0032–0034, tracer, budget/core edits) and no report. The brief now
       has a resume rule: keep that work, write the report first, commit package by package.
+    - **17 Nov 09:30Z:** P0 `b0efa86`, P1 `ef438a3`, P2 `0a00cfb`, P3 `83d422b`+`30e2b40`,
+      P4 `641ed7f` and P5 `bba09ca` are committed. P6 (forecasts, Costs API) is mid-work: the
+      unverified tree is snapshotted at `wip/a2-p6-session3`. The loop used up its 36 quota retries
+      and exited 75. Opus restarted the unit with fresh counters; it resumes at the z.ai reset.
+    - **A2 BUILD DONE 17 Nov 11:09Z, HEAD `825bf0f`** (P6 `825bf0f`; report marker
+      `A2: ALL PACKAGES DONE`, deviations D-1..D-8). Opus's rulings:
+      - **LOCK-ORDER v1.2 §10**: NEW-1 → known defect K1b; NEW-2 → K3; W2 accepted as a waiver
+        (40P01 rollback, benchmark-owned rows, attended T031); tracer re-entrancy (D-2) and the
+        bootstrap coverage gap accepted.
+      - D-7: the forecast checkpoints ship as the callable `forecast_gate_blockers`. **A3 must inject
+        it at render admission, and A6 must wire it into the CAST_LOCK handler.** Carry this into
+        both builds.
+    - **Running:**
+      - full gate, unit **`a2-gate`**, in the pinned checkout `.scratch/a2-gate` @ `825bf0f`;
+        receipts in `.scratch/a2-gate/.scratch/gate/`;
+      - Codex review, tag `dramabox:a2-review` (brief `codex-a2-review-brief.md`, out
+        `codex-review-a2.md`). Its checks include that C1–C3 are no longer classified in the tracer
+        registry.
+    - **Next:** the A2 fix round, if Codex asks for one, then **V1-LOCKFIX** (brief written:
+      `v1-lockfix-brief.md`, covering K1, K1b, K2, K3).
+    - **Codex A2 review (11:24Z): FIX-REQUIRED**, `codex-review-a2.md`. 4 BLOCKING:
+      - A2R-1: stale invoice-verification snapshot;
+      - A2R-2: V3 posting paths missing step attribution;
+      - A2R-3: V1 replay hash changed by `step_key: null`;
+      - A2R-4: provider totals misclassify adjustments.
+
+      Also 11 SHOULD-FIX (tracer gaps, registry too broad, weak race and A-T9 oracles, 7b order) and
+      one minor. Opus accepted all. LOCK-ORDER **v1.3** makes the code's steps → envelope order
+      normative, with `ORDER BY` required (A2R-6). It also corrects B-4 to same-identity
+      re-entrancy only (A2R-13); Opus's v1.2 ruling was factually wrong.
+    - **Fix round 1 closed at `2d7ee72` (17 Nov ~13:30Z), under the operator's round budget of
+      17 Nov.**
+      - Done: A2R-1..A2R-14 plus the 0034 minor, in commits `dc87070`..`2d7ee72`. GLM's run hit
+        the z.ai 5h limit at 13:13Z.
+      - A2R-15 (missing A-T9 negatives and 3 weak oracles) is a test-oracle finding, so under the
+        budget it becomes a **Mission Control card, not a round**.
+      - GLM's partial A2R-15 edit (`tests/integration/v3/test_budget_hierarchy.py`) is still
+        uncommitted in the a0d-gateway worktree.
+      - Unit `a2-fix-chain` must be stopped (`systemctl stop a2-fix-chain`). Otherwise it resumes
+        A2R-15 at the 15:27Z z.ai reset. Auto mode refused the stop, so it is the operator's.
+    - **Gate baseline on `825bf0f`:** 589 passed, 1 failed, pilot not run.
+      - The failure: `test_repair_media_chain.py::test_caption_defect_rebuilds_outputs_then_resolves_and_reopens`
+        hit the 300 s pytest timeout. It is a media rebuild under load, the same class as the
+        parked ffmpeg flake, and not budget code.
+    - **Running:**
+      - Opus's re-run of the fix node ids at `2d7ee72` (pinned checkout `.scratch/a2-gate`,
+        log `scratchpad/keep/a2-fix1-rerun.log`).
+      - The Codex check, effort high, of A2R-1..A2R-4 only. Brief:
+        `v3-workflow/codex-a2-fix1-check-brief.md`; output: `codex-check-a2-fix1.md`.
+    - **Next:**
+      1. V1-LOCKFIX (Small, GLM). It is queued behind SFW: SFW has priority for the GLM window,
+         and `sfw-v4:gate-a2-real3` is waiting for the same reset.
+      2. Opus verifies V1-LOCKFIX itself.
+      3. A fresh full gate on the final HEAD.
   - **After the A2 build:**
     1. Opus rules on the `pending-ruling` items and the W2 table, and re-runs the red/green lines.
     2. Codex review of the build.

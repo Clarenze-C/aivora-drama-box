@@ -1,6 +1,6 @@
 # Drama Box v3 — global lock order (normative)
 
-Owner: Opus orchestrator, v1.1, 16 Nov 2026 (v1.0 + Codex critique rulings, §9). Inputs: `lock-factmap.md` (lock ids L1–L39, paths
+Owner: Opus orchestrator, v1.3, 17 Nov 2026 (v1.2 + the A2 review rulings A2R-6 / A2R-13, §10). Inputs: `lock-factmap.md` (lock ids L1–L39, paths
 P1–P19 / PN1–PN10, conflicts C1–C8, all cited at `feat/a0d-gateway` `307a81e`), phase-A spec §6,
 `codex-a2-r4.md`.
 
@@ -52,7 +52,7 @@ vocabulary, and a test-suite tracer (§7) checks every transaction against them.
 | **6b** | Billing advisories, seed order **451045 (L9) → 451046 (L10) → 451047 (L11) → 451048 (L12) → 451049 (L13) → 451050 billing key (L14) → 451051 (L15)** | each family a block, keys as text ascending | phase-A #6; LO-2 |
 | **6c** | Billing / provider rows: `runpod_billing_queries` (L21) → `runpod_billing_buckets` (L22) → `runpod_billing_budget_postings` / `_budget_finalizations` (L23) → **`provider_operations` (L24) → `pod_leases` (L25)** | each table by identity | phase-A #6: operations before leases (N2R4-3) |
 | **7a** | **Every** `season_budget_mutex` the transaction needs (L17) | `season_id` ascending | phase-A #7; all mutexes before any 7b lock of any season |
-| **7b** | Per season, in `season_id` order: `SEASON` account (L18) → child accounts (L18) → `budget_steps` → `budget_category_allocations` (L19) → `reservations` (L20) | children by `id`, steps by `step_key`, categories by category, reservations by `id` | phase-A #7. `charges` / receipts are inserts, last |
+| **7b** | Per season, in `season_id` order: `SEASON` account (L18) → child accounts (L18) → `budget_steps` → `budget_category_allocations` (L19) → `reservations` (L20) | children by `id`; **production steps by `step_key`, then the `episode_production` envelope row** (v1.3, A2R-6: the code's consistent order is made normative); categories by category; reservations by `id`. Every multi-row lock query in this rank, including those inside SQL functions, has an `ORDER BY` matching this order. A transaction spanning several seasons, such as `expire_stale`, takes complete per-season blocks in `season_id` order, with accounts by `id` inside each block | phase-A #7. `charges` / receipts are inserts, last |
 
 ## 3. Guards (LO-3)
 
@@ -85,13 +85,15 @@ follow a leaf lock.**
 | # | Path | Deviation | Why no cycle | Condition the tracer or tests check |
 |---|---|---|---|---|
 | **W1** | V1 `provider_ops.begin` (P5) | reservation FOR SHARE (7b) before 6a | The `md-reservation` key belongs to the same V1 reservation. The only other 6a holders are begin / resubmit / V3 begin, and none waits on that V1 row in a conflicting mode. Budget paths never take 6a. | V3 begin / rearm follow PN8 (6a → 6c → 7b). No path other than begin / resubmit takes 6a. |
-| **W2** | The T031 benchmark domain: every transaction in `pipeline/benchmark_service.py` (its §6.1 order) and the canonical `BillingRepository.resolve_podless_create` wrapper | Legacy order: 7b account → categories → benchmark rows → 6b 451051 → lease → reservations → provider operations (`_lock_gate_rows`, `benchmark_service.py:423`). That puts 7b before 6, and lease before operation. | **Not yet proven.** The tracer bootstrap (§7) lists every benchmark lock sequence and, for each lock it shares with ranked paths (L15, L18–L20, L24, L25), the ranked paths that also take it. The orchestrator rules from that table. | Call-site scoped to that module and wrapper. Phase D's production render adapter follows the ranks; no new caller may join this domain. |
+| **W2** | The T031 benchmark domain: every transaction in `pipeline/benchmark_service.py` (its §6.1 order) and the canonical `BillingRepository.resolve_podless_create` wrapper | Legacy order: 7b account → categories → benchmark rows → 6b 451051 → lease → reservations → provider operations (`_lock_gate_rows`, `benchmark_service.py:423`). That puts 7b before 6, and lease before operation. | **Ruled 17 Nov (§10 B-3): accepted as a waiver, not proven cycle-free.** L15 (451051) is taken only inside this domain. A cycle on the shared L18–L20 / L24 / L25 rows is possible against ranked 6c → 7b paths, for example billing ingestion or settlement of a benchmark pod, but only on benchmark-owned rows. Postgres aborts one side with SQLSTATE 40P01 and rolls it back whole. No partial money write is possible, and the loser retries: the benchmark sample is re-run by the attended operator, and ingestion is re-run on its next cycle. | Call-site scoped to that module and wrapper. Phase D's production render adapter follows the ranks; no new caller may join this domain. |
 | **W3** | A1 STORY LOCK decision (PN7) | rank 3 after rank 4 | It locks only `episode_tracks` rows it inserted itself (LO-6). | The tracer exempts rows inserted in the same transaction (see §7) |
 
-**Known defects, not waivers** (fixed by the Small package V1-LOCKFIX after the A2 build, with race tests; until then the tracer registry lists them under their defect ids, never as safe):
+**Known defects, not waivers** (K1, K1b, K2 and K3 are all fixed by the Small package V1-LOCKFIX after the A2 build, with race tests; until then the tracer registry lists them under their defect ids, never as safe):
 
 - **K1** (LO-C1): V1 `IdentityLocks.create_lock` (episode → season → sibling episodes, `identity_lock.py:116,242`) vs `StoryService._claim_episode` (episode → season, `story/service.py:746`), cycle `S → ep2 → S`. Fix: resolve the immutable season, take the season row before any episode row in both, including the review caller's first episode lock. Test: episode-1 approval vs episode-2 claim.
 - **K2** (LO-C5): publishing submit / poll outcome transactions lock `platform_posts`, then the episode (`publishing/service.py:775,896`). Fix: episode first, then the post.
+- **K1b** (A2 bootstrap NEW-1, §10 B-1): `ReferencesService._claim` locks the episode, then the season. This is K1's shape at a call site K1 does not name (48 tracer events, `tests/unit/references`). Fix: season row before any episode row, as in K1. Test: a reference claim raced against a K1 caller on the same season.
+- **K3** (A2 bootstrap NEW-2, §10 B-2): `PublishingService._rearm_absent → resubmit_allowed → _lock_linked` takes `platform_posts` (4) → `provider_operations` (6c) → the 6a `md-job` / `md-reservation` advisories. That is 6a after 6c, and it can cycle against `begin` (6a → 6c) on the same job. Fix: plan-first. Derive the keys from the post's job, take the 6a advisories before any 6c row, then the operation. Test: rearm raced against `begin` on one job.
 
 Existing inversions the A2 build **fixes** (not waived): C1 / C2 ingestion and invoice verification
 (LO-2 plan), C3 `settle_billed_lease` and `resolve_billing_recovery` (7a + 7b hierarchy before the
@@ -150,6 +152,8 @@ waived. Record the run in the A2 build report.
 |---|---|---|
 | 1.0 | 16 Nov 2026 | First version, from `lock-factmap.md`; replaces A2 §8.1; rules N2R4-1 / 2 / 3 |
 | 1.1 | 16 Nov 2026 | Codex critique (`codex-lock-order-critique.md`) LO-C1..C6 all accepted (§9): W4 → known defects K1 / K2; W2 rescoped and unproven until the bootstrap; `platform_posts` into rank 4; guard identity; `_verify_invoice`; SQL-function registry |
+| 1.2 | 17 Nov 2026 | A2 build bootstrap rulings (§10): NEW-1 → K1b, NEW-2 → K3, W2 accepted as a waiver on the 40P01-rollback argument, the tracer's SQL-function re-entrancy (A2 report D-2) accepted |
+| 1.3 | 17 Nov 2026 | Codex A2 review: 7b steps → envelope order made normative, with `ORDER BY` required and per-season blocks for multi-season transactions (A2R-6); B-4 corrected to same-identity re-entrancy only (A2R-13) |
 
 ## 9. Critique rulings (one round, closed)
 
@@ -161,3 +165,14 @@ waived. Record the run in the A2 build report.
 | LO-C4 | Accepted. W2 is unproven until the bootstrap table | §5 W2, §6 |
 | LO-C5 | Accepted | rank 4, K2 → V1-LOCKFIX |
 | LO-C6 | Accepted | §7 SQL-function registry + a caller-held-child vs amendment race test in A2 §10 |
+
+## 10. A2 bootstrap rulings (17 Nov 2026, from `a2-build-REPORT.md` P0 and W2 tables)
+
+| Item | Ruling | Where it lands |
+|---|---|---|
+| B-1 `pending-ruling:NEW-1-references-claim-episode-season` | Known defect **K1b** (K1's shape). Not safe, not waived | §5; V1-LOCKFIX fixes it with K1. The registry id changes to `K1b` there |
+| B-2 `pending-ruling:NEW-2-publishing-rearm-6a-after-6c` | Known defect **K3**: 6a after 6c, which can cycle against `begin`. Not a W1 case | §5; V1-LOCKFIX, plan-first. The registry id changes to `K3` there |
+| B-3 W2 benchmark table | **Waiver accepted.** L15 is exclusive to the domain. Shared-row cycles involve only benchmark-owned rows and resolve by 40P01 whole-transaction rollback, so there is no money inconsistency, and the T031 run is attended. Refactoring the pinned T031 harness before its live run is out of the question. **Condition:** no new caller joins the domain. Phase D's production render adapter follows the ranks, and the domain retires with the T031 harness | §5 W2 |
+| B-4 Tracer SQL-function re-entrancy (A2 report D-2) | **Corrected in v1.3 (A2R-13): my v1.2 ruling was factually wrong.** Re-entrancy holds only for the **same lock identity** (same table and same row or key), never for another row of the same table. The tracer must resolve SQL-function parameters to concrete lock identities. The LO-C6 body test must compare the function's complete parsed locking sequence with its registry declaration, not a set of markers | §7; A2 fix round 1 |
+| B-5 Bootstrap coverage gap (`tests/integration/validation`, ffmpeg-marked modules not traced in record mode) | Accepted for the bootstrap only. The tracer runs in **enforce** mode on the whole suite by default (`conftest.py`, `MD_LOCK_TRACER` defaults to `enforce`), so the full gate covers those modules | gate |
+
