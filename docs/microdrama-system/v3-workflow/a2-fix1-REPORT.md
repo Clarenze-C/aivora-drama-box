@@ -1,22 +1,64 @@
 # A2 fix round 1 report — Codex findings A2R-1..A2R-15 + Minor (0034:167)
 
+**A2 FIX1: ALL DONE** — closed at `868840c` (session 2, 17 Nov 2026).
+
 Builder: GLM. Base: `feat/a0d-gateway` @ `825bf0f` (A2 build complete). Binding: the fix1 brief,
 `A2-design-note.md` v1.5, **`LOCK-ORDER.md` v1.3**, `a2-build-brief.md` test rules. Review:
 `codex-review-a2.md` (verdict FIX-REQUIRED; every finding accepted, including the Minor).
 
 ## Resume here
 
-**(session 1, in progress)** DONE: A2R-1 `dc87070`; A2R-2 `f5a2f6e`(+`d3d0891`);
-A2R-3/4/7/9 `4f7da45`(+`2c2f0ac`); A2R-5/8 `99810d5`; A2R-10 `1838625`(+`8030632`);
-A2R-6/11/12/13/14+Minor `2d7ee72`. Verified green under the strengthened tracer: unit budget 236,
-rendering+QA units, unit blast (budget/publishing/story/references/core 1096 after the research-
-attribution fix), integration/v3 223, A-T10 19 (post-A2R-14), tracer units 28, A-T9 19.
-Next: **A2R-15** — the missing A-T9 negatives (four-level admission matrix, valid multi-step
-reduction, unapproved exact-value step update, partially applied step amendments, completed
-step-bound failures, human-authority/V1 amendment negatives) + the 4 weak oracles (integer
-guard witness, forged-xact lineage [DONE in `2d7ee72`], foreign-track NOWAIT-inside-tx, wakeup
-time-changed). Then: re-run budget units + persistence + rendering (final verification), the
-contracts drift check, update the findings table + deviations, DONE marker.
+**(session 2, in progress)** Session 1 finished A2R-1..A2R-14 + Minor (see the table) and stopped
+at the z.ai limit mid-A2R-15 (the 429 also landed in `a2-fix1-final.md`; rewrite it at the end).
+Session 2 repaired and completed the A2R-15 WIP in
+`tests/integration/v3/test_budget_hierarchy.py`: the four-level admission matrix (with the
+committed 30M setup hold the level-4 witness needs, the level-3 fill on step_09 and per-episode
+9M chunks that fit the 0.25M shutdown-reserve floor), the multi-step reduction test rebuilt
+around `_apply_amendment` in the sanctioned transaction shape (category application in-transaction;
+completed-state Σ break, named-but-unapplied step, rogue exact-value update as three distinct
+refusals), the authority/V1 negatives on otherwise-valid no-op tip-chaining witnesses (Unauthorized
+×2, Conflict ×1, nothing stored), the float witness on the jsonb column (the integer trigger fires
+first alphabetically), the NOWAIT probe moved INSIDE the still-open transaction, and the wakeup
+oracle asserting the run_after CHANGE. All 22 A-T9 tests green at HEAD (40.66s).
+Next: commit, then the red runs at `825bf0f` on `wip/a2-fix1-red-a15` (plain run + single-site
+production reverts: step-cap check, session/owner/v3-only triggers, Σ + value guards, run_after
+wakeup, the lock_scope_track ancestry constraint), then final verification (budget units,
+persistence, rendering, tracer units, `make contracts-check`), the findings table cleanup
+(duplicate TODO rows), deviations, `A2 FIX1: ALL DONE`, and rewrite `a2-fix1-final.md`.
+
+**Update (session 2):** A2R-15 committed `657fa03` (A-T9 22 passed). Red runs DONE on
+`wip/a2-fix1-red-a15`: the six tests GREEN on the plain `825bf0f` base (the guards predate it —
+A2R-15 is a coverage finding); with the eight single-site production reverts all five target
+tests RED, each at its own removed protection (matrix `'episode allowance exhausted' !=
+'step budget exhausted'`; multi-step two `DID NOT RAISE Conflict`; authority `DID NOT RAISE
+Unauthorized` — the no-op witness committed, proving it otherwise-valid; wakeup `run_after !=
+run_after_before` failed on identical timestamps; mismatched-scope `LockOrderViolation [LO-3]`).
+Final verification then exposed a RESIDUAL: `_allocate_research_cost` locked a foreign season's
+target account before the cross-season refusal (the A2R-5 shape; flaky LO-1 under enforce mode
+whenever the stray season id sorts first). Fixed under A2R-5's ruled principle (ancestry
+validated before locking; the foreign account never enters the family block) + a deterministic
+NOWAIT-probe regression test; `test_budget_research_reports.py` green 3×.
+
+**Update 2 (session 2):** rendering units then exposed a SECOND residual, a money-path one:
+`test_t031_hcf_f1_receipts.py::test_hc2_incident_path_bills_discovered_pod_once_as_adjustments`
+PASSES at `825bf0f`, FAILS from `4f7da45` (the A2R-2 wave; `f5a2f6e` alone is import-broken —
+service.py references `reservation_request_hash` before 4f7da45 landed it). A2R-2 made
+`resolve_billing_recovery` link its reassignment charge to the lease-window reservation, whose
+root-lease fallback picks the very hold that already carries the janitor's attributed pod
+interval — posting a SECOND ADJUSTMENT for the same window on the closed hold (additive after
+settlement, A2R-4 → double-billed). Fixed by deduping on the already-attributed pod interval
+(`_OVERLAP_SQL` on the bucket's window): the audited reassignment records its resolution row but
+never posts a second charge for an interval already on the books. hcf f1+f3 (11), f2/f4/f5/r4 +
+t045 ingestion (45), recovery reconciliation (2) and the A-T10 recovery races (2) all green.
+
+**CLOSED.** Final verification at `868840c` (tracer in enforce mode throughout): unit/budget +
+tracer units 264; unit/qa 186; unit/rendering 521 (t031+t045 186 post-fix, the rest 335);
+integration/persistence 155; integration/v3 228 (A-T9 22); `make contracts-check` OK (107
+schemas); `make lint` clean. The transaction inventory and registry tables above are unchanged
+by session 2's two residual fixes (the recovery fix only skips a posting under the same lock
+sequence). The two fix1b items from the Codex check (`codex-check-a2-fix1.md`: the A2R-1
+per-Pod-guard residual and A2FIX1-M1 credits) stay with the operator's draft addendum — they
+are NOT part of this round.
 
 ## Findings table
 
@@ -36,22 +78,8 @@ contracts drift check, update the findings table + deviations, DONE marker.
 | A2R-12 | DONE | `2d7ee72` | the four probed gaps raise nowhere at d3d0891 (composite guard / LO-4 / schema-qualified / 7b within-family — 14 unit failures) | `28 passed` | `tests/unit/test_lock_tracer.py::test_lo3_composite_two_param_identity_checked_per_candidate`, `::test_lo4_nonwaiting_held_lock_counts_in_later_checks`, `::test_schema_qualified_tables_normalize`, `::test_lo1_7b_within_family_step_keys_envelope_last`, `::test_lo1_7b_descending_step_keys_refused` |
 | A2R-13 | DONE | `2d7ee72` | same-identity re-entrancy absent at d3d0891 (season-B amendment accepted; concrete-identity resolution missing — unit failures) | `28 passed` | `tests/unit/test_lock_tracer.py::test_sql_function_reentrancy_only_for_the_same_identity`, `::test_sql_function_call_resolves_concrete_identities`, `::test_sql_function_reentrant_for_the_callers_prelocked_rows`; `test_migrations.py::test_lo_c6_md_apply_cap_amendment_body_matches_registry` |
 | A2R-14 | DONE | `2d7ee72` | (hardening round; the two new races' pre-fix reds are the A2R-6 tracer reds above — the seam and the assertions ship together) | A-T10 `19 passed` | `test_budget_concurrency.py::test_verify_invoice_bucket_races_competing_ingestion_directly`, `::test_multi_bucket_verification_posts_real_charges_under_race` |
-| A2R-15 | TODO | | | | |
+| A2R-15 | DONE | `657fa03` (+residual `bc1d1c9`) | the six tests are GREEN on the plain `825bf0f` base (coverage finding — every guarded behaviour predates it; `6 passed` on `wip/a2-fix1-red-a15`); with the eight single-site production reverts at the base all five target tests go RED, each at its own removed protection: matrix `AssertionError: 'episode allowance exhausted' == 'step budget exhausted'`; multi-step two `Failed: DID NOT RAISE Conflict` (Σ bound + value matching); authority `Failed: DID NOT RAISE Unauthorized` (the no-op witness COMMITTED — proof it is otherwise-valid); wakeup `run_after != run_after_before` failed on identical timestamps; mismatched-scope `LockOrderViolation [LO-3]` from the tracer itself | A-T9 `22 passed`; research file `10 passed` ×3 | `test_budget_hierarchy.py::test_admission_matrix_four_distinct_refusals`, `::test_valid_multi_step_reduction_commits_and_bounds_hold`, `::test_amendment_authority_negatives_via_direct_sql`, `::test_mismatched_scope_decision_locks_nothing_and_is_refused` (probe inside the open tx), `::test_amendment_wakes_budget_jobs_and_replays` (run_after CHANGE), `::test_direct_sql_negatives_part_1` (jsonb float witness); residual: `tests/unit/budget/test_budget_research_reports.py::test_research_allocation_foreign_target_is_refused_without_being_locked` (red at `825bf0f`: `ServiceUnavailable: could not obtain lock on row in relation "budget_accounts"`) |
 | Minor 0034:167 | DONE | `2d7ee72` | the healthy direct-SQL witness refused by the new checks (`amendment_revision must equal the tip …`) until the witness advanced the counter | `19 passed` | `test_budget_hierarchy.py::test_amendment_guard_negatives_via_direct_sql` |
-| A2R-3 | TODO | | | | |
-| A2R-4 | TODO | | | | |
-| A2R-5 | TODO | | | | |
-| A2R-6 | TODO | | | | |
-| A2R-7 | TODO | | | | |
-| A2R-8 | TODO | | | | |
-| A2R-9 | TODO | | | | |
-| A2R-10 | TODO | | | | |
-| A2R-11 | TODO | | | | |
-| A2R-12 | TODO | | | | |
-| A2R-13 | TODO | | | | |
-| A2R-14 | TODO | | | | |
-| A2R-15 | TODO | | | | |
-| Minor 0034:167 | TODO | | | | |
 
 ## Corrected transaction inventory
 
@@ -123,6 +151,29 @@ rank-conformant (LOCK-ORDER v1.3):
 
 ## Deviations
 
-(none yet)
+1. **0034 re-edited in `2d7ee72`** (the Minor: a first amendment's `old_effective` is checked
+   against the base cap, `amendment_revision` against the tip — plus A2R-6's `ORDER BY`s).
+   Allowed by the brief; recorded here as D-1 was (session 1 shipped the edit but never added
+   this row). 0034 stays unmerged and is only ever applied to ephemeral test databases.
+2. **Residual fixed beyond A2R-15's letter (`bc1d1c9`)**: final verification exposed
+   `_allocate_research_cost` locking a foreign season's target account before the cross-season
+   refusal — the A2R-5 shape, and a flaky LO-1 under the v1.3 tracer whenever the stray season id
+   sorts first (`tests/unit/budget/test_budget_research_reports.py::…across_seasons…` failed at
+   HEAD before the fix). Fixed under A2R-5's ruled principle with a deterministic NOWAIT-probe
+   regression test; red on pristine `825bf0f`, green ×3 after.
+3. **A2R-15 reds are revert-based**: the brief demands a red on `825bf0f` per finding, but every
+   behaviour A2R-15 covers predates the base (the finding is missing coverage, not a code bug),
+   so the reds are the eight single-site production reverts on `wip/a2-fix1-red-a15` (the
+   A2R-14 pattern; each test fails exactly where its protection was removed). The scratch branch
+   and its three WIP commits are kept as evidence.
+4. **Second residual, money path (`868840c`)**: the A2R-2 wave regressed HC2 —
+   `resolve_billing_recovery` linked its reassignment charge to the lease-window reservation
+   whose root-lease fallback picks the hold already carrying the janitor's attributed interval,
+   double-billing the window (green at `825bf0f`, red from `4f7da45`; the existing
+   `test_hc2_incident_path_bills_discovered_pod_once_as_adjustments` is the oracle — no new test
+   needed). Fixed by interval dedupe: the resolution row is recorded, no second charge posts.
+5. **`f5a2f6e` is import-broken standalone**: its service.py imports `reservation_request_hash`,
+   which only lands in `4f7da45`. Hygiene note only — the series is green from `4f7da45` on; no
+   history rewrite (never amend).
 
 ---

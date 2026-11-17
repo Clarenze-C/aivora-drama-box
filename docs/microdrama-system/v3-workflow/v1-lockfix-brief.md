@@ -2,13 +2,16 @@
 
 Orchestrator: Opus, 17 Nov 2026. Normative: `LOCK-ORDER.md` **v1.3** §5 (the known-defects list)
 and §10 (rulings B-1, B-2). This package changes **lock order only**: no other behaviour, data or API
-changes. **Start only after `a2-fix1-REPORT.md` carries `A2 FIX1: ALL DONE`.** Your base is the branch HEAD
-at that point; record it in your report.
+changes. **Base: `2d7ee72`.** The orchestrator closed A2 fix round 1 there under the round budget,
+and A2R-15 went to a Mission Control card, so `a2-fix1-REPORT.md` will not carry a DONE marker. Do not
+work on A2R-15. Record the base in your report.
 
 ## Where
 
 Worktree `/root/AIVORA/drama-box/.scratch/a0d-gateway`, branch `feat/a0d-gateway`. Commit on top;
-never amend; never stage the `.venv` symlink. **If `v1-lockfix-REPORT.md` exists, resume from its
+never amend; never stage the `.venv` symlink. **Leave the uncommitted edit to
+`microdrama/tests/integration/v3/test_budget_hierarchy.py` untouched and unstaged.** It is the
+parked A2R-15 work. Stage your own paths by name and never use `git add -A` or `git commit -a`. **If `v1-lockfix-REPORT.md` exists, resume from its
 "Resume here".** Write that report early and update "Resume here" before every commit.
 
 ## The four defects (LOCK-ORDER §5)

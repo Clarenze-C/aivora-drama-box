@@ -133,11 +133,32 @@ Everything below this section is history. This section is the live state.
         log `scratchpad/keep/a2-fix1-rerun.log`).
       - The Codex check, effort high, of A2R-1..A2R-4 only. Brief:
         `v3-workflow/codex-a2-fix1-check-brief.md`; output: `codex-check-a2-fix1.md`.
+    - **Codex check (effort high), verdict OPEN** (`codex-check-a2-fix1.md`):
+      - A2R-2, A2R-3 and A2R-4 are closed.
+      - Still open, A2R-1 residual: ingestion never takes verification's per-Pod guard (451050),
+        so a new bucket can still cause a false `MISMATCHED`.
+      - New BLOCKING, A2FIX1-M1: unreserved `CREDIT` rows count as provider settled spend
+        (`reports.py:385`).
+      - Both are on the money path, so under the round budget they go to the operator.
+        Opus's recommendation is the Small draft `v3-workflow/a2-fix1b-addendum.md`, run as Part 0
+        of V1-LOCKFIX with no further Codex round.
+    - **Update, 22:55Z:** the stop never happened, so `a2-fix-chain` ran to completion at 19:09Z.
+      - **A2 fix1 ALL DONE at `868840c`:**
+        - A2R-15 done (`657fa03`).
+        - Two residuals fixed: `bc1d1c9`, a foreign research target locked before refusal;
+          `868840c`, a regression the A2R-2 fix introduced in the HC2 incident path, which billed
+          one window twice. The existing HC2 test is the oracle.
+      - **V1-LOCKFIX ALL DONE at `3b5cb33`:** K1 `0e234f3`, K1b `6f2e24e`, K2 `f067d41`,
+        K3 `5473171`. Registry entries K1, K1b, K2 and K3 removed.
+      - The operator approved the Codex check's two leftovers as **a Small fix with no Codex**:
+        `v3-workflow/a2-fix1b-brief.md`. It also cuts the slow caption test, which took 277 s
+        against its 300 s timeout even on the pre-A2 base.
+      - Queued behind SFW in unit `a2-fix1b-queued`. Unit `v1-lockfix-queued` is now a no-op: its
+        marker exists, so it exits when SFW clears.
     - **Next:**
-      1. V1-LOCKFIX (Small, GLM). It is queued behind SFW: SFW has priority for the GLM window,
-         and `sfw-v4:gate-a2-real3` is waiting for the same reset.
-      2. Opus verifies V1-LOCKFIX itself.
-      3. A fresh full gate on the final HEAD.
+      1. Opus verifies V1-LOCKFIX and the residuals at `3b5cb33`
+         (`scratchpad/keep/v1-lockfix-verify.log`), and later fix1b.
+      2. A fresh full gate on the final HEAD.
   - **After the A2 build:**
     1. Opus rules on the `pending-ruling` items and the W2 table, and re-runs the red/green lines.
     2. Codex review of the build.
