@@ -396,9 +396,7 @@ def test_setup_mutation_races_the_attach_stale_parent(world, db: Database, db_ds
 # --- A2 fix round 1: the production helper requires the approved binding inputs (A2R-10) ------------
 
 
-def test_story_lock_helper_requires_binding_inputs_and_cap_agreement(
-    world, db: Database
-) -> None:
+def test_story_lock_helper_requires_binding_inputs_and_cap_agreement(world, db: Database) -> None:
     """A2R-10: ``create_v3_episodes_in`` requires the approved decision's
     binding inputs (``binding_count`` is mandatory — the N2-10 count comparison
     can never be skipped) and refuses a ``CostPolicy`` whose episode cap
@@ -440,9 +438,7 @@ def test_story_lock_helper_requires_binding_inputs_and_cap_agreement(
             world.v3_tracks.create_v3_episodes_in(tx, season_id=season_id, count=2)
     with pytest.raises(TypeError):
         with db.transaction() as tx:
-            world.v3_tracks.create_v3_episodes_in(
-                tx, season_id=season_id, count=2, binding_count=2
-            )
+            world.v3_tracks.create_v3_episodes_in(tx, season_id=season_id, count=2, binding_count=2)
     # a CostPolicy that disagrees with the plan's base cap refuses: the season
     # aggregate is planned on 10M/episode while the episodes would open at 8M
     mismatched = policy_with_cap(8_000_000)
