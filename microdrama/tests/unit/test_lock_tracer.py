@@ -452,23 +452,26 @@ def test_sql_function_reentrant_for_the_callers_prelocked_rows() -> None:
 def test_classification_w1_and_k3_are_not_shadowed() -> None:
     # A2R-11: W1 matches ONLY the ruled V1 begin shape (a reservations FOR SHARE
     # hold beneath the 6a advisories); the publishing-rearm K3 shape — the same
-    # _lock_linked statement under provider_operations — classifies K3.
+    # lock_linked statement under provider_operations — is NOT W1. V1-LOCKFIX
+    # fixed K3 and removed its registry entry, so that shape now classifies as
+    # unclassified: enforce mode raises on it (the fixed rearm takes the 6a
+    # advisories before any 6c row, so nothing produces it any more).
     store = _Store("record")
     w1 = store.classify(
         "LO-1",
-        "provider_ops._lock_linked <- provider_ops.begin <- test_w1",
+        "provider_ops.lock_linked <- provider_ops.begin <- test_w1",
         "advisory:md-job",
         ["reservations key=r1 mode=SHARE waiting=true"],
     )
     k3 = store.classify(
         "LO-1",
-        "provider_ops._lock_linked <- provider_ops.resubmit_allowed <- "
+        "provider_ops.lock_linked <- provider_ops.resubmit_allowed <- "
         "service.PublishingService._rearm_absent <- test_k3",
         "advisory:md-job",
         ["provider_operations key=op1 mode=UPDATE waiting=true"],
     )
     assert w1 == "W1"
-    assert k3 == "K3"
+    assert k3 == "unclassified"
 
 
 def test_classification_w2_function_level_only() -> None:

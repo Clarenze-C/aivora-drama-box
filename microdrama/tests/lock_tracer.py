@@ -32,9 +32,10 @@ Modes (env ``MD_LOCK_TRACER``, read at install time):
                  ``LockOrderViolation`` out of the statement, naming the
                  transaction (caller path), the held set and the statement.
 
-The REGISTRY maps classifications (C1..C8, W1..W3, K1, K2, ``pending-ruling``) to
-caller-path signatures. Known defects (K1/K2) and pending rulings never raise,
-and are never marked safe.
+The REGISTRY maps classifications (W1..W3; the C1..C3 and K1/K1b/K2/K3 baseline and
+known-defect entries were removed with their violating sequences, by the A2 build and
+V1-LOCKFIX) to caller-path signatures. Waivers never raise and are never marked safe;
+every other violation raises in enforce mode.
 """
 
 from __future__ import annotations
@@ -858,13 +859,14 @@ class LockOrderViolation(AssertionError):
     """A LOCK-ORDER rule breach the REGISTRY does not cover (enforce mode)."""
 
 
-# --- the registry (LOCK-ORDER §5 waivers + known defects; v1.3) ----------------------------------
+# --- the registry (LOCK-ORDER §5 waivers; v1.3 + V1-LOCKFIX) -------------------------------------
 # Each entry matches the precise ruled path AND the violation shape: the rule,
 # the offending lock target, and (where the ruling names it) a required shape
 # of the held set (A2R-11). Caller patterns are substrings of the full
-# "inner <- outer" path. W1..W3 are waivers; K1/K1b/K2/K3 are known defects
-# (V1-LOCKFIX owns the fixes; never safe). Classifications cite LOCK-ORDER §5
-# and the A2 build report's bootstrap table (the evidence).
+# "inner <- outer" path. W1..W3 are waivers. The K1/K1b/K2/K3 known defects
+# were fixed and their entries removed by V1-LOCKFIX (see the registry tail).
+# Classifications cite LOCK-ORDER §5 and the A2 build report's bootstrap
+# table (the evidence).
 
 REGISTRY: dict[str, dict[str, Any]] = {
     # "classification-id": {
@@ -899,49 +901,21 @@ REGISTRY: dict[str, dict[str, Any]] = {
         "targets": None,
         "held_any": None,
     },
-    "K1": {
-        # LOCK-ORDER §5 K1: episodes → seasons (create_lock vs _claim_episode)
-        "callers": [
-            "identity_lock.IdentityLocks.create_lock",
-            "service.StoryService._claim_episode",
-        ],
-        "rules": {"LO-1"},
-        "targets": {"seasons"},
-        "held_any": None,
-    },
-    "K1b": {
-        # §10 B-1: ReferencesService._claim — K1's shape at a call site K1 does
-        # not name (renamed from pending-ruling:NEW-1 by the B-1 ruling)
-        "callers": ["service.ReferencesService._claim"],
-        "rules": {"LO-1"},
-        "targets": {"seasons"},
-        "held_any": None,
-    },
-    "K2": {
-        # LOCK-ORDER §5 K2: platform_posts before the episode (publishing)
-        "callers": [
-            "service.PublishingService._mark_publishing",
-            "service.PublishingService._maybe_complete_episode",
-        ],
-        "rules": {"LO-1"},
-        "targets": {"episodes"},
-        "held_any": None,
-    },
-    "K3": {
-        # §10 B-2: PublishingService._rearm_absent → resubmit_allowed takes the
-        # 6a advisories while provider_operations (6c) is held — 6a after 6c
-        # (renamed from pending-ruling:NEW-2 by the B-2 ruling). The held-shape
-        # requirement keeps W1 from shadowing this classification.
-        "callers": ["service.PublishingService._rearm_absent"],
-        "rules": {"LO-1"},
-        "targets": {"advisory:md-job", "advisory:md-reservation"},
-        "held_any": [("provider_operations", None)],
-    },
     # The C1/C2/C3 baseline classifications of the bootstrap were removed by the
     # A2 P4 fix commit together with the violating sequences (LOCK-ORDER §5's
     # "existing inversions the A2 build fixes"): the sites now raise again if a
     # regression reintroduces the old order. Their evidence lives in the A2
     # build report's bootstrap table.
+    #
+    # The K1/K1b/K2/K3 known-defect entries were removed by V1-LOCKFIX together
+    # with the violating orders (season before any episode row in
+    # IdentityLocks.create_lock / StoryService._claim_episode /
+    # ReviewService._gate2_action / ReferencesService._claim; episode before its
+    # platform_posts row in the publishing submit/poll/reconcile outcome
+    # transactions; the 6a advisories before any 6c row in _rearm_absent): the
+    # sites raise again on any regression. Their evidence and race tests live in
+    # v1-lockfix-REPORT.md and tests/unit/references/test_lock_order_races.py +
+    # tests/unit/publishing/test_publishing_lock_races.py.
 }
 
 
