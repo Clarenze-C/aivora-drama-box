@@ -162,6 +162,16 @@ class PublishingService:
             raise NotFound(f"platform post {post_id} not found")
         return row
 
+    def _lock_episode_then_post(self, tx: Tx, episode_id: UUID, post_id: UUID) -> dict[str, Any]:
+        """K2 (LOCK-ORDER v1.3 §5): the episode row precedes its platform_posts
+        row (rank 4). The submit / poll / reconcile outcome transactions take the
+        episode FIRST, then the post — the old post-first order inverted against
+        every episode-first writer on the same episode. A missing episode row
+        locks nothing (each caller keeps its own typed tolerance downstream);
+        the episode id is immutable on the post row the caller already read."""
+        tx.fetchone("SELECT id FROM episodes WHERE id = %s FOR UPDATE", (episode_id,))
+        return self._lock_post(tx, post_id)
+
     def _package_row(self, tx: Tx, package_id: UUID) -> dict[str, Any]:
         row = tx.fetchone("SELECT * FROM release_packages WHERE id = %s", (package_id,))
         if row is None:
@@ -334,9 +344,9 @@ class PublishingService:
         except NeedsReconciliation:
             return self._record_needs_reconciliation(row, now=now)
 
-        # Phase 3: the outcome transaction.
+        # Phase 3: the outcome transaction (K2: the episode row precedes the post).
         with self._db.transaction() as tx:
-            fresh = self._lock_post(tx, row["id"])
+            fresh = self._lock_episode_then_post(tx, row["episode_id"], row["id"])
             return self._record_submit_result(tx, fresh, result, now=now)
 
     def _validate_and_begin(
@@ -815,7 +825,10 @@ class PublishingService:
         if result.state is ReleaseState.PUBLISHED_VERIFIED:
             readback = self._adapter(platform).readback(row["account_ref"], external_id)
         with self._db.transaction() as tx:
-            fresh = self._lock_post(tx, post_id)
+            # K2 (LOCK-ORDER v1.3 §5): the episode row precedes the post in the
+            # outcome transaction — _maybe_complete_episode re-locks the episode
+            # as a re-entrant no-op once it is held here first.
+            fresh = self._lock_episode_then_post(tx, row["episode_id"], post_id)
             if result.state is ReleaseState.PROCESSING:
                 return self._move(tx, fresh, [ReleaseState.PROCESSING], {}, now=now)
             if result.state is ReleaseState.PUBLISHED_VERIFIED:
@@ -981,7 +994,10 @@ class PublishingService:
         ):
             readback = self._verify(row, command, outcome.result)
         with self._db.transaction() as tx:
-            fresh = self._lock_post(tx, post_id)
+            # K2 (LOCK-ORDER v1.3 §5): the episode row precedes the post in the
+            # outcome transaction — _apply_verification and _maybe_complete_episode
+            # re-lock the episode as re-entrant no-ops once it is held here first.
+            fresh = self._lock_episode_then_post(tx, row["episode_id"], post_id)
             if outcome.found and outcome.result is not None:
                 return self._adopt_found(tx, fresh, command, outcome.result, readback, now=now)
             return self._rearm_absent(tx, fresh, now=now)
