@@ -1039,6 +1039,12 @@ class PublishingService:
         op_row = self._operation_row(tx, row)
         if op_row is None:
             raise Conflict("slot has no provider operation to reconcile")
+        # K3 (LOCK-ORDER v1.3 §5, §10 B-2): plan-first. The job's and reservation's
+        # 6a advisories are derived from the post's operation and taken BEFORE any
+        # 6c provider_operations row (record_result's row lock below), so rearm
+        # cannot invert against begin (6a -> 6c) on the same job.
+        # resubmit_allowed's own lock_linked is then a re-entrant no-op.
+        provider_ops.lock_linked(tx, op_row["job_id"], op_row["reservation_id"])
         self._finish_operation(tx, row, state="NOT_FOUND", now=now, force_state=True)
         provider_ops.resubmit_allowed(
             tx,

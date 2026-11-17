@@ -151,12 +151,18 @@ _IN_FLIGHT_VALUES = [
 ]
 
 
-def _lock_linked(tx: Tx, job_id: UUID, reservation_id: UUID | None) -> None:
+def lock_linked(tx: Tx, job_id: UUID, reservation_id: UUID | None) -> None:
     """Serialise operation starts per job, then per reservation (always in this order).
 
     Transaction-level advisory locks: two begins (or a begin and a resubmit) on the same job or the
     same reservation cannot both pass the in-flight check before either has committed. The
     reservation row lock taken by begin (shared) still serialises it with budget release.
+
+    K3 (LOCK-ORDER v1.3 §5, §10 B-2): this is the 6a plan. A transaction that will
+    touch a 6c provider_operations row for this job takes these advisories FIRST
+    (publishing's ``_rearm_absent`` calls this before ``record_result``);
+    ``begin`` and ``resubmit_allowed`` call it themselves, where re-taking a key
+    the caller already holds is a re-entrant no-op.
     """
     tx.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"md-job:{job_id}",))
     if reservation_id is not None:
@@ -252,7 +258,7 @@ def begin(
                 job_id=str(job_id),
             )
 
-    _lock_linked(tx, job_id, reservation_id)
+    lock_linked(tx, job_id, reservation_id)
     existing = tx.fetchone(
         "SELECT * FROM provider_operations WHERE provider = %s AND client_token = %s",
         (provider, client_token),
@@ -423,7 +429,7 @@ def resubmit_allowed(
     )
     if peek is None:
         raise NotFound(f"provider operation {operation_id} not found")
-    _lock_linked(tx, peek["job_id"], peek["reservation_id"])
+    lock_linked(tx, peek["job_id"], peek["reservation_id"])
     row = _lock(tx, operation_id)
     current = ProviderOperationState(row["state"])
     if current is ProviderOperationState.REFUSED_PRELAUNCH:
@@ -473,6 +479,7 @@ __all__ = [
     "ALLOWED_MOVES",
     "begin",
     "load",
+    "lock_linked",
     "needs_reconcile",
     "record_result",
     "resubmit_allowed",

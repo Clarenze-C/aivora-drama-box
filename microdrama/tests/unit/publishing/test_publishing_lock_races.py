@@ -134,6 +134,25 @@ class Racers:
                 assert not _is_deadlock_or_timeout(value), (name, value)
 
 
+def _ambiguous(world: PublishingWorld) -> tuple[Any, Any]:
+    """An approved episode with one submitted-ambiguous slot (op UNKNOWN)."""
+    from microdrama.contracts.enums import Platform
+    from microdrama.testing.fakes.publishing import PublishScenario
+
+    season_id, episode_id, package, approval = world.approved_episode()
+    world.adapters[Platform.YOUTUBE].queue_scenarios(PublishScenario.TIMEOUT_NOT_CREATED)
+    world.schedule(episode_id)
+    command = world.command(package.release_scope[0], package=package, approval_event_id=approval)
+    job_id = world.submit_job(command)
+    updated = world.service.submit_slot(command, job_id=job_id)
+    assert updated["state"] == "NEEDS_RECONCILIATION"
+    post_id = world.row("SELECT id FROM platform_posts WHERE episode_id = %s", (episode_id,))["id"]
+    op_id = world.row("SELECT provider_operation_id FROM platform_posts WHERE id = %s", (post_id,))[
+        "provider_operation_id"
+    ]
+    return post_id, op_id
+
+
 def _submitted_processing(world: PublishingWorld) -> tuple[Any, Any]:
     """An approved episode whose required slot sits in PROCESSING: the NEXT poll
     is the one whose outcome transaction completes the episode (K2's side A)."""
@@ -177,3 +196,28 @@ def test_k2_poll_outcome_races_episode_first_writer_without_deadlock(
     assert not isinstance(racers.results["poll"], MicrodramaError), racers.results
     assert racers.results["poll"]["state"] == "PUBLISHED_VERIFIED"
     assert world.episode_state(episode_id) == "PUBLISHED_VERIFIED"
+
+
+def test_k3_rearm_races_advisory_first_resubmit_without_deadlock(
+    world: PublishingWorld, db: Database
+) -> None:
+    post_id, op_id = _ambiguous(world)
+
+    def advisory_first_resubmit() -> None:
+        from microdrama.core import provider_ops
+
+        with world.db.transaction() as tx:
+            provider_ops.resubmit_allowed(tx, op_id, now=world.clock.now())
+
+    racers = Racers(
+        rearm=lambda: world.service.reconcile_slot(post_id),
+        resubmit=advisory_first_resubmit,
+    )
+    with db.transaction() as tx:
+        tx.fetchone("SELECT * FROM provider_operations WHERE id = %s FOR UPDATE", (op_id,))
+        racers.start("rearm")
+        assert _wait_for_blocked(db, at_least=1), "the rearm never reached the operation row"
+        racers.start("resubmit")
+        assert _wait_for_blocked(db, at_least=2), "the resubmit never queued on the operation"
+    racers.join()
+    racers.assert_no_deadlock()
