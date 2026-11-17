@@ -154,6 +154,42 @@ def _ceil_seconds(delta: timedelta) -> int:
     return max(1, -(-microseconds // 1_000_000))
 
 
+def _plan_billing_advisories(tx: Tx, plan: list[tuple[int, str]]) -> None:
+    """Take one sorted LO-2 block of billing advisory keys (A2 §8.2, C1/C2 fix).
+
+    Every 6b key the transaction may need — before its first 6c row or rank-7
+    lock; later acquisitions of the same keys are re-entrant no-ops.
+    """
+    for seed, key in sorted(plan, key=lambda item: (_SEED_TO_6B_ORDER[item[0]], item[1])):
+        tx.fetchval(f"SELECT pg_advisory_xact_lock(hashtextextended(%s, {seed}))", (key,))
+
+
+_SEED_TO_6B_ORDER = {451045: 0, 451046: 1, 451047: 2, 451048: 3, 451049: 4, 451050: 5, 451051: 6}
+
+
+def _lock_budget_mutexes_for_episodes(tx: Tx, episode_ids) -> None:
+    """Pre-lock every involved v3 season's budget mutex (7a, season_id order).
+
+    A2 §8.2 cross-season ordering (N2R2-4/N2-5): an ingestion/verification batch
+    whose buckets map to episodes of several seasons takes ALL required mutexes
+    in season_id order before any season's 7b locks. V1 seasons have no mutex row
+    and are skipped (no acquisition, no observable change for V1 batches).
+    """
+    episodes = sorted({str(episode_id) for episode_id in episode_ids})
+    if not episodes:
+        return
+    rows = tx.fetchall(
+        "SELECT DISTINCT s.id FROM episodes e JOIN seasons s ON s.id = e.season_id "
+        "WHERE e.id = ANY(%s) AND s.workflow_version = 'v3'",
+        (episodes,),
+    )
+    for row in sorted(rows, key=lambda r: str(r["id"])):
+        tx.fetchone(
+            "SELECT 1 FROM season_budget_mutex WHERE season_id = %s FOR UPDATE",
+            (row["id"],),
+        )
+
+
 class BillingRepository:
     """Append-only persistence for canonical 2.13 billing records."""
 
@@ -251,11 +287,56 @@ class BillingRepository:
         *,
         verified_finality: bool = False,
     ) -> None:
-        """The ingest core, inside a caller-owned transaction (R5 composes it)."""
+        """The ingest core, inside a caller-owned transaction (R5 composes it).
+
+        A2 (LOCK-ORDER §8.2, C1 fix): the transaction plans EVERY billing advisory
+        key it may need — 451045 (the query), 451046 (each bucket identity),
+        451047 (each allocation) — as one sorted block before its first 6c row or
+        rank-7 lock, and pre-locks every involved season's budget mutex (7a,
+        season_id order); the bucket loop reuses the plan (re-entrant
+        acquisitions) and never takes a new 6b key below a held rank-7 lock.
+        Derived allocations are computed from an unlocked prior read so their
+        keys join the plan; the locked prior read below stays the validation
+        authority.
+        """
+        plan: list[tuple[int, str]] = [(451045, str(query.query_id))]
+        plan.extend((451046, bucket.bucket_identity_sha256) for bucket in buckets)
+        planned: dict[Any, list[RunpodBillingAllocation]] = {}
+        for bucket in buckets:
+            bucket_allocations = [
+                a for a in allocations if a.bucket_observation_id == bucket.observation_id
+            ]
+            if not bucket_allocations and bucket.finality_state in (
+                BillingFinalityState.ALLOCATED_PROVIDER_REPORTED,
+                BillingFinalityState.INVOICE_VERIFIED,
+            ):
+                prior_plain = tx.fetchone(
+                    "SELECT payload FROM runpod_billing_buckets "
+                    "WHERE bucket_identity_sha256=%s ORDER BY revision DESC LIMIT 1",
+                    (bucket.bucket_identity_sha256,),
+                )
+                prior_plain_model = (
+                    RunpodBillingBucketObservation.model_validate(prior_plain["payload"])
+                    if prior_plain is not None
+                    else None
+                )
+                bucket_allocations = self.derive_allocations(tx, bucket, prior_plain_model)
+            planned[bucket.observation_id] = bucket_allocations
+            plan.extend((451047, str(a.allocation_id)) for a in bucket_allocations)
+        _plan_billing_advisories(tx, plan)
+        _lock_budget_mutexes_for_episodes(
+            tx,
+            [
+                a.owner_id
+                for allocs in planned.values()
+                for a in allocs
+                if a.owner_kind == "EPISODE"
+            ],
+        )
         tx.fetchval(
             "SELECT pg_advisory_xact_lock(hashtextextended(%s, 451045))",
             (str(query.query_id),),
-        )
+        )  # re-entrant under the plan
         existing_query = tx.fetchone(
             "SELECT payload FROM runpod_billing_queries WHERE query_id=%s FOR UPDATE",
             (query.query_id,),
@@ -316,14 +397,7 @@ class BillingRepository:
                 RunpodBillingBucketObservation.model_validate(prior["payload"]) if prior else None
             )
             validate_runpod_billing_revision(prior_model, bucket)
-            bucket_allocations = [
-                a for a in allocations if a.bucket_observation_id == bucket.observation_id
-            ]
-            if not bucket_allocations and bucket.finality_state in (
-                BillingFinalityState.ALLOCATED_PROVIDER_REPORTED,
-                BillingFinalityState.INVOICE_VERIFIED,
-            ):
-                bucket_allocations = self.derive_allocations(tx, bucket, prior_model)
+            bucket_allocations = planned[bucket.observation_id]  # planned above the locks
             validate_runpod_billing_allocations(bucket, bucket_allocations, prior=prior_model)
             tx.execute(
                 "INSERT INTO runpod_billing_buckets (observation_id,bucket_identity_sha256,revision,prior_observation_id,query_id,provider_account_ref,pod_id,bucket_start,bucket_end,bucket_size_seconds,raw_response_sha256,observed_at,currency,total_amount_micro_usd,gpu_amount_micro_usd,cpu_amount_micro_usd,disk_amount_micro_usd,finality_state,invoice_verification_id,payload) "
@@ -410,9 +484,24 @@ class BillingRepository:
         validate_billing_invoice_verification(bucket, verification)
 
         def operation(tx: Tx) -> None:
+            # LO-C3 fix (LOCK-ORDER §3/§8.2): the bucket row is guarded — its
+            # 451046 (and the finalization's 451048) are planned BEFORE the row
+            # lock, so the guard is always held by the acquirer.
+            _plan_billing_advisories(
+                tx,
+                [
+                    (451046, bucket.bucket_identity_sha256),
+                    # the finalization guard keys on the bucket OBSERVATION (the
+                    # row record_provider_invoice_verification locks under it)
+                    (451048, str(bucket.observation_id)),
+                ],
+            )
             row = tx.fetchone(
-                "SELECT payload FROM runpod_billing_buckets WHERE observation_id=%s FOR UPDATE",
-                (bucket.observation_id,),
+                # locked by bucket identity (the 451046 guard's key domain); the
+                # payload comparison below still pins the exact observation
+                "SELECT payload FROM runpod_billing_buckets "
+                "WHERE bucket_identity_sha256=%s ORDER BY revision DESC LIMIT 1 FOR UPDATE",
+                (bucket.bucket_identity_sha256,),
             )
             if (
                 row is None
@@ -492,9 +581,83 @@ class BillingRepository:
             )
 
         def operation(tx: Tx) -> InvoicePeriodResult:
-            tx.fetchval(
-                "SELECT pg_advisory_xact_lock(hashtextextended(%s, 451050))",
-                (f"{provider_account_ref}:{pod_id}",),
+            # A2 (N2R4-2, LOCK-ORDER §6): the FULL advisory plan — 451045 (every
+            # synthetic query) → 451046 (every bucket) → 451047 (every allocation
+            # the inner reconciliation may post) → 451048 (every finalization) →
+            # 451050 (the period key, LAST in the block) — and every involved
+            # season's budget mutex come FIRST, at the outermost boundary, before
+            # the evidence reads, the insert and the MATCHED loop; the loop and
+            # its inner ingest/reconcile calls then reuse the plan (re-entrant
+            # acquisitions only).
+            period_rows = tx.fetchall(
+                "SELECT DISTINCT ON (bucket_identity_sha256) * FROM runpod_billing_buckets "
+                "WHERE provider_account_ref=%s AND pod_id=%s AND bucket_start < %s "
+                "AND bucket_end > %s ORDER BY bucket_identity_sha256, revision DESC",
+                (provider_account_ref, pod_id, period_end, period_start),
+            )
+            evidence_id = uuid4()
+            prior_allocation_rows = {
+                row["observation_id"]: tx.fetchall(
+                    "SELECT component, owner_id FROM runpod_billing_allocations "
+                    "WHERE bucket_observation_id=%s",
+                    (row["observation_id"],),
+                )
+                for row in period_rows
+            }
+            billing_plan: list[tuple[int, str]] = [
+                (
+                    451045,
+                    str(
+                        uuid5(
+                            NAMESPACE_URL,
+                            f"runpod-period-query:{evidence_id}:{row['bucket_identity_sha256']}",
+                        )
+                    ),
+                )
+                for row in period_rows
+            ]
+            billing_plan += [(451046, row["bucket_identity_sha256"]) for row in period_rows]
+            for row in period_rows:
+                for prior_allocation in prior_allocation_rows[row["observation_id"]]:
+                    billing_plan.append(
+                        (
+                            451047,
+                            str(
+                                uuid5(
+                                    NAMESPACE_URL,
+                                    f"runpod-period-alloc:{evidence_id}:"
+                                    f"{row['bucket_identity_sha256']}:"
+                                    f"{prior_allocation['component']}:"
+                                    f"{prior_allocation['owner_id']}",
+                                )
+                            ),
+                        )
+                    )
+            billing_plan += [
+                (
+                    451048,
+                    # the finalization guard keys on the VERIFIED observation id
+                    # (runpod-verified:{evidence_id}:{bucket}) — the observation
+                    # whose finalization row the inner call locks under it
+                    str(
+                        uuid5(
+                            NAMESPACE_URL,
+                            f"runpod-verified:{evidence_id}:{row['bucket_identity_sha256']}",
+                        )
+                    ),
+                )
+                for row in period_rows
+            ]
+            billing_plan.append((451050, f"{provider_account_ref}:{pod_id}"))
+            _plan_billing_advisories(tx, billing_plan)
+            _lock_budget_mutexes_for_episodes(
+                tx,
+                [
+                    prior_allocation["owner_id"]
+                    for allocations in prior_allocation_rows.values()
+                    for prior_allocation in allocations
+                    if prior_allocation["owner_id"] != "recovery_pool"
+                ],
             )
             existing = tx.fetchone(
                 "SELECT * FROM runpod_billing_period_evidence WHERE provider_account_ref=%s "
@@ -600,12 +763,7 @@ class BillingRepository:
                 raise Conflict(
                     "the period still contains skipped-open buckets; retry once they settle"
                 )
-            rows = tx.fetchall(
-                "SELECT DISTINCT ON (bucket_identity_sha256) * FROM runpod_billing_buckets "
-                "WHERE provider_account_ref=%s AND pod_id=%s AND bucket_start < %s "
-                "AND bucket_end > %s ORDER BY bucket_identity_sha256, revision DESC",
-                (provider_account_ref, pod_id, period_end, period_start),
-            )
+            rows = period_rows  # fetched once above, under the plan's serialization
             # T045-FIX A-N4: a bucket that straddles a period edge must refuse the
             # verification even when aligned buckets exist at both edges — its amount
             # is not this period's.
@@ -637,7 +795,10 @@ class BillingRepository:
                 if matched_zero
                 else "MISMATCHED"
             )
-            evidence_id = uuid4()
+            # The N2R4-2 plan was taken at the top of this operation (see
+            # above): everything below — the evidence insert, the MATCHED loop
+            # and its inner ingest/reconcile calls — reuses it (re-entrant
+            # acquisitions only).
             tx.execute(
                 "INSERT INTO runpod_billing_period_evidence (period_evidence_id,"
                 "provider_account_ref,pod_id,period_start,period_end,amount_micro_usd,currency,"
@@ -735,6 +896,33 @@ class BillingRepository:
             invoice_verification_id=verification_id,
         )
         verified = RunpodBillingBucketObservation.model_validate(verified_payload)
+        # A2 (N2R4-2): the verified revision carries EXPLICIT zero-delta
+        # allocations with deterministic ids — every 451047 key the inner
+        # reconciliation may touch is plannable by verify_invoice_period's
+        # up-front plan, and nothing new is acquired below held rank-7 locks.
+        verified_allocations = [
+            RunpodBillingAllocation(
+                allocation_id=uuid5(
+                    NAMESPACE_URL,
+                    f"runpod-period-alloc:{evidence_id}:"
+                    f"{verified.bucket_identity_sha256}:{row['component']}:{row['owner_id']}",
+                ),
+                bucket_identity_sha256=verified.bucket_identity_sha256,
+                bucket_observation_id=verified.observation_id,
+                bucket_revision=verified.revision,
+                component=row["component"],
+                owner_kind="RECOVERY" if row["owner_id"] == "recovery_pool" else "EPISODE",
+                owner_id=row["owner_id"],
+                allocation_basis=row["allocation_basis"],
+                delta_micro_usd=0,
+                allocated_at=observed_at,
+            )
+            for row in tx.fetchall(
+                "SELECT component, owner_id, allocation_basis FROM runpod_billing_allocations "
+                "WHERE bucket_observation_id=%s",
+                (prior.observation_id,),
+            )
+        ]
         query = RunpodBillingQueryObservation(
             query_id=verified.query_id,
             provider_account_ref=provider_account_ref,
@@ -750,7 +938,9 @@ class BillingRepository:
             result_state=BillingQueryState.BUCKETS,
             bucket_observation_ids=[verified.observation_id],
         )
-        self._ingest_in_transaction(tx, query, [verified], [], [], verified_finality=True)
+        self._ingest_in_transaction(
+            tx, query, [verified], [], verified_allocations, verified_finality=True
+        )
         verification = BillingInvoiceVerification(
             verification_id=verification_id,
             provider_account_ref=provider_account_ref,
@@ -1326,7 +1516,29 @@ def settle_billed_lease(db: Database, budget: Any, *, lease_id: UUID, context: s
             raise NotFound(
                 "lease reservation not found", reservation_id=str(lease["reservation_id"])
             )
-        tx.execute("SELECT 1 FROM budget_accounts WHERE id=%s FOR UPDATE", (account_id,))
+        # A2 (C3 fix, §8.2): the full §6-#7 chain (mutex → SEASON → child →
+        # step → categories) precedes the reservation row, so this transaction
+        # and the record_usage post below share one conforming order — the
+        # helper's inner acquisitions become re-entrant no-ops. A no-op chain
+        # prefix for V1 seasons (no mutex row, no step).
+        from microdrama.budget.ledger import (
+            PRODUCTION_STEP_KEYS,
+            lock_account,
+            lock_budget_hierarchy,
+            lock_categories,
+            lock_envelope,
+            lock_step,
+        )
+
+        lock_budget_hierarchy(tx, account_id)
+        settle_account = lock_account(tx, account_id)
+        step_hint = tx.fetchval(
+            "SELECT step_key FROM reservations WHERE id = %s", (lease["reservation_id"],)
+        )
+        settle_step = lock_step(tx, settle_account.season_id, step_hint) if step_hint else None
+        if settle_step is not None and settle_step.step_key in PRODUCTION_STEP_KEYS:
+            lock_envelope(tx, settle_account.season_id)
+        lock_categories(tx, account_id)
         tx.execute("SELECT 1 FROM reservations WHERE id=%s FOR UPDATE", (lease["reservation_id"],))
         settled_state = tx.fetchone(
             "SELECT state, settled_micro_usd FROM reservations WHERE id=%s",
@@ -1396,6 +1608,7 @@ def settle_billed_lease(db: Database, budget: Any, *, lease_id: UUID, context: s
             interval_end=None,
             observed_at=lease["updated_at"],
             provenance=Provenance.LIVE_PROVIDER,
+            step_key=step_hint,
         )
         result = budget.record_usage_in_transaction(tx, receipt)
         if not result.replayed and pod_posted > invoice_sum:

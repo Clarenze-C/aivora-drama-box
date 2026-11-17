@@ -22,6 +22,61 @@ from microdrama.core.v3_gates import GateBinding, GateHandlerRegistry, V3Decisio
 from microdrama.persistence.db import Database, Tx, insert_row
 from microdrama.testing.seed import season_scope, seed_episode
 
+
+def _seed_a2_budget_scaffold(tx: Tx, season_id: UUID) -> UUID:
+    """A2: the budget scaffold the real v3 flow guarantees (create_v3_season +
+    STORY LOCK), for gate tests that seed seasons directly: the budget mutex,
+    the SEASON aggregate (zero counters, seven zero category rows) and the
+    production steps. Every EPISODE account of the season is parented to it."""
+    from microdrama.contracts.enums import BudgetCategory
+
+    tx.execute(
+        "INSERT INTO season_budget_mutex (season_id) VALUES (%s) "
+        "ON CONFLICT (season_id) DO NOTHING",
+        (season_id,),
+    )
+    season_account = uuid.uuid4()
+    insert_row(
+        tx,
+        "budget_accounts",
+        {
+            "id": season_account,
+            "scope_kind": "SEASON",
+            "season_id": season_id,
+            "cap_micro_usd": 100_000_000,
+        },
+    )
+    for category in BudgetCategory:
+        insert_row(
+            tx,
+            "budget_category_allocations",
+            {
+                "account_id": season_account,
+                "category": category.value,
+                "allocated_micro_usd": 0,
+            },
+        )
+    for step_key, cap in (
+        ("step_05", 10_000_000),
+        ("step_06", 10_000_000),
+        ("step_07", 10_000_000),
+        ("step_08", 10_000_000),
+        ("step_09", 10_000_000),
+        ("episode_production", 100_000_000),
+    ):
+        tx.execute(
+            "INSERT INTO budget_steps (season_id, step_key, cap_micro_usd) "
+            "VALUES (%s, %s, %s) ON CONFLICT (season_id, step_key) DO NOTHING",
+            (season_id, step_key, cap),
+        )
+    tx.execute(
+        "UPDATE budget_accounts SET parent_account_id = %s "
+        "WHERE season_id = %s AND scope_kind = 'EPISODE' AND parent_account_id IS NULL",
+        (season_account, season_id),
+    )
+    return season_account
+
+
 pytestmark = pytest.mark.db
 
 _UNIT_ID = UUID("99999999-8888-7777-6666-555555555555")
@@ -115,6 +170,7 @@ def _seed(db: Database, world) -> dict:
                 "release_state": "NOT_SCHEDULED",
             },
         )
+        _seed_a2_budget_scaffold(tx, season_id)
         activation_id = world.v3_tracks.open_gate(
             tx,
             gate=GateType.STORY_LOCK,
@@ -384,6 +440,7 @@ def _seed_v3_episode_scope(db: Database, world, *, season_id=None):
                     "release_state": "NOT_SCHEDULED",
                 },
             )
+            _seed_a2_budget_scaffold(tx, sid)
         episode_id = seed_episode(tx, sid)
         insert_row(
             tx,
@@ -425,6 +482,15 @@ def _seed_lease(
                     "cap_micro_usd": 10_000_000,
                 },
             )
+            # A2: parent the raw-seeded episode account to the season's aggregate
+            # (the scaffold created it) so the hierarchy never sees it detached.
+            tx.execute(
+                "UPDATE budget_accounts SET parent_account_id = sa.id "
+                "FROM budget_accounts sa WHERE budget_accounts.id = %s "
+                "AND sa.season_id = %s AND sa.scope_kind = 'SEASON' "
+                "AND budget_accounts.parent_account_id IS NULL",
+                (account_id, season_id),
+            )
         reservation_id = uuid.uuid4()
         insert_row(
             tx,
@@ -444,6 +510,7 @@ def _seed_lease(
                 "reserved_micro_usd": 1,
                 "state": "ACTIVE",
                 "expires_at": datetime.now(UTC),
+                "step_key": "step_05",  # A2/0033: a v3 reservation names its step
             },
         )
         lease_id = uuid.uuid4()
@@ -920,6 +987,7 @@ def test_a1v2_transfer_takes_the_destination_track_before_the_old_lease(
                 "release_state": "NOT_SCHEDULED",
             },
         )
+        _season_account = _seed_a2_budget_scaffold(tx, season_id)
         from microdrama.testing.seed import seed_episode
 
         source_id = seed_episode(tx, season_id, number=1)
@@ -936,10 +1004,18 @@ def test_a1v2_transfer_takes_the_destination_track_before_the_old_lease(
                 },
             )
         world.budget.open_episode_account(
-            tx, season_id=season_id, episode_id=source_id, policy=CostPolicy()
+            tx,
+            season_id=season_id,
+            episode_id=source_id,
+            policy=CostPolicy(),
+            parent_account_id=_season_account,
         )
         world.budget.open_episode_account(
-            tx, season_id=season_id, episode_id=dest_id, policy=CostPolicy()
+            tx,
+            season_id=season_id,
+            episode_id=dest_id,
+            policy=CostPolicy(),
+            parent_account_id=_season_account,
         )
     handle = world.leases.claim(
         PodLeaseClaimRequest(
@@ -1044,6 +1120,7 @@ def _seed_extension_scope(db: Database, world):
                 "release_state": "NOT_SCHEDULED",
             },
         )
+        _seed_a2_budget_scaffold(tx, season_id)
         episodes = {number: seed_episode(tx, season_id, number=number) for number in (1, 2, 3, 4)}
         for episode_id in episodes.values():
             insert_row(

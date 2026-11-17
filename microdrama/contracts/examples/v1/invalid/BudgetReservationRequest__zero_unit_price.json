@@ -29,5 +29,6 @@
   "scope_kind": "EPISODE",
   "season_id": null,
   "semantic_key": "render.shot:ep1:sh1:attempt1",
+  "step_key": null,
   "worst_case_micro_usd": 150000
 }

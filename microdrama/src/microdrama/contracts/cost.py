@@ -158,6 +158,11 @@ class BudgetReservationRequest(VersionedPayload):
         description="Only production GPU/recovery/storage shutdown or cleanup may draw on the "
         "shutdown reserve",
     )
+    step_key: str | None = Field(
+        default=None,
+        description="The v3 budget step this reservation draws on (setup steps, or the "
+        "episode's real production step); None for v1 reservations",
+    )
     expires_at: UtcDateTime
 
     @model_validator(mode="after")
@@ -166,6 +171,11 @@ class BudgetReservationRequest(VersionedPayload):
             raise ValueError("episode reservations must name episode_id")
         if self.scope_kind is BudgetScopeKind.SEASON_RESEARCH and self.season_id is None:
             raise ValueError("season research reservations must name season_id")
+        if self.scope_kind is BudgetScopeKind.SEASON_SETUP:
+            if self.season_id is None or self.episode_id is not None:
+                raise ValueError(
+                    "season setup reservations must name season_id and never an episode"
+                )
         if self.price is not None and self.price.unit_price_micro_usd == 0:
             raise ValueError("a zero unit price is not a known price; paid dispatch needs one")
         if (
@@ -211,6 +221,12 @@ class UsageReceipt(VersionedPayload):
     currency: CurrencyCode = "USD"
     units: Count
     unit: PriceUnit
+    step_key: str | None = Field(
+        default=None,
+        description="The budget step this charge posts under (N2-8): a reservation-linked "
+        "charge carries its reservation's step; an unreserved v3 receipt carries the "
+        "caller's validated step; v1 charges stay None",
+    )
     interval_start: UtcDateTime | None = None
     interval_end: UtcDateTime | None = None
     observed_at: UtcDateTime

@@ -252,20 +252,25 @@ def lock_scope_track(tx: Tx, command: V3DecisionCommand) -> dict[str, Any]:
         raise GateNotReady("the season has no workflow track yet")
     if command.gate is GateType.EPISODE_FINAL:
         assert command.episode_id is not None  # the command contract guarantees it
+        # LO-C2 (LOCK-ORDER §3): the child lock is ancestry-constrained — an
+        # episode outside the command's season locks NOTHING and is refused
+        # before any child lock.
         episode_track = tx.fetchone(
-            "SELECT * FROM episode_tracks WHERE episode_id = %s FOR UPDATE",
-            (command.episode_id,),
+            "SELECT et.* FROM episode_tracks et JOIN episodes e ON e.id = et.episode_id "
+            "WHERE et.episode_id = %s AND e.season_id = %s FOR UPDATE OF et",
+            (command.episode_id, command.season_id),
         )
         if episode_track is None:
-            raise GateNotReady("the episode has no workflow track yet")
+            raise GateNotReady("the episode has no workflow track in this season")
         return dict(episode_track)
     if command.extension_id is not None:
         extension = tx.fetchone(
-            "SELECT * FROM season_extensions WHERE id = %s FOR UPDATE",
-            (command.extension_id,),
+            "SELECT se.* FROM season_extensions se "
+            "WHERE se.id = %s AND se.season_id = %s FOR UPDATE OF se",
+            (command.extension_id, command.season_id),
         )
         if extension is None:
-            raise GateNotReady("the named extension does not exist")
+            raise GateNotReady("the named extension does not exist in this season")
         return dict(extension)
     return dict(season_track)
 

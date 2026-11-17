@@ -276,6 +276,19 @@
           "default": null,
           "title": "Season Id"
         },
+        "step_key": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The budget step this charge posts under (N2-8): a reservation-linked charge carries its reservation's step; an unreserved v3 receipt carries the caller's validated step; v1 charges stay None",
+          "title": "Step Key"
+        },
         "unit": {
           "$ref": "#/$defs/PriceUnit"
         },

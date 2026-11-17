@@ -356,9 +356,9 @@ def build_pipeline_world(
     fakes = build_fake_providers(settings, fake_clock, fake_ids, truth=truth)
     script_story_fakes(fakes.llm)
 
-    budget = BudgetService(db, fake_clock, fake_ids, settings)
-    jobs = JobService(db, fake_clock, fake_ids)
     idempotency = IdempotencyService(db)
+    budget = BudgetService(db, fake_clock, fake_ids, settings, idempotency=idempotency)
+    jobs = JobService(db, fake_clock, fake_ids)
     # Approval migrations validate sessions with PostgreSQL clock_timestamp(). Keep
     # auth on that same clock while the mock production/provider timeline stays
     # deterministic at T0 (and advances only when tests explicitly advance it).
@@ -577,7 +577,9 @@ def build_pipeline_world(
         v3_decision=build_v3_decision_service(
             db, clock=fake_clock, ids=fake_ids, idempotency=idempotency
         ),
-        v3_tracks=TrackService(db, clock=fake_clock, ids=fake_ids),
+        v3_tracks=TrackService(
+            db, clock=fake_clock, ids=fake_ids, idempotency=idempotency, budget=budget
+        ),
     )
 
 

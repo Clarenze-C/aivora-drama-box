@@ -16,7 +16,8 @@
     "BudgetScopeKind": {
       "enum": [
         "EPISODE",
-        "SEASON_RESEARCH"
+        "SEASON_RESEARCH",
+        "SEASON_SETUP"
       ],
       "title": "BudgetScopeKind",
       "type": "string"
@@ -294,6 +295,19 @@
       "pattern": "^[A-Za-z0-9._:/\\-|=]+$",
       "title": "Semantic Key",
       "type": "string"
+    },
+    "step_key": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "The v3 budget step this reservation draws on (setup steps, or the episode's real production step); None for v1 reservations",
+      "title": "Step Key"
     },
     "worst_case_micro_usd": {
       "description": "Integer micro-USD (no floats)",

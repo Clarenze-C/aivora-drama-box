@@ -49,7 +49,11 @@ def summary_for_episode(db: Database, episode_id: UUID) -> CostSummary:
     with db.transaction(isolation=IsolationLevel.REPEATABLE_READ, readonly=True) as tx:
         account_id = episode_account_id(tx, episode_id)
         account = account_from_row(
-            tx.fetchone("SELECT * FROM budget_accounts WHERE id = %s", (account_id,))
+            tx.fetchone(
+                "SELECT *, md_effective_cap(id) AS effective_cap_micro_usd "
+                "FROM budget_accounts WHERE id = %s",
+                (account_id,),
+            )
         )
         synthetic = _synthetic_fake_micro_usd(tx, account_id)
     return _summary(account, synthetic)
@@ -59,7 +63,11 @@ def cost_view_for_episode(db: Database, episode_id: UUID, now: datetime) -> Cost
     with db.transaction(isolation=IsolationLevel.REPEATABLE_READ, readonly=True) as tx:
         account_id = episode_account_id(tx, episode_id)
         account = account_from_row(
-            tx.fetchone("SELECT * FROM budget_accounts WHERE id = %s", (account_id,))
+            tx.fetchone(
+                "SELECT *, md_effective_cap(id) AS effective_cap_micro_usd "
+                "FROM budget_accounts WHERE id = %s",
+                (account_id,),
+            )
         )
         synthetic = _synthetic_fake_micro_usd(tx, account_id)
         charges = tx.fetchall(

@@ -94,7 +94,8 @@ def episode_spend(tx: Tx, episode_id: UUID) -> EpisodeSpend | None:
         "SELECT a.settled_micro_usd, a.accrued_micro_usd, a.reserved_outstanding_micro_usd, "
         "a.overrun_micro_usd, a.cap_micro_usd, e.episode_number "
         "FROM budget_accounts a JOIN episodes e ON e.id = a.episode_id "
-        "WHERE a.scope_kind = 'EPISODE' AND a.episode_id = %s",
+        "JOIN seasons s ON s.id = a.season_id "
+        "WHERE a.scope_kind = 'EPISODE' AND s.workflow_version = 'v1' AND a.episode_id = %s",
         (episode_id,),
     )
     if row is None:
@@ -114,7 +115,9 @@ def season_cost(tx: Tx, season_id: UUID) -> SeasonCost:
         "SELECT a.id, a.settled_micro_usd, a.accrued_micro_usd, a.reserved_outstanding_micro_usd, "
         "a.overrun_micro_usd, a.episode_id, e.episode_number "
         "FROM budget_accounts a JOIN episodes e ON e.id = a.episode_id "
-        "WHERE a.scope_kind = 'EPISODE' AND a.season_id = %s ORDER BY e.episode_number",
+        "JOIN seasons s ON s.id = a.season_id "
+        "WHERE a.scope_kind = 'EPISODE' AND s.workflow_version = 'v1' "
+        "AND a.season_id = %s ORDER BY e.episode_number",
         (season_id,),
     )
     per_episode = tuple(
@@ -139,7 +142,9 @@ def season_cost(tx: Tx, season_id: UUID) -> SeasonCost:
         tx.fetchval(
             "SELECT COALESCE(sum(a.amount_micro_usd), 0) FROM cost_allocations a "
             "JOIN budget_accounts t ON t.id = a.target_account_id "
-            "WHERE t.scope_kind = 'EPISODE' AND t.season_id = %s",
+            "JOIN seasons s ON s.id = t.season_id "
+            "WHERE t.scope_kind = 'EPISODE' AND s.workflow_version = 'v1' "
+            "AND t.season_id = %s",
             (season_id,),
         )
         or 0

@@ -45,28 +45,38 @@ DO $$ DECLARE table_name text; BEGIN
  END LOOP;
 END $$;
 
+-- 0009's integer-numbers guard calls md_jsonb_has_non_integer() unqualified, so its
+-- body resolves names in the CALLING session's search_path — and it fires inside
+-- md_apply_cap_amendment, whose SECURITY DEFINER pin (below) is pg_catalog-only.
+-- Pin the guard's own path instead of weakening the definer pin (N2R2-3): the
+-- trigger becomes self-contained wherever it fires, including pinned contexts and
+-- commits under a caller's hostile session search_path (the deferred guard below).
+ALTER FUNCTION public.md_forbid_non_integer_numbers() SET search_path = pg_catalog, public;
+
 ALTER TABLE budget_accounts
   ADD COLUMN amendment_revision integer NOT NULL DEFAULT 0 CHECK (amendment_revision >= 0);
 
-CREATE FUNCTION md_row_effective_cap(p_account_id uuid, p_fallback bigint)
+CREATE FUNCTION public.md_row_effective_cap(p_account_id uuid, p_fallback bigint)
   RETURNS bigint LANGUAGE sql STABLE AS $$
   SELECT COALESCE(
-    (SELECT a.new_effective_micro_usd FROM account_cap_amendments a
+    (SELECT a.new_effective_micro_usd FROM public.account_cap_amendments a
       WHERE a.account_id = p_account_id
       ORDER BY a.account_revision DESC LIMIT 1),   -- serialized lineage order, never timestamps
     p_fallback) $$;
-CREATE FUNCTION md_effective_cap(p_account_id uuid) RETURNS bigint LANGUAGE sql STABLE AS $$
-  SELECT md_row_effective_cap(p_account_id,
-    (SELECT b.cap_micro_usd FROM budget_accounts b WHERE b.id = p_account_id)) $$;
+CREATE FUNCTION public.md_effective_cap(p_account_id uuid) RETURNS bigint LANGUAGE sql STABLE AS $$
+  SELECT public.md_row_effective_cap(p_account_id,
+    (SELECT b.cap_micro_usd FROM public.budget_accounts b WHERE b.id = p_account_id)) $$;
 
 -- 0034 replaces 0032's committed-cap term (N2-2): the identical predicate, with the
 -- middle term swapped for the amendment-aware effective cap. The trigger itself is
 -- untouched. On INSERT no amendment can reference the new id yet, so the explicit
 -- fallback (the row's own base cap) is exact; on UPDATE base caps are immutable.
-CREATE OR REPLACE FUNCTION md_budget_account_rules() RETURNS trigger LANGUAGE plpgsql AS $$
+-- Every reference is schema-qualified: this trigger fires inside md_apply_cap_
+-- amendment's pg_catalog-only definer path (the amendment_revision UPDATE).
+CREATE OR REPLACE FUNCTION public.md_budget_account_rules() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE v text; p record;
 BEGIN
-  v := (SELECT workflow_version FROM seasons WHERE id = NEW.season_id);
+  v := (SELECT workflow_version FROM public.seasons WHERE id = NEW.season_id);
   IF NEW.scope_kind IN ('SEASON_SETUP','SEASON') AND v <> 'v3' THEN
     RAISE EXCEPTION 'season-scope budget accounts exist only for v3 seasons'
       USING ERRCODE='check_violation'; END IF;
@@ -74,11 +84,11 @@ BEGIN
       AND NEW.cap_micro_usd > 10000000) OR NEW.cap_micro_usd > 1000000000 THEN
     RAISE EXCEPTION 'cap out of range for scope kind' USING ERRCODE='check_violation'; END IF;
   IF NEW.reserved_outstanding_micro_usd + NEW.accrued_micro_usd + NEW.settled_micro_usd
-     > md_row_effective_cap(NEW.id, NEW.cap_micro_usd) + NEW.overrun_micro_usd THEN
+     > public.md_row_effective_cap(NEW.id, NEW.cap_micro_usd) + NEW.overrun_micro_usd THEN
     RAISE EXCEPTION 'committed spend exceeds the effective cap unless recorded as overrun'
       USING ERRCODE='check_violation'; END IF;
   IF NEW.parent_account_id IS NOT NULL THEN
-    SELECT scope_kind, season_id INTO p FROM budget_accounts WHERE id = NEW.parent_account_id;
+    SELECT scope_kind, season_id INTO p FROM public.budget_accounts WHERE id = NEW.parent_account_id;
     IF NEW.scope_kind NOT IN ('EPISODE','SEASON_SETUP') OR p.scope_kind <> 'SEASON'
        OR p.season_id <> NEW.season_id THEN
       RAISE EXCEPTION 'only a child account may reference its season''s SEASON account'
@@ -90,15 +100,15 @@ END $$;
 -- --- amendment guards -------------------------------------------------------------------------
 
 -- 1. Human authority: a live session, owner match, server clock — and the actor owns
---    the account's season (N2-9).
-CREATE FUNCTION md_cap_amendment_requires_human_session() RETURNS trigger LANGUAGE plpgsql AS $$
+--    the account's season (N2-9). Qualified: fires inside the definer path (N2R2-3).
+CREATE FUNCTION public.md_cap_amendment_requires_human_session() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
   s record;
 BEGIN
   NEW.approved_at := clock_timestamp();  -- audit time is server time, never caller-supplied
   SELECT hs.owner_id, hs.expires_at, hs.revoked_at, o.active
     INTO s
-    FROM human_sessions hs JOIN owners o ON o.id = hs.owner_id
+    FROM public.human_sessions hs JOIN public.owners o ON o.id = hs.owner_id
    WHERE hs.id = NEW.actor_session_id;
   IF NOT FOUND OR s.owner_id <> NEW.actor_owner_id OR NOT s.active
      OR s.revoked_at IS NOT NULL OR s.expires_at <= clock_timestamp() THEN
@@ -106,8 +116,8 @@ BEGIN
       USING ERRCODE = 'insufficient_privilege';
   END IF;
   IF NOT EXISTS (
-    SELECT 1 FROM season_owners so
-      JOIN budget_accounts a ON a.season_id = so.season_id
+    SELECT 1 FROM public.season_owners so
+      JOIN public.budget_accounts a ON a.season_id = so.season_id
      WHERE a.id = NEW.account_id AND so.owner_id = NEW.actor_owner_id) THEN
     RAISE EXCEPTION 'cap amendments require the actor to own the account''s season'
       USING ERRCODE = 'insufficient_privilege';
@@ -118,9 +128,9 @@ CREATE TRIGGER cap_amendment_requires_human_session BEFORE INSERT ON account_cap
   FOR EACH ROW EXECUTE FUNCTION md_cap_amendment_requires_human_session();
 
 -- 2. V3-only (AC-11/A-T9): V1 accounts can never be amended.
-CREATE FUNCTION md_cap_amendment_v3_only() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE FUNCTION public.md_cap_amendment_v3_only() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-  IF (SELECT s.workflow_version FROM budget_accounts a JOIN seasons s ON s.id = a.season_id
+  IF (SELECT s.workflow_version FROM public.budget_accounts a JOIN public.seasons s ON s.id = a.season_id
        WHERE a.id = NEW.account_id) <> 'v3' THEN
     RAISE EXCEPTION 'v1 budget accounts cannot be amended' USING ERRCODE='check_violation';
   END IF;
@@ -130,7 +140,7 @@ CREATE TRIGGER cap_amendment_v3_only BEFORE INSERT ON account_cap_amendments
   FOR EACH ROW EXECUTE FUNCTION md_cap_amendment_v3_only();
 
 -- 3. Transaction identity is server-stamped, never trusted from the row (N2R2-6).
-CREATE FUNCTION md_cap_amendment_xact_stamped() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE FUNCTION public.md_cap_amendment_xact_stamped() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   NEW.xact_id := pg_current_xact_id();
   RETURN NEW;
@@ -142,12 +152,12 @@ CREATE TRIGGER cap_amendment_xact_stamped BEFORE INSERT ON account_cap_amendment
 --    N2R3-1/N2R3-3/N2R4-1). The prior tip was validated before insertion under the
 --    function's locks; at commit the stored relationships are re-derived from the
 --    row's OWN predecessor — never timestamps, UUIDs or the now-moved tip.
-CREATE FUNCTION md_cap_amendment_consistent() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE FUNCTION public.md_cap_amendment_consistent() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
   account record; pred record; v_season uuid; v_kind text; v_sum bigint;
   v_allocated bigint; v_key text; v_value bigint; v_cap bigint; v_text text;
 BEGIN
-  SELECT * INTO account FROM budget_accounts WHERE id = NEW.account_id;
+  SELECT * INTO account FROM public.budget_accounts WHERE id = NEW.account_id;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'cap amendment references a missing account' USING ERRCODE='check_violation'; END IF;
   v_season := account.season_id;
@@ -158,18 +168,18 @@ BEGIN
     IF NEW.account_revision <> 1 THEN
       RAISE EXCEPTION 'first cap amendment must be revision 1' USING ERRCODE='check_violation'; END IF;
   ELSE
-    SELECT * INTO pred FROM account_cap_amendments WHERE id = NEW.predecessor_id;
+    SELECT * INTO pred FROM public.account_cap_amendments WHERE id = NEW.predecessor_id;
     IF NOT FOUND OR pred.account_id <> NEW.account_id
        OR NEW.account_revision <> pred.account_revision + 1
        OR NEW.old_effective_micro_usd <> pred.new_effective_micro_usd THEN
       RAISE EXCEPTION 'cap amendment lineage is broken' USING ERRCODE='check_violation'; END IF;
   END IF;
   -- The row is the account's final tip (the UNIQUE constraints make a fork impossible).
-  IF EXISTS (SELECT 1 FROM account_cap_amendments o
+  IF EXISTS (SELECT 1 FROM public.account_cap_amendments o
               WHERE o.account_id = NEW.account_id AND o.account_revision > NEW.account_revision) THEN
     RAISE EXCEPTION 'cap amendment is not the account''s tip' USING ERRCODE='check_violation'; END IF;
   -- Exactly one amendment per account per transaction (N2R2-2).
-  IF EXISTS (SELECT 1 FROM account_cap_amendments o
+  IF EXISTS (SELECT 1 FROM public.account_cap_amendments o
               WHERE o.account_id = NEW.account_id AND o.xact_id = NEW.xact_id
                 AND o.id <> NEW.id) THEN
     RAISE EXCEPTION 'only one cap amendment per account per transaction'
@@ -182,8 +192,8 @@ BEGIN
       USING ERRCODE='check_violation'; END IF;
   IF account.parent_account_id IS NOT NULL THEN
     DECLARE parent record; BEGIN
-      SELECT * INTO parent FROM budget_accounts WHERE id = account.parent_account_id;
-      IF NEW.new_effective_micro_usd > md_effective_cap(parent.id)
+      SELECT * INTO parent FROM public.budget_accounts WHERE id = account.parent_account_id;
+      IF NEW.new_effective_micro_usd > public.md_effective_cap(parent.id)
          - ((parent.reserved_outstanding_micro_usd + parent.accrued_micro_usd
              + parent.settled_micro_usd)
             - (account.reserved_outstanding_micro_usd + account.accrued_micro_usd
@@ -201,7 +211,7 @@ BEGIN
       RAISE EXCEPTION 'a SEASON amendment carries no category deltas or baseline'
         USING ERRCODE='check_violation'; END IF;
     SELECT COALESCE(SUM(allocated_micro_usd), 0) INTO v_allocated
-      FROM budget_category_allocations WHERE account_id = NEW.account_id;
+      FROM public.budget_category_allocations WHERE account_id = NEW.account_id;
     IF v_allocated <> 0 THEN
       RAISE EXCEPTION 'the SEASON aggregate''s category allocations must stay zero'
         USING ERRCODE='check_violation'; END IF;
@@ -212,7 +222,7 @@ BEGIN
       RAISE EXCEPTION 'cap amendment category deltas must be integers'
         USING ERRCODE='check_violation'; END IF;
     IF EXISTS (SELECT 1 FROM jsonb_object_keys(NEW.category_deltas) k
-                WHERE k NOT IN (SELECT category FROM budget_category_allocations
+                WHERE k NOT IN (SELECT category FROM public.budget_category_allocations
                                  WHERE account_id = NEW.account_id)) THEN
       RAISE EXCEPTION 'cap amendment names a category the account does not budget'
         USING ERRCODE='check_violation'; END IF;
@@ -224,9 +234,9 @@ BEGIN
     IF (SELECT count(*) FROM jsonb_each_text(NEW.category_baseline)
          WHERE value !~ '^-?[0-9]+$') > 0
        OR (SELECT count(*) FROM jsonb_object_keys(NEW.category_baseline))
-          <> (SELECT count(*) FROM budget_category_allocations WHERE account_id = NEW.account_id)
+          <> (SELECT count(*) FROM public.budget_category_allocations WHERE account_id = NEW.account_id)
        OR EXISTS (SELECT 1 FROM jsonb_object_keys(NEW.category_baseline) k
-                   WHERE k NOT IN (SELECT category FROM budget_category_allocations
+                   WHERE k NOT IN (SELECT category FROM public.budget_category_allocations
                                     WHERE account_id = NEW.account_id)) THEN
       RAISE EXCEPTION 'cap amendment baseline must cover every category exactly once'
         USING ERRCODE='check_violation'; END IF;
@@ -235,7 +245,7 @@ BEGIN
     -- (a +x/-x pair) refuses where the sum alone would pass (N2R2-2).
     FOR v_key, v_text IN SELECT key, value FROM jsonb_each_text(NEW.category_baseline) LOOP
       SELECT allocated_micro_usd INTO v_allocated
-        FROM budget_category_allocations WHERE account_id = NEW.account_id AND category = v_key;
+        FROM public.budget_category_allocations WHERE account_id = NEW.account_id AND category = v_key;
       IF v_allocated <> v_text::bigint
                           + COALESCE((NEW.category_deltas ->> v_key)::bigint, 0) THEN
         RAISE EXCEPTION 'cap amendment category deltas were not applied exactly once'
@@ -243,7 +253,7 @@ BEGIN
     END LOOP;
     -- the CostPolicy invariant: the final allocations sum to the new effective cap
     SELECT COALESCE(SUM(allocated_micro_usd), 0) INTO v_allocated
-      FROM budget_category_allocations WHERE account_id = NEW.account_id;
+      FROM public.budget_category_allocations WHERE account_id = NEW.account_id;
     IF v_allocated <> NEW.new_effective_micro_usd THEN
       RAISE EXCEPTION 'category allocations must sum to the new effective cap'
         USING ERRCODE='check_violation'; END IF;
@@ -267,13 +277,13 @@ BEGIN
   FOR v_key, v_text IN SELECT key, value FROM jsonb_each_text(NEW.step_deltas) LOOP
     v_value := v_text::bigint;
     SELECT cap_micro_usd INTO v_cap
-      FROM budget_steps WHERE season_id = v_season AND step_key = v_key;
+      FROM public.budget_steps WHERE season_id = v_season AND step_key = v_key;
     IF NOT FOUND OR v_cap <> v_value THEN
       RAISE EXCEPTION 'cap amendment step delta not applied exactly once'
         USING ERRCODE='check_violation'; END IF;
   END LOOP;
   IF v_kind = 'SEASON_SETUP' THEN
-    SELECT COALESCE(SUM(cap_micro_usd), 0) INTO v_sum FROM budget_steps
+    SELECT COALESCE(SUM(cap_micro_usd), 0) INTO v_sum FROM public.budget_steps
      WHERE season_id = v_season
        AND step_key IN ('step_01','step_02','step_03','step_04','step_10','launch');
     IF v_sum > NEW.new_effective_micro_usd THEN
@@ -283,11 +293,11 @@ BEGIN
   IF EXISTS (SELECT 1 FROM jsonb_object_keys(NEW.step_deltas) k
               WHERE k IN ('step_05','step_06','step_07','step_08','step_09',
                           'episode_production')) THEN
-    SELECT COALESCE(SUM(cap_micro_usd), 0) INTO v_sum FROM budget_steps
+    SELECT COALESCE(SUM(cap_micro_usd), 0) INTO v_sum FROM public.budget_steps
      WHERE season_id = v_season AND step_key IN
        ('step_05','step_06','step_07','step_08','step_09');
     DECLARE envelope bigint; BEGIN
-      SELECT cap_micro_usd INTO envelope FROM budget_steps
+      SELECT cap_micro_usd INTO envelope FROM public.budget_steps
        WHERE season_id = v_season AND step_key = 'episode_production';
       IF NOT FOUND OR v_sum > envelope THEN
         RAISE EXCEPTION 'production step caps exceed the episode_production envelope'
@@ -303,7 +313,7 @@ CREATE CONSTRAINT TRIGGER cap_amendment_consistent AFTER INSERT ON account_cap_a
 -- naming the step AND the exact approved value (row-time same-transaction/scope/
 -- exact-value matching only — N2R2-6; the aggregate bounds live in the deferred
 -- guard, never here — N2R3-3). Initial caps are INSERTs and are untouched.
-CREATE FUNCTION budget_steps_cap_amendment_only() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE FUNCTION public.budget_steps_cap_amendment_only() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE v_kind text;
 BEGIN
   IF NEW.cap_micro_usd IS NOT DISTINCT FROM OLD.cap_micro_usd THEN
@@ -317,8 +327,8 @@ BEGIN
   IF v_kind IS NULL THEN
     RAISE EXCEPTION 'unknown budget step' USING ERRCODE='check_violation'; END IF;
   IF NOT EXISTS (
-    SELECT 1 FROM account_cap_amendments a
-      JOIN budget_accounts b ON b.id = a.account_id
+    SELECT 1 FROM public.account_cap_amendments a
+      JOIN public.budget_accounts b ON b.id = a.account_id
      WHERE a.xact_id = pg_current_xact_id()
        AND b.season_id = NEW.season_id
        AND b.scope_kind = v_kind

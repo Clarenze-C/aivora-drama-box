@@ -29,6 +29,7 @@ from microdrama.contracts.errors import (
     NotFound,
     StaleRevision,
 )
+from microdrama.contracts.season import CostPolicy
 from microdrama.core.events import append_event
 from microdrama.core.v3_gates import (
     v3_require_gate_approval,
@@ -209,10 +210,14 @@ def _lock_season_track(tx: Tx, season_id: UUID) -> dict[str, Any]:
 
 def _lock_extension(tx: Tx, season_id: UUID, extension_id: UUID) -> dict[str, Any]:
     _lock_season_track(tx, season_id)
-    row = tx.fetchone("SELECT * FROM season_extensions WHERE id = %s FOR UPDATE", (extension_id,))
+    # LO-C2 (LOCK-ORDER §3): ancestry-constrained — an extension of another
+    # season locks nothing and answers like a missing one.
+    row = tx.fetchone(
+        "SELECT se.* FROM season_extensions se "
+        "WHERE se.id = %s AND se.season_id = %s FOR UPDATE OF se",
+        (extension_id, season_id),
+    )
     if row is None:
-        raise NotFound(f"extension {extension_id} not found")
-    if str(row["season_id"]) != str(season_id):
         raise NotFound(f"extension {extension_id} not found")
     return dict(row)
 
@@ -220,10 +225,20 @@ def _lock_extension(tx: Tx, season_id: UUID, extension_id: UUID) -> dict[str, An
 class TrackService:
     """The §6 command table's A1 rows. Every method joins the caller's transaction."""
 
-    def __init__(self, db: Database, *, clock: Any, ids: Any) -> None:
+    def __init__(
+        self,
+        db: Database,
+        *,
+        clock: Any,
+        ids: Any,
+        idempotency: Any | None = None,
+        budget: Any | None = None,
+    ) -> None:
         self._db = db
         self._clock = clock
         self._ids = ids
+        self._idempotency = idempotency  # A2 §7: the human commands' idempotency
+        self._budget = budget  # A2 §4: the BudgetService (account factories)
 
     # --- gate activations (§6 rows 3-4) ------------------------------------------------------
 
@@ -256,12 +271,15 @@ class TrackService:
             else _lock_season_track(tx, season_id)
         )
         if episode_id is not None:
+            # LO-C2 (LOCK-ORDER §3): ancestry-constrained — an episode outside
+            # the command's season locks nothing and is refused.
             episode_track = tx.fetchone(
-                "SELECT * FROM episode_tracks WHERE episode_id = %s FOR UPDATE",
-                (episode_id,),
+                "SELECT et.* FROM episode_tracks et JOIN episodes e ON e.id = et.episode_id "
+                "WHERE et.episode_id = %s AND e.season_id = %s FOR UPDATE OF et",
+                (episode_id, season_id),
             )
             if episode_track is None:
-                raise GateNotReady("the episode has no workflow track yet")
+                raise GateNotReady("the episode has no workflow track in this season")
             track = dict(episode_track)
 
         # §8 admission (N1R-9): the scope's episode leases must be fully resolved.
@@ -676,13 +694,293 @@ class TrackService:
         )
         return revision
 
-    # --- AR-6: commands whose dependencies have not shipped -----------------------------------
+    # --- A2 activation (AR-6): account-backed creation -----------------------------------------
 
-    def create_v3_season(self, *_args: Any, **_kwargs: Any) -> None:
-        raise NotAvailable(_UNAVAILABLE["create_v3_season"])
+    def create_v3_season(
+        self, principal: Any, *, intake_ref: str, idempotency_key: str
+    ) -> dict[str, Any]:
+        """Open a v3 season with its budget scaffold (A2 §4/§7, AR-6).
 
-    def create_v3_episodes(self, *_args: Any, **_kwargs: Any) -> None:
-        raise NotAvailable(_UNAVAILABLE["create_v3_episodes"])
+        One command transaction: the season row (v3, PROPOSED), season_tracks(IDEA),
+        the season_budget_mutex row, the SEASON_SETUP account (base 0, categories
+        0 — no paid setup work before approval, AC-13) and the creator ownership
+        link — so a v3 season never exists unowned (N2-9). Response
+        ``{season_id, replayed}`` — nothing else; exactly one ``season.created``
+        event on first success, none on replay (N2R2-8).
+        """
+        from microdrama.contracts.errors import SchemaInvalid
+        from microdrama.contracts.hashing import canonical_hash
+        from microdrama.core.auth import require_human_owner
+        from microdrama.review.scope import link_season_creator
+
+        require_human_owner(principal)
+        if self._idempotency is None:
+            raise NotAvailable(_UNAVAILABLE["create_v3_season"])
+        ref = str(intake_ref or "").strip()
+        if not 1 <= len(ref) <= 500:
+            raise SchemaInvalid("create_v3_season requires an intake reference (1..500 chars)")
+
+        def action(tx: Tx) -> tuple[int, dict[str, Any]]:
+            now = self._clock.now()
+            season_id = self._ids.new_id()
+            insert_row(
+                tx,
+                "seasons",
+                {
+                    "id": season_id,
+                    "state": "PROPOSED",
+                    "title_th": f"v3: {ref[:60]}",
+                    "title_en": f"v3: {ref[:60]}",
+                    "workflow_version": "v3",
+                },
+            )
+            link_season_creator(tx, season_id, principal)
+            insert_row(
+                tx,
+                "season_tracks",
+                {
+                    "id": self._ids.new_id(),
+                    "season_id": season_id,
+                    "planning_state": "IDEA",
+                    "release_state": "NOT_SCHEDULED",
+                },
+            )
+            insert_row(tx, "season_budget_mutex", {"season_id": season_id})
+            self._budget.open_setup_account(tx, season_id=season_id)
+            append_event(
+                tx,
+                aggregate_type="season",
+                aggregate_id=season_id,
+                event_type="season.created",
+                payload={"season_id": str(season_id), "workflow_version": "v3"},
+                correlation_id=self._ids.new_id(),
+                occurred_at=now,
+            )
+            return 201, {"season_id": str(season_id)}
+
+        result = self._idempotency.execute(
+            scope="POST /v3/seasons",
+            key=idempotency_key,
+            principal_id=principal.principal_id,
+            request_hash=canonical_hash({"intake_ref": ref}),
+            action=action,
+        )
+        return dict(result.body, replayed=result.replayed)
+
+    def create_v3_episodes(
+        self,
+        tx: Tx,
+        *,
+        season_id: UUID,
+        count: int,
+        binding_count: int | None = None,
+        binding_hash: str | None = None,
+        now: datetime | None = None,
+        correlation_id: UUID | None = None,
+        per_episode_base_cap_micro_usd: int = 10_000_000,
+        production_step_cap_micro_usd: int = 2_000_000,
+        cost_policy: CostPolicy | None = None,
+    ) -> list[UUID]:
+        """The STORY LOCK episode creation + budget attach (A2 §4, AR-6).
+
+        Internal helper, never an external command: it runs INSIDE the LOCK
+        decision's caller-owned transaction (A1 §5 step 8) and inherits its replay
+        identity — it never opens its own transaction and never enters
+        ``IdempotencyService.execute``.
+        """
+        return self.create_v3_episodes_in(
+            tx,
+            season_id=season_id,
+            count=count,
+            binding_count=binding_count,
+            binding_hash=binding_hash,
+            now=now,
+            correlation_id=correlation_id,
+            per_episode_base_cap_micro_usd=per_episode_base_cap_micro_usd,
+            production_step_cap_micro_usd=production_step_cap_micro_usd,
+            cost_policy=cost_policy,
+        )
+
+    def create_v3_episodes_in(
+        self,
+        tx: Tx,
+        *,
+        season_id: UUID,
+        count: int,
+        binding_count: int | None = None,
+        binding_hash: str | None = None,
+        now: datetime | None = None,
+        correlation_id: UUID | None = None,
+        per_episode_base_cap_micro_usd: int = 10_000_000,
+        production_step_cap_micro_usd: int = 2_000_000,
+        cost_policy: CostPolicy | None = None,
+    ) -> list[UUID]:
+        """§4: episodes + episode_tracks, then the budget attach in §6-#7 order.
+
+        The count is validated against the approved activation binding (§4 step 8,
+        N2-10): ``binding_count`` is the episode count recomputed from the binding
+        inputs behind ``binding_sha256`` by the LOCK handler; a mismatch refuses
+        and rolls the whole decision back. ``binding_hash`` is the approved
+        activation's ``binding_sha256`` (the handler passes it); episodes carry it
+        as their ``approved_scope_hash`` — a V3 episode is bound to the LOCK
+        binding, never to an unapproved scope.
+        """
+        from microdrama.contracts.errors import Conflict, SchemaInvalid
+        from microdrama.core.workflow import require_workflow
+
+        if count < 1:
+            raise SchemaInvalid("episode creation needs a positive count")
+        if binding_count is not None and count != binding_count:
+            raise Conflict(
+                "the approved binding names a different episode count",
+                approved_episode_count=binding_count,
+                requested_episode_count=count,
+            )
+        require_workflow(tx, season_id=season_id, expected="v3")
+        instant = now or self._clock.now()
+        correlation = correlation_id or self._ids.new_id()
+        scope_hash = binding_hash or tx.fetchval(
+            "SELECT approved_scope_hash FROM seasons WHERE id = %s", (season_id,)
+        )
+        if not scope_hash:
+            raise Conflict(
+                "episode creation requires the approved STORY LOCK binding hash",
+                season_id=str(season_id),
+            )
+        episode_ids: list[UUID] = []
+        for number in range(1, count + 1):
+            episode_id = self._ids.new_id()
+            insert_row(
+                tx,
+                "episodes",
+                {
+                    "id": episode_id,
+                    "season_id": season_id,
+                    "episode_number": number,
+                    "state": "PLANNED",
+                    "approved_scope_hash": scope_hash,
+                },
+            )
+            insert_row(
+                tx,
+                "episode_tracks",
+                {
+                    "id": self._ids.new_id(),
+                    "episode_id": episode_id,
+                    "production_state": "PLANNED",
+                    "release_state": "UNSCHEDULED",
+                },
+            )
+            episode_ids.append(episode_id)
+        self._attach_budget_at_story_lock(
+            tx,
+            season_id=season_id,
+            count=count,
+            episode_ids=episode_ids,
+            now=instant,
+            correlation_id=correlation,
+            per_episode_base_cap_micro_usd=per_episode_base_cap_micro_usd,
+            production_step_cap_micro_usd=production_step_cap_micro_usd,
+            cost_policy=cost_policy,
+        )
+        return episode_ids
+
+    def _attach_budget_at_story_lock(
+        self,
+        tx: Tx,
+        *,
+        season_id: UUID,
+        count: int,
+        episode_ids: list[UUID],
+        now: datetime,
+        correlation_id: UUID,
+        per_episode_base_cap_micro_usd: int,
+        production_step_cap_micro_usd: int,
+        cost_policy: CostPolicy | None = None,
+    ) -> None:
+        """The §4 budget attach, in §6-#7 order after the A1 decision sequence."""
+        from microdrama.budget.ledger import (
+            PRODUCTION_STEP_KEYS,
+            lock_account,
+            lock_budget_hierarchy,
+            setup_account_id,
+        )
+        from microdrama.contracts.errors import Conflict
+        from microdrama.contracts.season import CostPolicy
+
+        # 1. mutex → the SEASON_SETUP account (the only existing budget row).
+        lock_budget_hierarchy(tx, setup_account_id(tx, season_id))
+        setup = lock_account(tx, setup_account_id(tx, season_id))
+        # 2. the setup ledger (worst-case exposure, open holds included).
+        committed_setup = setup.committed
+        season_cap = count * per_episode_base_cap_micro_usd
+        # 7/OQ-1: validated BEFORE the SEASON account is created, so the refusal
+        # names both numbers (the trigger would otherwise fire first, generic).
+        if committed_setup > season_cap:
+            raise Conflict(
+                "story lock refused: setup commitment exceeds the season envelope",
+                committed_setup_micro_usd=committed_setup,
+                season_cap_micro_usd=season_cap,
+                remedy="re-issue the episode creation with a higher count",
+            )
+        # 3. the SEASON account: cap = count × per-episode base; counters = the
+        #    setup counters (AR-1: setup consumes the envelope, never adds to it).
+        season_account = self._budget.open_season_account(
+            tx,
+            season_id=season_id,
+            cap_micro_usd=season_cap,
+            reserved=setup.reserved,
+            accrued=setup.accrued,
+            settled=setup.settled,
+        )
+        # 4. attach the setup exposure (set-once, §2.1).
+        tx.execute(
+            "UPDATE budget_accounts SET parent_account_id = %s WHERE id = %s",
+            (season_account, setup.id),
+        )
+        # 5. the V3 episode accounts (episode id order), parent set at creation;
+        #    categories per the plan's policy (§4 step 5).
+        policy = cost_policy or CostPolicy()
+        for episode_id in sorted(episode_ids):
+            self._budget.open_episode_account(
+                tx,
+                season_id=season_id,
+                episode_id=episode_id,
+                policy=policy,
+                parent_account_id=season_account,
+            )
+        # 6. the production steps (each cap = per-episode default × count) and the
+        #    episode_production envelope (cap = count × per-episode base), with the
+        #    §2.2 bound validated on the completed set.
+        for step_key in sorted(PRODUCTION_STEP_KEYS):
+            tx.execute(
+                "INSERT INTO budget_steps (season_id, step_key, cap_micro_usd) "
+                "VALUES (%s, %s, %s) ON CONFLICT (season_id, step_key) DO NOTHING",
+                (season_id, step_key, production_step_cap_micro_usd * count),
+            )
+        tx.execute(
+            "INSERT INTO budget_steps (season_id, step_key, cap_micro_usd) "
+            "VALUES (%s, 'episode_production', %s) "
+            "ON CONFLICT (season_id, step_key) DO NOTHING",
+            (season_id, season_cap),
+        )
+        step_sum = tx.fetchval(
+            "SELECT COALESCE(SUM(cap_micro_usd), 0) FROM budget_steps "
+            "WHERE season_id = %s AND step_key IN "
+            "('step_05','step_06','step_07','step_08','step_09')",
+            (season_id,),
+        )
+        envelope_cap = tx.fetchval(
+            "SELECT cap_micro_usd FROM budget_steps WHERE season_id = %s "
+            "AND step_key = 'episode_production'",
+            (season_id,),
+        )
+        if step_sum > envelope_cap:
+            raise Conflict(
+                "production step caps exceed the episode_production envelope",
+                step_caps_micro_usd=step_sum,
+                envelope_cap_micro_usd=envelope_cap,
+            )
 
     def cancel_season(self, *_args: Any, **_kwargs: Any) -> None:
         raise NotAvailable(_UNAVAILABLE["cancel_season"])

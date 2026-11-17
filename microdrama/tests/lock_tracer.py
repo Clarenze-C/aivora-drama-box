@@ -394,8 +394,16 @@ class TxTrace:
             own = self.own_ids.get(event.target)
             if own is not None and event.key in own:
                 return  # LO-6: this transaction inserted the row; the lock cannot wait
+        # Re-entrancy: re-acquiring a lock this transaction already holds cannot
+        # wait (Postgres no-ops it) — LO-2's re-entrant clause. A SQL-function
+        # call (LO-C6) re-locks the very rows its caller pre-locked under §5's
+        # protocol, so a declared target matches any held lock on that table:
+        # the templated targets carry no key, and the function's internal order
+        # is separately pinned by the LO-C6 pg_get_functiondef body test.
+        base_target = event.target.split(":{", 1)[0] if event.kind == "sqlfn" else None
         reentrant = any(
-            h.kind == event.kind and h.target == event.target and h.key == event.key
+            (h.kind == event.kind and h.target == event.target and h.key == event.key)
+            or (base_target is not None and h.target == base_target)
             for h in self.held
         )
         if not reentrant:
@@ -621,20 +629,12 @@ REGISTRY: dict[str, list[str]] = {
         "service.PublishingService._mark_publishing",
         "service.PublishingService._maybe_complete_episode",
     ],
-    # Existing inversions the A2 build fixes (LOCK-ORDER §5's last paragraph —
-    # baseline classification; the fixing package removes its entry):
-    "C1": [  # ingestion #6→#7→#6 (N2R5/N2R2-4)
-        "billing.BillingRepository._ingest_in_transaction",
-        "service.BudgetService.reconcile_provider_allocation_in_transaction",
-    ],
-    "C2": [  # invoice verification / LO-C3 (_verify_invoice's unguarded bucket row)
-        "service.BudgetService.record_provider_invoice_verification_in_transaction",
-        "billing.BillingRepository._verify_invoice",
-    ],
-    "C3": [  # settle_billed_lease child-before-parent (incl. its reservation-
-        # before-categories shape through record_usage_in_transaction)
-        "billing.settle_billed_lease",
-    ],
+    # The C1/C2/C3 baseline classifications of the bootstrap were removed by the
+    # A2 P4 fix commit together with the violating sequences (LOCK-ORDER §5's
+    # "existing inversions the A2 build fixes"): the sites now raise again if a
+    # regression reintroduces the old order. Their evidence lives in the A2
+    # build report's bootstrap table.
+    #
     # NEW bootstrap findings the orchestrator has not ruled on yet (never safe,
     # never silently waived — the A2 report carries the evidence):
     "pending-ruling:NEW-1-references-claim-episode-season": [
@@ -691,7 +691,9 @@ class TracerStore:
             )
 
     def record_sequence(self, trace: TxTrace) -> None:
-        if not trace.in_benchmark_domain:
+        # MD_LOCK_TRACER_SEQ=1 records every transaction's sequence (a debugging
+        # aid for the build; the default keeps only the W2 benchmark domain's).
+        if not trace.in_benchmark_domain and os.environ.get("MD_LOCK_TRACER_SEQ") != "1":
             return
         with self._lock:
             self.benchmark_sequences.append(

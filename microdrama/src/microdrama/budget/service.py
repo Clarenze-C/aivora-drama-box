@@ -12,24 +12,34 @@ import threading
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Any
 from uuid import NAMESPACE_URL, UUID, uuid5
+
+import psycopg
 
 from microdrama.budget import policy
 from microdrama.budget.ledger import (
     MAX_CLOSED_REASON_LENGTH,
+    PRODUCTION_STEP_KEYS,
     AccountRow,
     CategoryRow,
     Ledger,
     ReservationRow,
     ReservationState,
+    StepRow,
     episode_account_id,
     lock_account,
+    lock_budget_hierarchy,
     lock_categories,
+    lock_envelope,
     lock_reservation,
+    lock_step,
     research_account_id,
     reservation_account_id,
     reservation_from_row,
     reservations_matching,
+    setup_account_id,
+    step_from_row,
 )
 from microdrama.budget.reports import cost_view_for_episode, summary_for_episode
 from microdrama.config import Settings
@@ -54,17 +64,21 @@ from microdrama.contracts.errors import (
     Conflict,
     DuplicateSemanticKey,
     IdempotencyConflict,
+    MicrodramaError,
     NotFound,
     ProtectedReserveViolation,
     SchemaInvalid,
     ServiceUnavailable,
+    StaleRevision,
+    Unauthorized,
+    UnsupportedScope,
 )
 from microdrama.contracts.hashing import canonical_hash
 from microdrama.contracts.infra import Clock, IdGenerator
 from microdrama.contracts.release import CostSummary
 from microdrama.contracts.routes import CostView
 from microdrama.contracts.season import CostPolicy
-from microdrama.persistence.db import Database, Tx, insert_row, jsonb
+from microdrama.persistence.db import Database, Tx, insert_row, jsonb, translate_db_error
 
 _RECOVERY = BudgetCategory.RECOVERY_HEADROOM
 _RESEARCH = BudgetCategory.RESEARCH_SCRIPT_PROMPTS_METADATA
@@ -169,6 +183,41 @@ def _as_reservation(row: ReservationRow, *, replayed: bool = False) -> Reservati
     )
 
 
+def _season_version(tx: Tx, season_id: UUID) -> str | None:
+    from microdrama.core.workflow import season_workflow_version
+
+    return season_workflow_version(tx, season_id=season_id)
+
+
+def _reservation_step_hint(tx: Tx, reservation_id: UUID) -> str | None:
+    """The reservation's immutable step_key, read without locking (identity)."""
+    return tx.fetchval("SELECT step_key FROM reservations WHERE id = %s", (reservation_id,))
+
+
+def resolve_reservation_account(tx: Tx, request: BudgetReservationRequest) -> UUID:
+    """Explicit scope lookup (AC-10, A2 §3.1) — the V1 fallback kept for V1 only.
+
+    An unkindled scope is a hard ``UNSUPPORTED_SCOPE`` refusal, never a silent
+    ride on the research envelope; a v3 season has no research envelope and a v1
+    season has no setup account.
+    """
+    if request.scope_kind is BudgetScopeKind.EPISODE:
+        return episode_account_id(tx, request.episode_id)  # ledger.py lookup
+    if request.scope_kind is BudgetScopeKind.SEASON_RESEARCH:
+        if _season_version(tx, request.season_id) == "v3":
+            raise UnsupportedScope(
+                "v3 seasons have no research envelope", season_id=str(request.season_id)
+            )
+        return research_account_id(tx, request.season_id)  # ledger.py lookup
+    if request.scope_kind is BudgetScopeKind.SEASON_SETUP:
+        if _season_version(tx, request.season_id) != "v3":
+            raise UnsupportedScope(
+                "setup accounts exist only for v3 seasons", season_id=str(request.season_id)
+            )
+        return setup_account_id(tx, request.season_id)  # 0032 unique index
+    raise UnsupportedScope(f"unsupported budget scope kind: {request.scope_kind}")
+
+
 class BudgetService:
     """Money-safe budget accounting over the frozen ``budget_*``/``reservations``/``charges`` tables.
 
@@ -191,11 +240,20 @@ class BudgetService:
     - Release with provider work in flight is refused with Conflict (see release()).
     """
 
-    def __init__(self, db: Database, clock: Clock, ids: IdGenerator, settings: Settings) -> None:
+    def __init__(
+        self,
+        db: Database,
+        clock: Clock,
+        ids: IdGenerator,
+        settings: Settings,
+        *,
+        idempotency: Any | None = None,
+    ) -> None:
         self._db = db
         self._clock = clock
         self._ids = ids
         self._settings = settings
+        self._idempotency = idempotency  # A2 §5/§7 command idempotency
         self._id_lock = threading.Lock()
 
     # --- plumbing ----------------------------------------------------------------------
@@ -212,16 +270,42 @@ class BudgetService:
         return now
 
     def _ledger(
-        self, tx: Tx, account: AccountRow, categories: dict[BudgetCategory, CategoryRow]
+        self,
+        tx: Tx,
+        account: AccountRow,
+        categories: dict[BudgetCategory, CategoryRow],
+        *,
+        steps: dict[str, StepRow] | None = None,
+        envelope: StepRow | None = None,
+        parent: AccountRow | None = None,
     ) -> Ledger:
-        return Ledger(tx, account, categories, now=self._now(), new_id=self._new_id)
+        return Ledger(
+            tx,
+            account,
+            categories,
+            now=self._now(),
+            new_id=self._new_id,
+            steps=steps,
+            envelope=envelope,
+            parent=parent,
+        )
 
     # --- account opening ---------------------------------------------------------------
 
     def open_episode_account(
-        self, tx: Tx, *, season_id: UUID, episode_id: UUID, policy: CostPolicy
+        self,
+        tx: Tx,
+        *,
+        season_id: UUID,
+        episode_id: UUID,
+        policy: CostPolicy,
+        parent_account_id: UUID | None = None,
     ) -> UUID:
-        """Open the episode budget (idempotent). The cap is fixed here and cannot be raised later."""
+        """Open the episode budget (idempotent). The cap is fixed here and cannot be raised later.
+
+        A v3 episode account names its season's SEASON account as its parent at
+        creation (§4 step 5); a v1 account passes no parent.
+        """
         episode = tx.fetchone("SELECT season_id FROM episodes WHERE id = %s", (episode_id,))
         if episode is None:
             raise NotFound("episode not found", episode_id=str(episode_id))
@@ -230,7 +314,8 @@ class BudgetService:
         account_id = self._new_id()
         created = tx.fetchone(
             "INSERT INTO budget_accounts (id, scope_kind, season_id, episode_id, cap_micro_usd, "
-            "shutdown_reserve_micro_usd) VALUES (%s, 'EPISODE', %s, %s, %s, %s) "
+            "shutdown_reserve_micro_usd, parent_account_id) "
+            "VALUES (%s, 'EPISODE', %s, %s, %s, %s, %s) "
             "ON CONFLICT (episode_id) WHERE scope_kind = 'EPISODE' DO NOTHING RETURNING id",
             (
                 account_id,
@@ -238,6 +323,7 @@ class BudgetService:
                 episode_id,
                 policy.episode_cap_micro_usd,
                 policy.shutdown_reserve_micro_usd,
+                parent_account_id,
             ),
         )
         if created is None:
@@ -292,6 +378,85 @@ class BudgetService:
         allocations = {category: 0 for category in BudgetCategory}
         allocations[_RESEARCH] = envelope_micro_usd
         self._insert_categories(tx, account_id, allocations)
+        return account_id
+
+    def open_setup_account(self, tx: Tx, *, season_id: UUID) -> UUID:
+        """Open the v3 SEASON_SETUP account (idempotent): base cap 0, shutdown 0.
+
+        No paid setup work before approval (AC-13): effective cap 0 refuses every
+        admission at the child check. All seven category rows exist at 0
+        (``lock_categories`` requires the full set).
+        """
+        account_id = self._new_id()
+        created = tx.fetchone(
+            "INSERT INTO budget_accounts (id, scope_kind, season_id, cap_micro_usd, "
+            "shutdown_reserve_micro_usd) VALUES (%s, 'SEASON_SETUP', %s, 0, 0) "
+            "ON CONFLICT (season_id) WHERE scope_kind = 'SEASON_SETUP' DO NOTHING RETURNING id",
+            (account_id, season_id),
+        )
+        if created is None:
+            existing = tx.fetchone(
+                "SELECT id, cap_micro_usd, shutdown_reserve_micro_usd FROM budget_accounts "
+                "WHERE scope_kind = 'SEASON_SETUP' AND season_id = %s",
+                (season_id,),
+            )
+            if existing is None or existing["cap_micro_usd"] != 0:
+                raise Conflict(
+                    "setup budget already opened with a different amount",
+                    season_id=str(season_id),
+                )
+            if self._allocations(tx, existing["id"]) != {
+                category: 0 for category in BudgetCategory
+            }:
+                raise Conflict(
+                    "setup budget categories are not the zero baseline",
+                    season_id=str(season_id),
+                )
+            return existing["id"]
+        self._insert_categories(tx, account_id, {category: 0 for category in BudgetCategory})
+        return account_id
+
+    def open_season_account(
+        self,
+        tx: Tx,
+        *,
+        season_id: UUID,
+        cap_micro_usd: int,
+        reserved: int,
+        accrued: int,
+        settled: int,
+    ) -> UUID:
+        """Open the v3 SEASON account at STORY LOCK (idempotent), attaching the setup
+        exposure: its counters START as the setup counters (AR-1 — setup consumes the
+        envelope, never adds to it)."""
+        _micro(cap_micro_usd, "cap_micro_usd")
+        account_id = self._new_id()
+        created = tx.fetchone(
+            "INSERT INTO budget_accounts (id, scope_kind, season_id, cap_micro_usd, "
+            "shutdown_reserve_micro_usd, reserved_outstanding_micro_usd, accrued_micro_usd, "
+            "settled_micro_usd) VALUES (%s, 'SEASON', %s, %s, 0, %s, %s, %s) "
+            "ON CONFLICT (season_id) WHERE scope_kind = 'SEASON' DO NOTHING RETURNING id",
+            (account_id, season_id, cap_micro_usd, reserved, accrued, settled),
+        )
+        if created is None:
+            existing = tx.fetchone(
+                "SELECT id, cap_micro_usd, reserved_outstanding_micro_usd, accrued_micro_usd, "
+                "settled_micro_usd FROM budget_accounts WHERE scope_kind = 'SEASON' "
+                "AND season_id = %s",
+                (season_id,),
+            )
+            if existing is None or (
+                existing["cap_micro_usd"],
+                existing["reserved_outstanding_micro_usd"],
+                existing["accrued_micro_usd"],
+                existing["settled_micro_usd"],
+            ) != (cap_micro_usd, reserved, accrued, settled):
+                raise Conflict(
+                    "season budget already opened differently",
+                    season_id=str(season_id),
+                )
+            return existing["id"]
+        self._insert_categories(tx, account_id, {category: 0 for category in BudgetCategory})
         return account_id
 
     def _insert_categories(
@@ -356,7 +521,18 @@ class BudgetService:
             return self.reserve_in_transaction(tx, request)
 
     def reserve_in_transaction(self, tx: Tx, request: BudgetReservationRequest) -> Reservation:
-        """Canonical admission inside the caller-owned transaction; all guards remain."""
+        """Canonical admission inside the caller-owned transaction; all guards remain.
+
+        V3 admission order (A2 §3.3, AC-13/AC-12): unit price/ceiling → hierarchy
+        (mutex → SEASON) → child → step → categories → blocked/replay/expiry/scope
+        → step cap → child cap (effective) → recovery headroom + spill feasibility
+        → season aggregate → one atomic tail. Every check completes before any
+        write (N2-14). Authorized V3 cleanup (``cleanup_exempt``) is exempt from
+        the exhausted step, category, child-cap and season-aggregate refusals and
+        from spill feasibility — and performs no allocation transfer (N2R2-5); its
+        overrun is recorded truthfully at admission (N2-6). V1 keeps today's
+        behaviour byte-for-byte (fit-the-cap cleanup included, OQ-7).
+        """
         policy.check_queue_may_reserve(request.queue, request.category)
         policy.check_price_admissible(request, self._settings)
         if request.scope_kind is BudgetScopeKind.SEASON_RESEARCH and request.episode_id is not None:
@@ -381,13 +557,41 @@ class BudgetService:
                     "Runpod paid dispatch is blocked by unresolved provider billing recovery exposure",
                     provider="runpod",
                 )
-        if request.scope_kind is BudgetScopeKind.EPISODE:
-            account_id = episode_account_id(tx, request.episode_id)
-        else:
-            account_id = research_account_id(tx, request.season_id)
-        acct = lock_account(tx, account_id)
+        account_id = resolve_reservation_account(tx, request)  # §3.1 (explicit lookup)
+        parent = lock_budget_hierarchy(tx, account_id)  # §3.2 — mutex → SEASON (N2-1)
+        acct = lock_account(tx, account_id)  # the child (ledger.py lock)
+        v3 = acct.scope_kind == "SEASON_SETUP" or parent is not None
+        cleanup_exempt = v3 and cleanup  # authorized V3 cleanup only; V1 is never exempt
+        step: StepRow | None = None
+        envelope: StepRow | None = None
+        if v3:
+            if request.step_key is None:
+                raise SchemaInvalid(
+                    "v3 reservations must name a budget step", account_id=str(acct.id)
+                )
+            step = lock_step(tx, acct.season_id, request.step_key)  # 0033 row
+            if step is None:
+                # no step row: an unbudgeted season (pre-approval) has a zero step
+                # cap — admission refuses as exhausted, never as a silent pass
+                raise BudgetExhausted(
+                    "step budget exhausted",
+                    account_id=str(acct.id),
+                    step_key=request.step_key,
+                    step_cap_micro_usd=0,
+                    step_committed_micro_usd=0,
+                    requested_micro_usd=request.worst_case_micro_usd,
+                )
+            if step.step_key in PRODUCTION_STEP_KEYS:
+                envelope = lock_envelope(tx, acct.season_id)  # the §2.2 mirror
         cats = lock_categories(tx, account_id)
-        ledger = self._ledger(tx, acct, cats)
+        ledger = self._ledger(
+            tx,
+            acct,
+            cats,
+            steps={step.step_key: step} if step is not None else None,
+            envelope=envelope,
+            parent=parent,
+        )
         # An observed overrun stops all new paid work; shutdown/cleanup is exempt from this
         # flag but still bound by the cap check below.
         if acct.blocked and not cleanup:
@@ -395,6 +599,12 @@ class BudgetService:
                 "paid dispatch is blocked by an observed overrun",
                 account_id=str(acct.id),
                 blocked_reason=acct.blocked_reason,
+            )
+        if v3 and parent is not None and parent.blocked and not cleanup_exempt:
+            raise BudgetExhausted(  # 3.3 truthfulness: a season overrun blocks every child
+                "paid dispatch is blocked by a season overrun",
+                account_id=str(parent.id),
+                blocked_reason=parent.blocked_reason,
             )
         if request.season_id is not None and request.season_id != acct.season_id:
             raise Conflict("reservation season does not match its budget account")
@@ -415,11 +625,22 @@ class BudgetService:
 
         worst = request.worst_case_micro_usd
         floor = 0 if cleanup else acct.shutdown_reserve
-        if acct.committed + worst + floor > acct.cap:
+        # 2. step cap — no spill between steps (refuse, never borrow; N2-7):
+        if v3 and step is not None and step.committed + worst > step.cap and not cleanup_exempt:
+            raise BudgetExhausted(
+                "step budget exhausted",
+                account_id=str(acct.id),
+                step_key=step.step_key,
+                step_cap_micro_usd=step.cap,
+                step_committed_micro_usd=step.committed,
+                requested_micro_usd=worst,
+            )
+        # 3. child account cap (effective; equals the base cap without amendments):
+        if acct.committed + worst + floor > acct.effective_cap and not cleanup_exempt:
             raise BudgetExhausted(
                 "episode allowance exhausted",
                 account_id=str(acct.id),
-                cap_micro_usd=acct.cap,
+                cap_micro_usd=acct.effective_cap,
                 committed_micro_usd=acct.committed,
                 requested_micro_usd=worst,
                 shutdown_reserve_micro_usd=floor,
@@ -437,8 +658,13 @@ class BudgetService:
                 committed_micro_usd=category.committed,
                 requested_micro_usd=worst,
             )
+        # Spill FEASIBILITY is computed without mutation (N2-14); the transfer is
+        # written in the atomic tail below. cleanup_exempt skips it entirely
+        # (N2R2-5): authorized cleanup never depends on available recovery
+        # allocation, and no transfer is attempted, funded or not.
         shortfall = category.committed + worst - category.allocated
-        if shortfall > 0:
+        spill_shortfall = 0
+        if shortfall > 0 and not cleanup_exempt:
             if not policy.spill_allowed(request.queue, request.category):
                 raise BudgetExhausted(
                     "category allocation exhausted",
@@ -448,13 +674,29 @@ class BudgetService:
                     committed_micro_usd=category.committed,
                     requested_micro_usd=worst,
                 )
-            ledger.spill_from_recovery(
+            ledger.spill_feasible(target=request.category, shortfall=shortfall, floor=floor)
+            spill_shortfall = shortfall
+        # 4. the SEASON aggregate (post-LOCK only; the locked parent row is mirrored):
+        if (
+            v3
+            and parent is not None
+            and parent.committed + worst > parent.effective_cap
+            and not cleanup_exempt
+        ):
+            raise BudgetExhausted(
+                "season envelope exhausted",
+                account_id=str(parent.id),
+                cap_micro_usd=parent.effective_cap,
+                committed_micro_usd=parent.committed,
+                requested_micro_usd=worst,
+            )
+        # Every admission check is complete before any write; one atomic tail (N2-14).
+        if spill_shortfall > 0:
+            ledger.apply_spill(
                 target=request.category,
-                shortfall=shortfall,
-                floor=floor,
+                shortfall=spill_shortfall,
                 reason=f"auto-spill:{request.semantic_key}",
             )
-
         reservation_id = self._new_id()
         insert_row(
             tx,
@@ -478,9 +720,12 @@ class BudgetService:
                 "expires_at": request.expires_at,
                 "season_id": acct.season_id,
                 "episode_id": acct.episode_id,
+                "step_key": request.step_key,
             },
         )
-        ledger.move(request.category, reserved=worst)
+        ledger.move(request.category, reserved=worst, step_key=request.step_key)
+        if cleanup_exempt:
+            ledger.pre_record_overrun()  # N2-6/N2R2-5: child+parent overrun before flush
         ledger.flush()
         return Reservation(
             id=reservation_id,
@@ -510,10 +755,22 @@ class BudgetService:
             return self.release_in_transaction(tx, reservation_id, reason=reason)
 
     def release_in_transaction(self, tx: Tx, reservation_id: UUID, *, reason: str) -> Reservation:
-        """Canonical release for atomic experiment closure; every existing guard applies."""
+        """Canonical release for atomic experiment closure; every existing guard applies.
+
+        A2 prepends the budget hierarchy (mutex → SEASON) before the child for V3
+        accounts (§8.2); today's child → categories → reservation order is
+        otherwise preserved.
+        """
         cleaned = _closed_reason(reason)
         account_id = reservation_account_id(tx, reservation_id)
+        parent = lock_budget_hierarchy(tx, account_id)
         acct = lock_account(tx, account_id)
+        step = envelope = None
+        if _season_version(tx, acct.season_id) == "v3":
+            # the reservation's step is immutable identity: a plain read is stable
+            step = lock_step(tx, acct.season_id, _reservation_step_hint(tx, reservation_id))
+            if step.step_key in PRODUCTION_STEP_KEYS:
+                envelope = lock_envelope(tx, acct.season_id)
         cats = lock_categories(tx, account_id)
         res = lock_reservation(tx, reservation_id)
         if res.state is not ReservationState.ACTIVE:
@@ -553,7 +810,14 @@ class BudgetService:
                 operations=[str(row["id"]) for row in in_flight],
                 states=[row["state"] for row in in_flight],
             )
-        ledger = self._ledger(tx, acct, cats)
+        ledger = self._ledger(
+            tx,
+            acct,
+            cats,
+            steps={step.step_key: step} if step is not None else None,
+            envelope=envelope,
+            parent=parent,
+        )
         ledger.release(res, reason=cleaned)
         ledger.flush()
         return _as_reservation(res)
@@ -573,18 +837,83 @@ class BudgetService:
                 "WHERE state = 'ACTIVE' AND expires_at <= %s ORDER BY account_id",
                 (when,),
             )
-            for row in rows:
-                account_id = row["account_id"]
+            accounts = [row["account_id"] for row in rows]
+            # C7 fix (LOCK-ORDER §5, N2R2-4): every required season mutex (7a) is
+            # taken in season_id order BEFORE any season's 7b locks — a second
+            # season's mutex can never land after a first season's budget chain.
+            # V1 seasons have no mutex row; lock_budget_hierarchy is a no-op there.
+            account_info = {
+                account_id: info
+                for account_id in accounts
+                if (
+                    info := tx.fetchone(
+                        "SELECT a.season_id, s.workflow_version FROM budget_accounts a "
+                        "JOIN seasons s ON s.id = a.season_id WHERE a.id = %s",
+                        (account_id,),
+                    )
+                )
+                is not None
+            }
+            for season_id in sorted(
+                {
+                    info["season_id"]
+                    for info in account_info.values()
+                    if info["workflow_version"] == "v3"
+                }
+            ):
+                tx.fetchone(
+                    "SELECT 1 FROM season_budget_mutex WHERE season_id = %s FOR UPDATE",
+                    (season_id,),
+                )  # a missing mutex row is corruption: lock_budget_hierarchy raises below
+            for account_id in accounts:  # account_id order (the SQL above)
+                info = account_info.get(account_id)
+                v3 = info is not None and info["workflow_version"] == "v3"
+                parent = lock_budget_hierarchy(tx, account_id) if v3 else None
                 acct = lock_account(tx, account_id)
+                # Rank 7b's within-chain order — account → steps → categories →
+                # reservations — puts the whole budget chain BEFORE the due
+                # reservation rows: the step keys come from a plain read (step
+                # identity is immutable), then the rows are locked FOR UPDATE.
+                due_candidates = tx.fetchall(
+                    "SELECT id, step_key FROM reservations WHERE account_id = %s "
+                    "AND state = 'ACTIVE' AND expires_at <= %s ORDER BY id",
+                    (account_id, when),
+                )
+                if not due_candidates:
+                    continue
+                steps: dict[str, StepRow] | None = None
+                envelope: StepRow | None = None
+                if v3:
+                    step_keys = sorted(
+                        {row["step_key"] for row in due_candidates if row["step_key"] is not None}
+                    )
+                    if step_keys:
+                        steps = {
+                            row["step_key"]: step_from_row(row)
+                            for row in tx.fetchall(
+                                "SELECT * FROM budget_steps WHERE season_id = %s "
+                                "AND step_key = ANY(%s) ORDER BY step_key FOR UPDATE",
+                                (acct.season_id, step_keys),
+                            )
+                        }
+                    if any(key in PRODUCTION_STEP_KEYS for key in step_keys):
+                        envelope = lock_envelope(tx, acct.season_id)
                 cats = lock_categories(tx, account_id)
                 due = tx.fetchall(
                     "SELECT * FROM reservations WHERE account_id = %s AND state = 'ACTIVE' "
                     "AND expires_at <= %s ORDER BY id FOR UPDATE",
                     (account_id, when),
                 )
-                if not due:
-                    continue
-                ledger = Ledger(tx, acct, cats, now=when, new_id=self._new_id)
+                ledger = Ledger(
+                    tx,
+                    acct,
+                    cats,
+                    now=when,
+                    new_id=self._new_id,
+                    steps=steps,
+                    envelope=envelope,
+                    parent=parent,
+                )
                 for res_row in due:
                     res = reservation_from_row(res_row)
                     ledger.expire(res)
@@ -667,7 +996,27 @@ class BudgetService:
         positive = allocation.delta_micro_usd > 0
         if positive:
             account_id = episode_account_id(tx, episode_id)
+            # hierarchy before the child (C3 fix): mutex → SEASON → child
+            parent = lock_budget_hierarchy(tx, account_id)
             account = lock_account(tx, account_id)
+            v3 = parent is not None or account.scope_kind == "SEASON_SETUP"
+            steps: dict[str, StepRow] | None = None
+            envelope: StepRow | None = None
+            if v3:
+                # the production step block + envelope (a family block, before the
+                # categories): whichever lease-window reservation is selected below,
+                # its step row is already locked (§8.2's reconcile row: child →
+                # categories → _lease_window_reservation → charge).
+                steps = {
+                    row["step_key"]: step_from_row(row)
+                    for row in tx.fetchall(
+                        "SELECT * FROM budget_steps WHERE season_id = %s AND step_key IN "
+                        "('step_05','step_06','step_07','step_08','step_09') "
+                        "ORDER BY step_key FOR UPDATE",
+                        (account.season_id,),
+                    )
+                }
+                envelope = lock_envelope(tx, account.season_id)
             categories = lock_categories(tx, account_id)
             reservation = None
             if category is BudgetCategory.GPU_GENERATION:
@@ -675,7 +1024,10 @@ class BudgetService:
                 # compute window overlaps this bucket (earliest overlap for that episode
                 # on that Pod); uncovered existence uses the chain root's lease. Never
                 # "newest reservation per account".
+                # Rank 7b's within-chain order (account → steps → categories →
+                # reservations) puts the category rows BEFORE this reservation lock.
                 reservation = self._lease_window_reservation(tx, bucket, episode_id)
+            reservation_step = reservation.step_key if reservation is not None else None
             receipt = UsageReceipt(
                 receipt_id=uuid5(NAMESPACE_URL, f"runpod-billing:{allocation.allocation_id}"),
                 provider="runpod",
@@ -692,10 +1044,16 @@ class BudgetService:
                 else PriceUnit.GPU_SECOND,
                 observed_at=bucket.observed_at,
                 provenance=Provenance.LIVE_PROVIDER,
+                step_key=reservation_step,
             )
             policy.check_receipt_admissible(receipt, self._settings)
             result = self._post_charge(
-                tx, self._ledger(tx, account, categories), receipt, reservation
+                tx,
+                self._ledger(
+                    tx, account, categories, steps=steps, envelope=envelope, parent=parent
+                ),
+                receipt,
+                reservation,
             )
             tx.execute(
                 "INSERT INTO runpod_billing_budget_postings "
@@ -824,6 +1182,8 @@ class BudgetService:
                     provenance=Provenance.LIVE_PROVIDER,
                 )
                 policy.check_receipt_admissible(receipt, self._settings)
+                # hierarchy before the child (C3 fix): mutex → SEASON → child
+                parent = lock_budget_hierarchy(tx, account_id)
                 account = lock_account(tx, account_id)
                 categories = lock_categories(tx, account_id)
                 replay = self._replay(tx, receipt, account_id)
@@ -831,7 +1191,7 @@ class BudgetService:
                     charge_id = replay.charge_id
                 else:
                     charge_id = self._post_charge(
-                        tx, self._ledger(tx, account, categories), receipt, None
+                        tx, self._ledger(tx, account, categories, parent=parent), receipt, None
                     ).charge_id
             tx.execute(
                 "INSERT INTO runpod_billing_recovery_resolutions "
@@ -885,9 +1245,22 @@ class BudgetService:
         commits with the caller's transaction.
         """
         account_id = self._receipt_account_id(tx, receipt)
+        parent = lock_budget_hierarchy(tx, account_id)
         acct = lock_account(tx, account_id)
+        step = envelope = None
+        if receipt.step_key is not None:
+            step = lock_step(tx, acct.season_id, receipt.step_key)
+            if step.step_key in PRODUCTION_STEP_KEYS:
+                envelope = lock_envelope(tx, acct.season_id)
         cats = lock_categories(tx, account_id)
-        ledger = self._ledger(tx, acct, cats)
+        ledger = self._ledger(
+            tx,
+            acct,
+            cats,
+            steps={step.step_key: step} if step is not None else None,
+            envelope=envelope,
+            parent=parent,
+        )
         replay = self._replay(tx, receipt, acct.id)
         if replay is not None:
             return replay
@@ -925,9 +1298,22 @@ class BudgetService:
             raise Conflict("a GPU interval must be attributed to its lease reservation")
         policy.check_receipt_admissible(receipt, self._settings)
         with self._db.transaction() as tx:
+            parent = lock_budget_hierarchy(tx, account_id)
             acct = lock_account(tx, account_id)
+            step = envelope = None
+            if receipt.step_key is not None:
+                step = lock_step(tx, acct.season_id, receipt.step_key)
+                if step.step_key in PRODUCTION_STEP_KEYS:
+                    envelope = lock_envelope(tx, acct.season_id)
             cats = lock_categories(tx, account_id)
-            ledger = self._ledger(tx, acct, cats)
+            ledger = self._ledger(
+                tx,
+                acct,
+                cats,
+                steps={step.step_key: step} if step is not None else None,
+                envelope=envelope,
+                parent=parent,
+            )
             lease = tx.fetchone(
                 "SELECT l.provider, l.pod_id, l.reservation_id, r.account_id, r.category "
                 "FROM pod_leases l JOIN reservations r ON r.id = l.reservation_id "
@@ -1027,6 +1413,10 @@ class BudgetService:
             return reservation_account_id(tx, receipt.reservation_id)
         if receipt.episode_id is not None:
             return episode_account_id(tx, receipt.episode_id)
+        # a season-named receipt: v1 → the research envelope, v3 → the setup
+        # account (a V3 season's unreserved receipts are setup spend, §3.1)
+        if receipt.season_id is not None and _season_version(tx, receipt.season_id) == "v3":
+            return setup_account_id(tx, receipt.season_id)
         return research_account_id(tx, receipt.season_id)
 
     @staticmethod
@@ -1093,6 +1483,8 @@ class BudgetService:
             raise Conflict("receipt category does not match its reservation")
         if reservation.provider != receipt.provider:
             raise Conflict("receipt provider does not match its reservation")
+        if reservation.step_key != receipt.step_key:
+            raise Conflict("receipt step does not match its reservation")
         return reservation
 
     def _replay(self, tx: Tx, receipt: UsageReceipt, account_id: UUID) -> ChargeResult | None:
@@ -1203,6 +1595,7 @@ class BudgetService:
                 "season_id": account.season_id,
                 "episode_id": account.episode_id,
                 "pod_lease_id": pod_lease_id,
+                "step_key": receipt.step_key,
                 "receipt": jsonb(receipt),
             },
         )
@@ -1230,13 +1623,16 @@ class BudgetService:
             else None
         )
         increment = ledger.check_overrun(charge_id=charge_id, profile=profile)
+        parent_increment = ledger.check_parent_overrun(
+            charge_id=charge_id, profile=profile
+        )  # the separate SEASON-level check (N2-15)
         ledger.flush()
         return ChargeResult(
             charge_id=charge_id,
             receipt_id=receipt.receipt_id,
             account_id=account.id,
             replayed=False,
-            overrun_recorded_micro_usd=increment,
+            overrun_recorded_micro_usd=increment + parent_increment,
         )
 
     # --- transfers ---------------------------------------------------------------------
@@ -1259,6 +1655,7 @@ class BudgetService:
         if not reason or not reason.strip():
             raise SchemaInvalid("transfer requires a reason")
         with self._db.transaction() as tx:
+            lock_budget_hierarchy(tx, account_id)  # 7a → SEASON before the child
             acct = lock_account(tx, account_id)
             cats = lock_categories(tx, account_id)
             if to_category is _METERED and from_category is not _METERED:
@@ -1416,6 +1813,289 @@ class BudgetService:
                 limit="research_allocation",
                 **details,
             )
+
+    # --- cap amendments (AC-11, §5) ------------------------------------------------------
+
+    def _wake_budget_jobs(self, tx: Tx, *, season_id: UUID, episode_id: UUID | None) -> int:
+        """The durable wakeup (§5): RETRY_WAIT/BUDGET jobs retry now, in this transaction.
+
+        The target job rows are locked (#5, id order) BEFORE the budget chain
+        (#7) and re-checked in the UPDATE — no competing transaction takes
+        job→budget locks (A2's only new order; A3 must preserve it).
+        """
+        rows = tx.fetchall(
+            "SELECT id FROM jobs WHERE status = 'RETRY_WAIT' AND defer_reason = 'BUDGET' "
+            "AND season_id = %s AND (%s::uuid IS NULL OR episode_id = %s) ORDER BY id FOR UPDATE",
+            (season_id, episode_id, episode_id),
+        )
+        if not rows:
+            return 0
+        return tx.execute(
+            "UPDATE jobs SET run_after = now() WHERE id = ANY(%s)",
+            ([row["id"] for row in rows],),
+        )
+
+    def _amendment_common(
+        self,
+        tx: Tx,
+        principal: Any,
+        *,
+        account_id: UUID,
+        expected_old_effective: int,
+        expected_revision: int,
+        new_effective: int,
+        category_deltas: dict[str, int],
+        step_deltas: dict[str, int],
+        reason: str,
+        idempotency_key: str,
+    ) -> tuple[int, dict[str, Any]]:
+        """The shared §5 transaction body for both amendment commands."""
+        from microdrama.core.events import append_event
+        from microdrama.core.workflow import require_workflow
+        from microdrama.review.scope import require_season_access
+
+        cleaned_reason = reason.strip() if isinstance(reason, str) else ""
+        if not 1 <= len(cleaned_reason) <= 500:
+            raise SchemaInvalid("an amendment requires a reason of 1..500 characters")
+        # account-scope authorization (N2-9): a foreign scope is NotFound, before
+        # any workflow or financial detail is exposed.
+        season_row = tx.fetchone(
+            "SELECT season_id FROM budget_accounts WHERE id = %s", (account_id,)
+        )
+        if season_row is None:
+            raise NotFound("budget account not found", account_id=str(account_id))
+        require_season_access(tx, principal, season_row["season_id"])
+        require_workflow(tx, season_id=season_row["season_id"], expected="v3")
+        # §5 order: the RETRY_WAIT job rows (#5) BEFORE the budget chain (#7).
+        episode_id = tx.fetchval(
+            "SELECT episode_id FROM budget_accounts WHERE id = %s", (account_id,)
+        )
+        woken = self._wake_budget_jobs(tx, season_id=season_row["season_id"], episode_id=episode_id)
+        # the hierarchy (mutex → SEASON), then the account and the prior tip under
+        # the locks; md_apply_cap_amendment re-runs the same protocol in SQL.
+        parent = lock_budget_hierarchy(tx, account_id)
+        acct = lock_account(tx, account_id)
+        tip = tx.fetchone(
+            "SELECT id, account_revision, new_effective_micro_usd "
+            "FROM account_cap_amendments WHERE account_id = %s "
+            "ORDER BY account_revision DESC LIMIT 1 FOR UPDATE",
+            (account_id,),
+        )
+        tip_revision = tip["account_revision"] if tip is not None else 0
+        if expected_revision != tip_revision:
+            raise StaleRevision(
+                "the account is at a different amendment revision",
+                current_revision=tip_revision,
+                expected_revision=expected_revision,
+            )
+        owner = tx.fetchval(
+            "SELECT owner_id FROM human_sessions WHERE id = %s",
+            (principal.session_id,),
+        )
+        if owner is None:
+            raise Unauthorized("a cap amendment requires a live human owner session")
+        amendment_id = self._new_id()
+        try:
+            revision = tx.fetchval(
+                "SELECT md_apply_cap_amendment(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                (
+                    account_id,
+                    tip["id"] if tip is not None else None,
+                    expected_old_effective,
+                    new_effective,
+                    jsonb(category_deltas),
+                    jsonb(step_deltas) if step_deltas else None,
+                    owner,
+                    principal.session_id,
+                    cleaned_reason,
+                    idempotency_key,
+                    amendment_id,
+                ),
+            )
+        except psycopg.Error as exc:
+            # the function's under-lock prior-tip RAISE surfaces as a raw psycopg
+            # error at this statement (the transaction boundary translates only on
+            # the way out) — translate here, the v3_approvals.py:94 pattern.
+            translated = translate_db_error(exc)
+            if "stale amendment revision" in translated.message:
+                raise StaleRevision(
+                    "the account's effective cap moved since the command was prepared",
+                    account_id=str(account_id),
+                ) from exc
+            raise translated from exc
+        except MicrodramaError as exc:
+            if "stale amendment revision" in exc.message:
+                raise StaleRevision(
+                    "the account's effective cap moved since the command was prepared",
+                    account_id=str(account_id),
+                ) from exc
+            raise
+        assert revision is not None
+        if parent is not None:  # the parent row was locked by the hierarchy helper
+            pass
+        append_event(
+            tx,
+            aggregate_type="season",
+            aggregate_id=acct.season_id,
+            event_type="budget.cap_amended",
+            payload={
+                "account_id": str(account_id),
+                "scope_kind": acct.scope_kind,
+                "season_id": str(acct.season_id),
+                "old_effective_micro_usd": expected_old_effective,
+                "new_effective_micro_usd": new_effective,
+                "reason": cleaned_reason,
+                "actor_owner_id": str(owner),
+                "revision": int(revision),
+            },
+            correlation_id=self._new_id(),
+            occurred_at=self._now(),
+        )
+        return 200, {
+            "amendment_id": str(amendment_id),
+            "account_id": str(account_id),
+            "old_effective_micro_usd": expected_old_effective,
+            "new_effective_micro_usd": new_effective,
+            "account_revision": int(revision),
+            "woken_jobs": woken,
+        }
+
+    def amend_account_cap(
+        self,
+        principal: Any,
+        *,
+        account_id: UUID,
+        expected_old_effective: int,
+        expected_revision: int,
+        new_effective: int,
+        category_deltas: dict[str, int],
+        step_deltas: dict[str, int] | None,
+        reason: str,
+        idempotency_key: str,
+    ) -> dict[str, Any]:
+        """Any later effective-cap change on a v3 account (AC-11, §5).
+
+        Human session + season access; serialised with admission on the §6 chain
+        through md_apply_cap_amendment. A refusal writes nothing.
+        """
+        from microdrama.core.auth import require_human_owner
+
+        require_human_owner(principal)
+        result = self._idempotency.execute(
+            scope="POST /v3/budget/amend-account-cap",
+            key=idempotency_key,
+            principal_id=principal.principal_id,
+            request_hash=canonical_hash(
+                {
+                    "account_id": str(account_id),
+                    "expected_old_effective": expected_old_effective,
+                    "expected_revision": expected_revision,
+                    "new_effective": new_effective,
+                    "category_deltas": category_deltas,
+                    "step_deltas": step_deltas or {},
+                    "reason": reason,
+                }
+            ),
+            action=lambda tx: self._amendment_common(
+                tx,
+                principal,
+                account_id=account_id,
+                expected_old_effective=expected_old_effective,
+                expected_revision=expected_revision,
+                new_effective=new_effective,
+                category_deltas=category_deltas,
+                step_deltas=step_deltas or {},
+                reason=reason,
+                idempotency_key=idempotency_key,
+            ),
+        )
+        return dict(result.body, replayed=result.replayed)
+
+    def approve_setup_budget(
+        self,
+        principal: Any,
+        *,
+        season_id: UUID,
+        amount_micro_usd: int,
+        category_deltas: dict[str, int],
+        step_caps: dict[str, int],
+        reason: str,
+        idempotency_key: str,
+    ) -> dict[str, Any]:
+        """The setup approval: an amendment on the SEASON_SETUP account from 0 (§5).
+
+        Writes the initial budget_steps caps (step_01..step_04, step_10, launch —
+        INSERTs, untouched by the amendment-only UPDATE guard) and lifts the
+        effective cap from base 0 to the approved amount.
+        """
+        from microdrama.budget.ledger import SETUP_STEP_KEYS
+        from microdrama.core.auth import require_human_owner
+
+        require_human_owner(principal)
+        _micro(amount_micro_usd, "amount_micro_usd")
+        if set(step_caps) - SETUP_STEP_KEYS:
+            raise SchemaInvalid("setup step caps may only name setup steps")
+        result = self._idempotency.execute(
+            scope="POST /v3/budget/approve-setup-budget",
+            key=idempotency_key,
+            principal_id=principal.principal_id,
+            request_hash=canonical_hash(
+                {
+                    "season_id": str(season_id),
+                    "amount_micro_usd": amount_micro_usd,
+                    "category_deltas": category_deltas,
+                    "step_caps": step_caps,
+                    "reason": reason,
+                }
+            ),
+            action=lambda tx: self._approve_setup_in(
+                tx,
+                principal,
+                season_id=season_id,
+                amount_micro_usd=amount_micro_usd,
+                category_deltas=category_deltas,
+                step_caps=step_caps,
+                reason=reason,
+                idempotency_key=idempotency_key,
+            ),
+        )
+        return dict(result.body, replayed=result.replayed)
+
+    def _approve_setup_in(
+        self,
+        tx: Tx,
+        principal: Any,
+        *,
+        season_id: UUID,
+        amount_micro_usd: int,
+        category_deltas: dict[str, int],
+        step_caps: dict[str, int],
+        reason: str,
+        idempotency_key: str,
+    ) -> tuple[int, dict[str, Any]]:
+
+        account_id = setup_account_id(tx, season_id)
+        # Initial step caps are INSERTs of rows that do not exist yet (§2.2);
+        # md_apply_cap_amendment's step UPDATEs then find them and pass the
+        # amendment-only guard through this transaction's amendment row.
+        for step_key in sorted(step_caps):
+            tx.execute(
+                "INSERT INTO budget_steps (season_id, step_key, cap_micro_usd) "
+                "VALUES (%s, %s, %s) ON CONFLICT (season_id, step_key) DO NOTHING",
+                (season_id, step_key, step_caps[step_key]),
+            )
+        return self._amendment_common(
+            tx,
+            principal,
+            account_id=account_id,
+            expected_old_effective=0,
+            expected_revision=0,
+            new_effective=amount_micro_usd,
+            category_deltas=category_deltas,
+            step_deltas=step_caps,
+            reason=reason,
+            idempotency_key=idempotency_key,
+        )
 
     # --- reports -----------------------------------------------------------------------
 

@@ -84,6 +84,10 @@ from microdrama.rendering.pods import (
 )
 
 RENDERING_NAMESPACE = uuid5(NAMESPACE_URL, "https://microdrama.invalid/rendering/v1")
+# A2 §2.2: a V3 lease hold is production render capacity — it reserves against
+# the production GPU step of the episode's account. Phase B's step split may
+# name it precisely; the hold's step is fixed here until then.
+LEASE_STEP_KEY = "step_05"
 LIVE_LEASE_STATES = ("CLAIMED", "ACTIVE", "TRANSFERRING")
 _LIVE_SQL = "lease_state IN ('CLAIMED', 'ACTIVE', 'TRANSFERRING')"
 TERMINAL_LEASE_STATES = ("RELEASED", "EXPIRED", "ORPHANED")
@@ -860,6 +864,18 @@ class LeaseService:
                 (self._manager.provider_id, token),
             )
 
+    def _episode_step_key(self, episode_id: UUID) -> str | None:
+        """The budget step a lease hold names: the production GPU step for a V3
+        episode's account, None for V1 (A2 §2.2/§2.4 — every posting path passes
+        the field through; phase B may split production steps further)."""
+        with self._db.transaction(readonly=True) as tx:
+            version = tx.fetchval(
+                "SELECT s.workflow_version FROM episodes e "
+                "JOIN seasons s ON s.id = e.season_id WHERE e.id = %s",
+                (episode_id,),
+            )
+        return LEASE_STEP_KEY if version == "v3" else None
+
     def _reserve_for_lease(
         self, request: PodLeaseClaimRequest, ttl: int
     ) -> tuple[Reservation, bool]:
@@ -867,6 +883,9 @@ class LeaseService:
         assert price is not None  # check_acquisition_filters already refused None
         window = ttl + self._config.shutdown_margin_ms
         worst = price.unit_price_micro_usd * _ceil_div(window, 1000)
+        # A2/0033: a V3 production reservation names its budget step (the lease
+        # hold is render capacity — the production GPU step); V1 keeps no step.
+        step_key = self._episode_step_key(request.episode_id)
         budget_request = BudgetReservationRequest(
             request_id=uuid5(RENDERING_NAMESPACE, f"claim:{request.semantic_key}"),
             semantic_key=request.semantic_key,
@@ -883,6 +902,7 @@ class LeaseService:
             worst_case_micro_usd=worst,
             is_shutdown_or_cleanup=False,
             expires_at=self._now() + _ms(window),
+            step_key=step_key,
         )
         try:
             return self._budget.reserve(budget_request), False
@@ -1492,6 +1512,7 @@ class LeaseService:
             worst_case_micro_usd=worst,
             is_shutdown_or_cleanup=True,
             expires_at=self._now() + _ms(margin),
+            step_key=self._episode_step_key(row["owner_episode_id"]),
         )
         try:
             return self._budget.reserve(request).id

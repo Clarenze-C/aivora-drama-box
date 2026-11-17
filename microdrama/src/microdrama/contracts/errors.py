@@ -123,6 +123,18 @@ class NotAvailable(Conflict):
     code = "NOT_AVAILABLE"
 
 
+class UnsupportedScope(SchemaInvalid):
+    """A budget scope kind this path does not serve (A2 §3.1, AC-10).
+
+    Lookup is explicit per scope kind: today's non-EPISODE → research fallback
+    survives for V1 only; a v3 season has no research envelope, a v1 season has no
+    setup account, and any future unkindled scope is a hard refusal — never a
+    silent route.
+    """
+
+    code = "UNSUPPORTED_SCOPE"
+
+
 # --- Budget ------------------------------------------------------------------
 
 

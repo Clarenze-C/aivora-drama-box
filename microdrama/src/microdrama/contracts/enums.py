@@ -229,6 +229,10 @@ class BudgetCategory(StrEnum):
 class BudgetScopeKind(StrEnum):
     EPISODE = "EPISODE"
     SEASON_RESEARCH = "SEASON_RESEARCH"  # prospective pre-Gate-1 research envelope
+    SEASON_SETUP = "SEASON_SETUP"  # A2: the v3 setup sub-budget (base 0 until approved)
+    # §2.4: SEASON (the v3 aggregate envelope) is deliberately NOT a reservation
+    # scope — the aggregate account takes no reservations; AccountRow.scope_kind
+    # is a plain string, so the account kinds need no enum member here.
 
 
 class CostBasis(StrEnum):

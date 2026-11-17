@@ -662,7 +662,7 @@
     "model": "BillingInvoiceVerification"
   },
   "examples/v1/valid/BudgetReservationRequest.json": {
-    "canonical_sha256": "029705dc5882230aa01d9f58846bcdfe94b2b850d6ffb4d6df5191177e5ff154",
+    "canonical_sha256": "3acf67fd625d9abd620bc01ab0ca3d0307d9eeffacd973114bd842d1cddebc09",
     "expect": "valid",
     "model": "BudgetReservationRequest"
   },
@@ -762,7 +762,7 @@
     "model": "ProviderOperation"
   },
   "examples/v1/valid/ProviderOperationResult.json": {
-    "canonical_sha256": "398c965b03a40e22a74d996355e9b8145bbe06620be28df59742a5c9128e7ba4",
+    "canonical_sha256": "36c40b201e479ec97986161bd03bfb4886cf02edeaf6d6205a876dc93d22be6f",
     "expect": "valid",
     "model": "ProviderOperationResult"
   },
@@ -882,7 +882,7 @@
     "model": "ShotManifest"
   },
   "examples/v1/valid/UsageReceipt.json": {
-    "canonical_sha256": "2bee4a385a6b9852d5521d1e6c3583afa8bda51d25d3117ceb30448664137b3b",
+    "canonical_sha256": "2f6765d8737748c2bc9ad5a213e4ffddcfef8e262cfd31bc00c290c5729aec75",
     "expect": "valid",
     "model": "UsageReceipt"
   }

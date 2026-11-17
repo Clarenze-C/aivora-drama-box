@@ -616,9 +616,17 @@ def test_production_and_release_edges_are_not_available(db, world) -> None:
 def test_a2_a3_b_gated_commands_refuse_without_writes(db, world) -> None:
     scope = _seed_scope(db, world)
     machine = Principal(principal_id="svc:commands-test", kind="SCHEDULER")
+    # A2 (AR-6) activated create_v3_season as a real human-owner command: a
+    # service principal now refuses Unauthorized before any write (and
+    # create_v3_episodes became the tx-level STORY LOCK helper — no longer a
+    # principal-facing stub at all). The still-gated commands keep NotAvailable.
+    from microdrama.contracts.errors import Unauthorized
+
+    with pytest.raises(Unauthorized):
+        world.v3_tracks.create_v3_season(
+            machine, intake_ref="x", idempotency_key="a2a3b-create-season"
+        )
     for call in (
-        lambda: world.v3_tracks.create_v3_season(machine, intake_ref="x"),
-        lambda: world.v3_tracks.create_v3_episodes(machine, season_id=scope["season_id"], count=2),
         lambda: world.v3_tracks.cancel_season(machine, season_id=scope["season_id"]),
         lambda: world.v3_tracks.cancel_episode(machine, episode_id=uuid.uuid4()),
         lambda: world.v3_tracks.rewind_for_amendment(
