@@ -1312,49 +1312,72 @@ class BudgetService:
                     envelope = lock_envelope(tx, account.season_id)
                 categories = lock_categories(tx, account_id)
                 reservation = None
+                interval_already_attributed = False
                 if category is BudgetCategory.GPU_GENERATION:
                     reservation = self._lease_window_reservation(tx, bucket, assigned_episode_id)
-                posting_step = self._resolve_posting_step(
-                    reservation=reservation,
-                    v3=v3,
-                    steps=steps,
-                    explicit_step=step_key,
-                    context="recovery reassignment",
-                )
-                receipt = UsageReceipt(
-                    receipt_id=uuid5(NAMESPACE_URL, f"runpod-billing:{allocation_id}"),
-                    provider="runpod",
-                    provider_receipt_id=f"billing-allocation:{allocation_id}",
-                    kind=ReceiptKind.ADJUSTMENT,
-                    cost_basis=CostBasis.PROVIDER_REPORTED,
-                    reservation_id=reservation.id if reservation is not None else None,
-                    episode_id=assigned_episode_id,
-                    category=category,
-                    amount_micro_usd=row["delta_micro_usd"],
-                    units=0,
-                    unit=PriceUnit.GIGABYTE if row["component"] == "DISK" else PriceUnit.GPU_SECOND,
-                    observed_at=bucket.observed_at,
-                    provenance=Provenance.LIVE_PROVIDER,
-                    step_key=posting_step,
-                )
-                policy.check_receipt_admissible(receipt, self._settings)
-                replay = self._replay(tx, receipt, account_id)
-                if replay is not None:
-                    charge_id = replay.charge_id
+                    if (
+                        reservation is not None
+                        and tx.fetchone(
+                            _OVERLAP_SQL,
+                            ("runpod", bucket.pod_id, bucket.bucket_start, bucket.bucket_end),
+                        )
+                        is not None
+                    ):
+                        # The root-lease fallback links this delta to the very
+                        # hold that already carries the pod's attributed
+                        # interval (the janitor's late-pod adjustment): the
+                        # recovery delta is the SAME liability, so record the
+                        # audited reassignment and post no second charge on the
+                        # closed hold (HC2: exactly one ADJUSTMENT per interval;
+                        # an adjustment after settlement is additive — A2R-4 —
+                        # and would double-bill the window).
+                        interval_already_attributed = True
+                if interval_already_attributed:
+                    charge_id = None
                 else:
-                    charge_id = self._post_charge(
-                        tx,
-                        self._ledger(
+                    posting_step = self._resolve_posting_step(
+                        reservation=reservation,
+                        v3=v3,
+                        steps=steps,
+                        explicit_step=step_key,
+                        context="recovery reassignment",
+                    )
+                    receipt = UsageReceipt(
+                        receipt_id=uuid5(NAMESPACE_URL, f"runpod-billing:{allocation_id}"),
+                        provider="runpod",
+                        provider_receipt_id=f"billing-allocation:{allocation_id}",
+                        kind=ReceiptKind.ADJUSTMENT,
+                        cost_basis=CostBasis.PROVIDER_REPORTED,
+                        reservation_id=reservation.id if reservation is not None else None,
+                        episode_id=assigned_episode_id,
+                        category=category,
+                        amount_micro_usd=row["delta_micro_usd"],
+                        units=0,
+                        unit=PriceUnit.GIGABYTE
+                        if row["component"] == "DISK"
+                        else PriceUnit.GPU_SECOND,
+                        observed_at=bucket.observed_at,
+                        provenance=Provenance.LIVE_PROVIDER,
+                        step_key=posting_step,
+                    )
+                    policy.check_receipt_admissible(receipt, self._settings)
+                    replay = self._replay(tx, receipt, account_id)
+                    if replay is not None:
+                        charge_id = replay.charge_id
+                    else:
+                        charge_id = self._post_charge(
                             tx,
-                            account,
-                            categories,
-                            steps=steps,
-                            envelope=envelope,
-                            parent=parent,
-                        ),
-                        receipt,
-                        reservation,
-                    ).charge_id
+                            self._ledger(
+                                tx,
+                                account,
+                                categories,
+                                steps=steps,
+                                envelope=envelope,
+                                parent=parent,
+                            ),
+                            receipt,
+                            reservation,
+                        ).charge_id
             tx.execute(
                 "INSERT INTO runpod_billing_recovery_resolutions "
                 "(allocation_id,assigned_episode_id,charge_id,actor_ref,reason,resolved_at) "
