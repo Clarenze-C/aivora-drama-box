@@ -99,7 +99,8 @@ def _receipt(
     )
 
 
-def _locked_season(world, principal, *, count: int = 2, setup_amount: int = 30_000_000):
+def _locked_season(world, principal, *, count: int = 2, setup_amount: int = 30_000_000,
+                   cost_policy=None):
     from microdrama.budget.ledger import SETUP_STEP_KEYS
 
     result = world.v3_tracks.create_v3_season(
@@ -119,9 +120,22 @@ def _locked_season(world, principal, *, count: int = 2, setup_amount: int = 30_0
     )
     with world.db.transaction() as tx:
         episodes = world.v3_tracks.create_v3_episodes_in(
-            tx, season_id=season_id, count=count, binding_hash="cd" * 32
+            tx, season_id=season_id, count=count, binding_hash="cd" * 32,
+            cost_policy=cost_policy,
         )
     return season_id, episodes
+
+
+def _gpu_heavy_policy():
+    """The A-T9 plan policy: nearly the whole cap on GPU so near-cap holds are
+    admissible at category level."""
+    from microdrama.contracts.primitives import DEFAULT_BUDGET_ALLOCATION_MICRO_USD
+    from microdrama.contracts.season import CostPolicy
+
+    allocation = {key: 0 for key in DEFAULT_BUDGET_ALLOCATION_MICRO_USD}
+    allocation[BudgetCategory.GPU_GENERATION] = 9_750_000
+    allocation[BudgetCategory.RECOVERY_HEADROOM] = 250_000
+    return CostPolicy(allocation_micro_usd=allocation)
 
 
 def _episode_accounts(world, season_id: UUID) -> list[UUID]:
@@ -638,3 +652,109 @@ def test_forecast_blocker_and_the_cast_lock_conditions_seam(world, db: Database)
             == 1
         )
         assert forecast_gate_blockers(tx, season_id) == []
+
+
+# --- A2 fix round 1: provider totals follow apply_receipt semantics (A2R-4), nullable estimates
+# (A2R-9), amendment-aware summaries (A2R-7) -------------------------------------------------------
+
+
+def test_provider_totals_follow_apply_receipt_semantics(world, db: Database) -> None:
+    """A2R-4, Codex's exact table: ACCRUAL 400 → +ADJUSTMENT 100 (against the
+    still-open hold: accrued exposure) → SETTLEMENT 600 (replaces the accrued)
+    — the panel reports accrued 0 / settled 600, never 400/100 then 0/700.
+    An ADJUSTMENT after the settlement is additive settled money."""
+    principal = _principal(world)
+    season_id, episodes = _locked_season(world, principal)
+    hold = _reserve(world, episode_id=episodes[0], worst=1_000_000, key="a2r4-hold")
+    from microdrama.budget.reports import season_costs_v3
+
+    def panel():
+        view = season_costs_v3(db, season_id)
+        return {(p.provider, p.step_key): p for p in view.providers}[("fake-runpod", "step_05")]
+
+    world.budget.record_usage(
+        _receipt("a2r4-accrual", ReceiptKind.ACCRUAL, 400_000, episodes[0], reservation=hold.id)
+    )
+    assert (panel().accrued_micro_usd, panel().settled_micro_usd) == (400_000, 0)
+    world.budget.record_usage(
+        _receipt("a2r4-adjust", ReceiptKind.ADJUSTMENT, 100_000, episodes[0], reservation=hold.id)
+    )
+    # the adjustment against the ACTIVE reservation is ACCRUED exposure — the
+    # pre-fix panel misclassified it as settled money (400/100)
+    assert (panel().accrued_micro_usd, panel().settled_micro_usd) == (500_000, 0)
+    world.budget.record_usage(
+        _receipt("a2r4-settle", ReceiptKind.SETTLEMENT, 600_000, episodes[0], reservation=hold.id)
+    )
+    # the settlement REPLACES the accrued exposure — the pre-fix panel
+    # double-counted the replaced adjustment into settled (0/700)
+    assert (panel().accrued_micro_usd, panel().settled_micro_usd) == (0, 600_000)
+    # an adjustment AFTER the settlement is additive settled money
+    world.budget.record_usage(
+        _receipt("a2r4-late", ReceiptKind.ADJUSTMENT, 50_000, episodes[0], reservation=hold.id)
+    )
+    assert (panel().accrued_micro_usd, panel().settled_micro_usd) == (0, 650_000)
+
+
+def test_all_unknown_estimates_report_none_never_zero(world, db: Database) -> None:
+    """A2R-9: an all-unknown estimate set reports ``estimated_micro_usd=None``
+    — §6's unknowns stay unknown, never a COALESCEd 0."""
+    principal = _principal(world)
+    season_id, _episodes = _locked_season(world, principal)
+    with db.transaction() as tx:
+        from microdrama.testing.seed import seed_job
+
+        job_id = seed_job(tx, semantic_key="a2r9-llm")
+        tx.execute(
+            "INSERT INTO llm_invocations (id, logical_call_id, invocation_id, job_id, "
+            "season_id, profile, model, max_budget_microusd, frozen_call_text, "
+            "frozen_call_sha256, cost_estimate_microusd) "
+            "VALUES (%s, %s, %s, %s, %s, 'claude', 'x', 1000, 't', %s, NULL)",
+            (
+                uuid.uuid4(),
+                "a2r9-logical",
+                uuid.uuid4(),
+                job_id,
+                season_id,
+                uuid.uuid4().hex + uuid.uuid4().hex,
+            ),
+        )
+    from microdrama.budget.reports import season_costs_v3
+
+    estimates = season_costs_v3(db, season_id).llm_estimates
+    assert estimates.estimated_count == 0
+    assert estimates.estimated_micro_usd is None  # unknown, never 0
+    assert estimates.unknown_estimate_count == 1
+
+
+def test_episode_summary_allowance_is_amendment_aware(world, db: Database) -> None:
+    """A2R-7: the legacy episode summary's allowance arithmetic uses the
+    EFFECTIVE cap — after a v3 amendment raises an episode's cap, the reported
+    allowance and remaining headroom follow it (v1 responses are unchanged:
+    v1 accounts can never carry an amendment)."""
+    from microdrama.budget.reports import summary_for_episode
+
+    principal = _principal(world)
+    season_id, episodes = _locked_season(world, principal, count=10, cost_policy=_gpu_heavy_policy())
+    _reserve(world, episode_id=episodes[0], worst=6_000_000, key="a2r7-hold")
+    with db.transaction(readonly=True) as tx:
+        from microdrama.budget.ledger import episode_account_id
+
+        account_id = episode_account_id(tx, episodes[0])
+    before = summary_for_episode(db, episodes[0])
+    assert before.remaining_micro_usd == 10_000_000 - 6_000_000 - 250_000
+    # the season envelope still has room around the child's commitment, so the
+    # child raise is admissible without an aggregate amendment
+    world.budget.amend_account_cap(
+        principal,
+        account_id=account_id,
+        expected_old_effective=10_000_000,
+        expected_revision=0,
+        new_effective=14_000_000,
+        category_deltas={"GPU_GENERATION": 4_000_000},
+        step_deltas=None,
+        reason="A2R-7 summary amendment",
+        idempotency_key=f"a2r7-{uuid.uuid4().hex[:8]}",
+    )
+    after = summary_for_episode(db, episodes[0])
+    assert after.episode_cap_micro_usd == 14_000_000  # amendment-aware allowance
+    assert after.remaining_micro_usd == 14_000_000 - 6_000_000 - 250_000

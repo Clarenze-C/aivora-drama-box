@@ -205,6 +205,21 @@ class BudgetReservationRequest(VersionedPayload):
         return self
 
 
+def reservation_request_hash(request: BudgetReservationRequest) -> str:
+    """The reservation's replay identity (its ``request_hash``).
+
+    A stepless (v1) request keeps its **historical canonical representation**:
+    ``step_key`` is omitted from the hash when it is ``None`` (A2R-3), so a
+    reservation created before the field existed — its stored hash was computed
+    over the pre-A2 payload — replays identically after A2 instead of raising
+    ``IdempotencyConflict``. A step-carrying (v3) request hashes the full
+    payload, step included.
+    """
+    if request.step_key is None:
+        return canonical_hash(request.model_dump(mode="python", exclude={"step_key"}))
+    return canonical_hash(request)
+
+
 class UsageReceipt(VersionedPayload):
     """Observed usage. Fakes emit SYNTHETIC_FAKE; only PROVIDER_REPORTED/BILLED are measured."""
 

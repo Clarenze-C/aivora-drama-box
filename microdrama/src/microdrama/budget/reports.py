@@ -46,12 +46,19 @@ def _synthetic_fake_micro_usd(tx: Tx, account_id: UUID) -> int:
 def _summary(account: AccountRow, synthetic: int) -> CostSummary:
     committed = account.committed
     # Headroom for paid dispatch: the shutdown reserve is protected, so it is not "remaining".
+    # The allowance arithmetic uses the EFFECTIVE cap (A2R-7): amendment-aware on
+    # v3 accounts, identical to the base cap on v1 accounts (which can never be
+    # amended), so v1 responses are unchanged.
     return CostSummary(
-        episode_cap_micro_usd=account.cap,
+        # the amendment-aware allowance (effective cap): identical to the base
+        # cap on v1 accounts, which can never carry an amendment
+        episode_cap_micro_usd=account.effective_cap,
         settled_micro_usd=account.settled,
         accrued_micro_usd=account.accrued,
         reserved_outstanding_micro_usd=account.reserved,
-        remaining_micro_usd=max(account.cap - committed - account.shutdown_reserve, 0),
+        remaining_micro_usd=max(
+            account.effective_cap - committed - account.shutdown_reserve, 0
+        ),
         shutdown_reserve_micro_usd=account.shutdown_reserve,
         synthetic_fake_micro_usd=synthetic,
     )
@@ -357,8 +364,12 @@ def season_costs_v3(db: Database, season_id: UUID) -> SeasonCostsV3:
                 (season_id,),
             )
         ]
-        # provider totals over each reservation's CURRENT finals: an accrual a
-        # settlement later replaced counts once (replacement-aware, N2-13)
+        # provider totals over each reservation's CURRENT finals, following
+        # Ledger.apply_receipt semantics exactly (A2R-4): an ACCRUAL or an
+        # ADJUSTMENT against a still-open reservation is accrued exposure a
+        # later SETTLEMENT replaces (counted in neither column once replaced);
+        # an ADJUSTMENT after the close is additive settled money; an
+        # unreserved receipt settles in full the moment it posts.
         providers = [
             ProviderCostsPanel(
                 provider=row["provider"],
@@ -369,10 +380,15 @@ def season_costs_v3(db: Database, season_id: UUID) -> SeasonCostsV3:
             for row in tx.fetchall(
                 "SELECT c.provider, c.step_key, "
                 "COALESCE(SUM(c.amount_micro_usd) FILTER (WHERE c.kind IN "
-                "('SETTLEMENT','ADJUSTMENT')), 0)::bigint AS settled, "
-                "COALESCE(SUM(c.amount_micro_usd) FILTER (WHERE c.kind = 'ACCRUAL' "
-                "AND (c.reservation_id IS NULL OR (r.state NOT IN ('SETTLED','RELEASED') "
-                "AND COALESCE(r.settled_micro_usd, 0) = 0))), 0)::bigint AS accrued "
+                "('ACCRUAL','ADJUSTMENT') AND r.id IS NOT NULL "
+                "AND r.state NOT IN ('SETTLED','RELEASED') "
+                "AND COALESCE(r.settled_micro_usd, 0) = 0), 0)::bigint AS accrued, "
+                "COALESCE(SUM(c.amount_micro_usd) FILTER (WHERE c.kind = 'SETTLEMENT' "
+                "OR c.reservation_id IS NULL "
+                "OR (c.kind = 'ADJUSTMENT' AND r.id IS NOT NULL "
+                "AND r.state IN ('SETTLED','RELEASED') AND c.created_at > COALESCE("
+                "(SELECT MAX(s.created_at) FROM charges s WHERE s.reservation_id = r.id "
+                "AND s.kind = 'SETTLEMENT'), r.closed_at))), 0)::bigint AS settled "
                 "FROM charges c LEFT JOIN reservations r ON r.id = c.reservation_id "
                 "JOIN budget_accounts a ON a.id = c.account_id "
                 "WHERE a.season_id = %s GROUP BY 1, 2 ORDER BY 1, 2",
@@ -389,8 +405,10 @@ def season_costs_v3(db: Database, season_id: UUID) -> SeasonCostsV3:
             or 0
         )
         estimates_row = tx.fetchone(
+            # A2R-9: the estimate sum stays nullable — an all-unknown set
+            # reports None, never a COALESCEd zero (§6's unknowns stay unknown)
             "SELECT count(*) FILTER (WHERE cost_estimate_microusd IS NOT NULL) AS known, "
-            "COALESCE(SUM(cost_estimate_microusd), 0)::bigint AS total, "
+            "SUM(cost_estimate_microusd)::bigint AS total, "
             "count(*) FILTER (WHERE cost_estimate_microusd IS NULL) AS unknown "
             "FROM llm_invocations WHERE season_id = %s",
             (season_id,),
@@ -418,7 +436,11 @@ def season_costs_v3(db: Database, season_id: UUID) -> SeasonCostsV3:
             subscription=SubscriptionCostsPanel(invocation_count=subscription_count),
             llm_estimates=LlmEstimatePanel(
                 estimated_count=int(estimates_row["known"]),
-                estimated_micro_usd=int(estimates_row["total"]),
+                estimated_micro_usd=(
+                    int(estimates_row["total"])
+                    if estimates_row["total"] is not None
+                    else None  # A2R-9: all-unknown stays unknown, never 0
+                ),
                 unknown_estimate_count=int(estimates_row["unknown"]),
             ),
             quota=QuotaObservationPanel(
