@@ -377,6 +377,9 @@ def test_amendment_wakes_budget_jobs_and_replays(world, db: Database) -> None:
             (season_id, job_id),
         )
     key = f"at9-amend-{uuid.uuid4().hex[:8]}"
+    with db.transaction(readonly=True) as tx:
+        run_after_before = tx.fetchval("SELECT run_after FROM jobs WHERE id = %s", (job_id,))
+    assert run_after_before is not None and str(run_after_before) > "2000-01-01"
     result = world.budget.amend_account_cap(
         principal,
         account_id=setup_account_id_db(world, season_id),
@@ -391,8 +394,13 @@ def test_amendment_wakes_budget_jobs_and_replays(world, db: Database) -> None:
     assert result["account_revision"] == 2
     assert result["woken_jobs"] == 1
     with db.transaction(readonly=True) as tx:
+        # the wakeup oracle observes the CHANGE: run_after was seeded an hour
+        # out and the amendment pulled it to now-ish (A2R-15 — not merely
+        # "is not null")
         run_after = tx.fetchval("SELECT run_after FROM jobs WHERE id = %s", (job_id,))
-        assert run_after is not None
+        since = tx.fetchval("SELECT now() - interval '5 minutes'")
+    assert run_after != run_after_before, (run_after_before, run_after)
+    assert run_after >= since, (run_after, since)
     replay = world.budget.amend_account_cap(
         principal,
         account_id=setup_account_id_db(world, season_id),
@@ -605,14 +613,32 @@ def test_direct_sql_negatives_part_1(world, db: Database, db_dsn: str) -> None:
             conn.execute("TRUNCATE budget_steps")
             conn.commit()
 
-    # non-integer number writes refuse on every new table
-    with pytest.raises(Conflict):
+    # Non-integer number writes refuse on every new table (A2R-15's oracle
+    # fix): the guard inspects to_jsonb(NEW), so the reachable witness is a
+    # jsonb column carrying a float — a float LITERAL bound to a bigint column
+    # is rounded by the assignment cast before any trigger sees the row (the
+    # pre-fix cap-column witness was rejected by the amendment-only guard, an
+    # unrelated rule). The integer trigger fires first on account_cap_amendments
+    # (alphabetical trigger order), so this proves the INTEGER rule.
+    with pytest.raises(Conflict, match="non-integer numbers"):
         with db.transaction() as tx:
             tx.execute(
-                "UPDATE budget_steps SET cap_micro_usd = 1.5 WHERE season_id = %s "
-                "AND step_key = 'step_01'",
-                (season_id,),
+                "INSERT INTO account_cap_amendments (id, account_id, account_revision, "
+                "old_effective_micro_usd, new_effective_micro_usd, category_deltas, "
+                "category_baseline, step_deltas, actor_owner_id, actor_session_id, reason, "
+                "idempotency_key) VALUES (%s, %s, 99, 0, 0, '{\"RESEARCH_SCRIPT_PROMPTS_"
+                "METADATA\": 1.5}'::jsonb, '{}'::jsonb, "
+                "'{}'::jsonb, %s, %s, 'float witness', %s)",
+                (
+                    uuid.uuid4(),
+                    setup,
+                    _actor_ids(db, principal)[0],
+                    _actor_ids(db, principal)[1],
+                    f"at9-float-{uuid.uuid4().hex[:6]}",
+                ),
             )
+    # budget_steps/season_budget_mutex carry only integer columns: the catalog
+    # tests (test_schema_catalog) own the generic trigger coverage for them.
 
     # a reservation's step identity is immutable; the envelope takes no reservations
     reservation = world.budget.reserve(
@@ -1159,17 +1185,25 @@ def test_mismatched_scope_decision_locks_nothing_and_is_refused(
         binding_sha256="bb" * 32,
         idempotency_key=f"at9-loc2-{uuid.uuid4().hex[:8]}",
     )
-    with pytest.raises(GateNotReady):
-        with db.transaction() as tx:
+    caught = None
+    probed = None
+    with db.transaction() as tx:
+        try:
             lock_scope_track(tx, command)
-    with psycopg.connect(db_dsn) as conn:
-        row = conn.execute(
-            "SELECT et.id FROM episode_tracks et JOIN episodes e ON e.id = et.episode_id "
-            "WHERE et.episode_id = %s FOR UPDATE OF et NOWAIT",
-            (episode_b,),
-        ).fetchone()
-        conn.commit()
-    assert row is not None
+        except GateNotReady as exc:
+            caught = exc  # refused INSIDE the transaction, which stays open —
+        assert caught is not None
+        # the NOWAIT probe runs NOW, while the original transaction is still
+        # open and holds whatever it locked, proving the mismatched scope
+        # locked NOTHING (A2R-15: never after the transaction's rollback)
+        with psycopg.connect(db_dsn) as conn:
+            probed = conn.execute(
+                "SELECT et.id FROM episode_tracks et JOIN episodes e ON e.id = et.episode_id "
+                "WHERE et.episode_id = %s FOR UPDATE OF et NOWAIT",
+                (episode_b,),
+            ).fetchone()
+            conn.commit()
+        assert probed is not None
 
 
 def test_season_account_takes_no_reservations_direct_sql(world, db: Database) -> None:
@@ -1204,3 +1238,410 @@ def test_season_account_takes_no_reservations_direct_sql(world, db: Database) ->
                     datetime.now(UTC) + timedelta(hours=1),
                 ),
             )
+
+
+# --- A2 fix round 1: the A-T9 negatives Codex listed as missing (A2R-15) ----------------------------
+
+
+def test_admission_matrix_four_distinct_refusals(world, db: Database) -> None:
+    """The explicit four-level admission matrix: at their OWN thresholds, the
+    same request shape is refused by UnknownPrice (no known price) → step
+    BudgetExhausted(step_key) → child cap → season envelope, in the §3.3
+    order — four distinct rejections, each the intended one."""
+    from microdrama.contracts.errors import UnknownPrice
+
+    principal = _principal(world)
+    season_id = _create_v3_season(world, principal)
+    _approve_setup(world, principal, season_id, amount=30_000_000)
+    _setup_hold(world, season_id, 30_000_000, "matrix-setup-spend")  # committed setup
+    episode_ids = _lock_episodes(
+        world, principal, season_id, count=10, cost_policy=_gpu_heavy_policy()
+    )
+    episode = episode_ids[0]
+    base = dict(
+        scope=BudgetScopeKind.EPISODE,
+        category=BudgetCategory.GPU_GENERATION,
+        semantic_key="",
+        season_id=season_id,
+        episode_id=episode,
+        step_key="step_05",
+        operation_kind="render.frame",
+    )
+    # 1. unit price: no price known -> UnknownPrice, before any budget check
+    with pytest.raises(UnknownPrice):
+        request = _reserve_request(**base | {"semantic_key": "matrix-price", "worst": 9_750_000})
+        world.budget.reserve(request.model_copy(update={"price": None}))
+    # 2. step: step_05's season cap is 2M x 10 = 20M; a 20M+1 hold on the step
+    #    refuses with the step's own numbers while the child cap (10M) and the
+    #    envelope (100M) would also refuse — the FIRST refusal names the step
+    with pytest.raises(BudgetExhausted) as step_refusal:
+        world.budget.reserve(
+            _reserve_request(**base | {"semantic_key": "matrix-step", "worst": 20_000_001})
+        )
+    assert step_refusal.value.message == "step budget exhausted"
+    assert step_refusal.value.details.get("step_key") == "step_05"
+    # 3. child: a 9.75M hold fills the child exactly (9.75M + 0.25M shutdown
+    #    reserve = the 10M cap; on step_09, leaving steps 5-8 free for level 4);
+    #    the next hold still fits its step and category but refuses at the CHILD
+    world.budget.reserve(
+        _reserve_request(
+            **base
+            | {"semantic_key": "matrix-child-fill", "worst": 9_750_000, "step_key": "step_09"}
+        )
+    )
+    with pytest.raises(BudgetExhausted) as child_refusal:
+        world.budget.reserve(
+            _reserve_request(**base | {"semantic_key": "matrix-child", "worst": 250_001})
+        )
+    assert child_refusal.value.message == "episode allowance exhausted"
+    # 4. season envelope: setup 30M + episode 0's 9.75M + six episodes x 9M
+    #    (chunks [2,2,2,2,1]M across steps 5-9) + episode 7's first three chunks
+    #    = 99.75M of the 100M envelope — episode 7's next 2M hold still fits its
+    #    own child cap (6M + 2M + 0.25M reserve ≤ 10M), its category (8M ≤ 9.75M)
+    #    and every step, and is refused at the AGGREGATE.
+    chunks = [2_000_000, 2_000_000, 2_000_000, 2_000_000, 1_000_000]  # 9M
+    for index in range(1, 7):
+        _episode_holds(world, season_id, episode_ids[index], chunks, f"matrix-env-{index}")
+    _episode_holds(world, season_id, episode_ids[7], chunks[:3], "matrix-env-7")
+    with pytest.raises(BudgetExhausted) as season_refusal:
+        world.budget.reserve(
+            _reserve_request(
+                **base
+                | {
+                    "semantic_key": "matrix-envelope",
+                    "episode_id": episode_ids[7],
+                    "worst": 2_000_000,
+                }
+            )
+        )
+    assert season_refusal.value.message == "season envelope exhausted"
+
+
+def test_valid_multi_step_reduction_commits_and_bounds_hold(world, db: Database) -> None:
+    """N2R3-3's valid multi-step reduction: lowering the setup cap 60M→30M
+    while its steps go 30M/30M→15M/15M COMMITS (no row-time aggregate bound
+    refuses the intermediate 45M); a step_deltas-named step left un-updated,
+    and a completed state breaking Σ setup caps ≤ setup effective, refuse at
+    commit; a named step updated to an UNAPPROVED value refuses row-time."""
+    principal = _principal(world)
+    season_id = _create_v3_season(world, principal)
+    # 60M setup on two steps (30M each — initial caps are approval INSERTs),
+    # categories on RESEARCH
+    from microdrama.budget.ledger import SETUP_STEP_KEYS as _SETUP_KEYS
+
+    step_caps = {key: 0 for key in sorted(_SETUP_KEYS)}
+    step_caps["step_01"] = 30_000_000
+    step_caps["step_02"] = 30_000_000
+    world.budget.approve_setup_budget(
+        principal,
+        season_id=season_id,
+        amount_micro_usd=60_000_000,
+        category_deltas={"RESEARCH_SCRIPT_PROMPTS_METADATA": 60_000_000},
+        step_caps=step_caps,
+        reason="A-T9 multi-step reduction base",
+        idempotency_key=f"at9-ms-base-{uuid.uuid4().hex[:8]}",
+    )
+    setup = setup_account_id_db(world, season_id)
+    actor = _actor_ids(db, principal)
+    # the sanctioned reduction commits: cap 60M→30M, steps 30/30→15/15. After
+    # the FIRST step update the row state is 30M+15M = 45M > the new 30M cap —
+    # a row-time aggregate bound would refuse it; the bound is deferred, so the
+    # completed state 15M+15M ≤ 30M commits (N2R3-3).
+    revision = _apply_amendment(
+        db,
+        account_id=setup,
+        actor=actor,
+        predecessor=_tip_of(db, setup),
+        old=60_000_000,
+        new=30_000_000,
+        category_deltas={"RESEARCH_SCRIPT_PROMPTS_METADATA": -30_000_000},
+        step_deltas={"step_01": 15_000_000, "step_02": 15_000_000},
+    )
+    assert revision == 2
+    with db.transaction(readonly=True) as tx:
+        caps = {
+            row["step_key"]: row["cap_micro_usd"]
+            for row in tx.fetchall(
+                "SELECT step_key, cap_micro_usd FROM budget_steps WHERE season_id = %s",
+                (season_id,),
+            )
+        }
+        research = tx.fetchval(
+            "SELECT allocated_micro_usd FROM budget_category_allocations "
+            "WHERE account_id = %s AND category = 'RESEARCH_SCRIPT_PROMPTS_METADATA'",
+            (setup,),
+        )
+    assert caps["step_01"] == 15_000_000 and caps["step_02"] == 15_000_000
+    assert research == 30_000_000  # the categories moved with the deltas
+    # a COMPLETED state breaking Σ setup caps ≤ effective: both named steps
+    # move to their declared 25M/25M (each update passes the row-time guard —
+    # the amendment names it with exactly that value) and only the deferred
+    # aggregate bound refuses at commit (50M > the 30M cap)
+    with pytest.raises(Conflict, match="setup step caps exceed"):
+        _apply_amendment(
+            db,
+            account_id=setup,
+            actor=actor,
+            predecessor=_tip_of(db, setup),
+            old=30_000_000,
+            new=30_000_000,
+            category_deltas={},
+            step_deltas={"step_01": 25_000_000, "step_02": 25_000_000},
+        )
+    # a PARTIALLY applied amendment: step_01 is named with 20M but never moved
+    # (still 15M at commit) — the strict value matching refuses; the declared
+    # total 20M+15M = 35M fits the 35M cap, so only the partial application
+    # refuses
+    with pytest.raises(Conflict, match="step delta not applied exactly once"):
+        _apply_amendment(
+            db,
+            account_id=setup,
+            actor=actor,
+            predecessor=_tip_of(db, setup),
+            old=30_000_000,
+            new=35_000_000,
+            category_deltas={"RESEARCH_SCRIPT_PROMPTS_METADATA": 5_000_000},
+            step_deltas={"step_01": 20_000_000, "step_02": 15_000_000},
+            apply_step_keys={"step_02"},  # step_01 named, deliberately unapplied
+        )
+    # a step named by the SAME transaction's amendment updated to an UNAPPROVED
+    # value refuses ROW-TIME (strict value matching, N2R2-6)
+    with pytest.raises(Conflict, match="exact value"):
+        _apply_amendment(
+            db,
+            account_id=setup,
+            actor=actor,
+            predecessor=_tip_of(db, setup),
+            old=30_000_000,
+            new=35_000_000,
+            category_deltas={"RESEARCH_SCRIPT_PROMPTS_METADATA": 5_000_000},
+            step_deltas={"step_01": 10_000_000},
+            rogue_step_update=("step_01", 22_222_222),
+        )
+
+
+def _tip_of(db: Database, account_id: UUID):
+    with db.transaction(readonly=True) as tx:
+        return tx.fetchval(
+            "SELECT id FROM account_cap_amendments WHERE account_id = %s "
+            "ORDER BY account_revision DESC LIMIT 1",
+            (account_id,),
+        )
+
+
+def _apply_amendment(
+    db: Database,
+    *,
+    account_id: UUID,
+    actor,
+    predecessor,
+    old: int,
+    new: int,
+    category_deltas: dict,
+    step_deltas: dict | None,
+    apply_step_keys: set[str] | None = None,
+    rogue_step_update=None,
+) -> int:
+    """Direct SQL in the sanctioned function's exact transaction shape
+    (md_apply_cap_amendment's body): the amendment row, the revision advance,
+    then the category deltas and the NAMED step deltas — all in one
+    transaction, so the deferred guards judge the completed state. Categories
+    are always applied; ``apply_step_keys`` names the subset of step deltas
+    actually applied (None = all) to shape a partially applied amendment."""
+    import psycopg
+
+    from microdrama.persistence.db import jsonb
+
+    revision = _next_revision(db, account_id)
+    try:
+        with db.transaction() as tx:
+            tx.execute(
+                "INSERT INTO account_cap_amendments (id, account_id, predecessor_id, "
+                "account_revision, old_effective_micro_usd, new_effective_micro_usd, "
+                "category_deltas, category_baseline, step_deltas, actor_owner_id, "
+                "actor_session_id, reason, idempotency_key) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                (
+                    uuid.uuid4(),
+                    account_id,
+                    predecessor,
+                    revision,
+                    old,
+                    new,
+                    jsonb(category_deltas),
+                    jsonb(_current_baseline(db, account_id, category_deltas)),
+                    jsonb(step_deltas or {}),
+                    actor[0],
+                    actor[1],
+                    "A-T9 multi-step witness",
+                    f"at9-ms-{uuid.uuid4().hex[:8]}",
+                ),
+            )
+            tx.execute(
+                "UPDATE budget_accounts SET amendment_revision = %s WHERE id = %s",
+                (revision, account_id),
+            )
+            for category, delta in category_deltas.items():
+                tx.execute(
+                    "UPDATE budget_category_allocations SET allocated_micro_usd = "
+                    "allocated_micro_usd + %s, revision = revision + 1 "
+                    "WHERE account_id = %s AND category = %s",
+                    (delta, account_id, category),
+                )
+            for step_key, value in (step_deltas or {}).items():
+                if apply_step_keys is not None and step_key not in apply_step_keys:
+                    continue  # the named-but-unapplied step: deferred value matching
+                tx.execute(
+                    "UPDATE budget_steps SET cap_micro_usd = %s WHERE season_id = "
+                    "(SELECT season_id FROM budget_accounts WHERE id = %s) AND step_key = %s",
+                    (value, account_id, step_key),
+                )
+            if rogue_step_update is not None:
+                step_key, value = rogue_step_update
+                tx.execute(
+                    "UPDATE budget_steps SET cap_micro_usd = %s WHERE season_id = "
+                    "(SELECT season_id FROM budget_accounts WHERE id = %s) AND step_key = %s",
+                    (value, account_id, step_key),
+                )
+    except psycopg.Error as exc:  # translate the raw statement-level error
+        from microdrama.persistence.db import translate_db_error
+
+        raise translate_db_error(exc) from exc
+    return revision
+
+
+def _next_revision(db: Database, account_id: UUID) -> int:
+    with db.transaction(readonly=True) as tx:
+        current = tx.fetchval(
+            "SELECT amendment_revision FROM budget_accounts WHERE id = %s", (account_id,)
+        )
+    return current + 1
+
+
+def _current_baseline(db: Database, account_id: UUID, deltas: dict) -> dict:
+    """The category baseline the deferred guard accepts for these deltas: the
+    CURRENT allocations (the deltas are applied around them by the caller)."""
+    with db.transaction(readonly=True) as tx:
+        rows = tx.fetchall(
+            "SELECT category, allocated_micro_usd FROM budget_category_allocations "
+            "WHERE account_id = %s",
+            (account_id,),
+        )
+    baseline = {row["category"]: int(row["allocated_micro_usd"]) for row in rows}
+    return baseline
+
+
+def test_amendment_authority_negatives_via_direct_sql(world, db: Database) -> None:
+    """The human-authority and V1 negatives (defense in depth with INSERT
+    privilege regained): an amendment without a LIVE session, by an
+    authenticated owner of a DIFFERENT season, and on a V1 account, all refuse
+    before any row is stored. The witnesses are otherwise VALID — a no-op
+    amendment chaining onto the tip with empty deltas that would commit if the
+    authority guard were absent (A2R-15: otherwise-valid witnesses, intended
+    rejections)."""
+    from microdrama.contracts.errors import Unauthorized
+    from microdrama.testing.seed import seed_episode, seed_season
+
+    principal = _principal(world)
+    # 4 episodes → a 40M envelope, so the setup account's 30M cap fits around
+    # its siblings and the deferred envelope guard is not the refusal
+    season_id = _locked_v3_season(world, principal, count=4)
+    actor = _actor_ids(db, principal)
+    with db.transaction(readonly=True) as tx:
+        setup = setup_account_id(tx, season_id)
+    # a foreign, fully-authenticated owner (owns ANOTHER season)
+    other = world.human_owner(f"at9-other-{uuid.uuid4().hex[:6]}", "pw-at9-other-01")
+    other_ids = _actor_ids(db, other)
+    # a dead session: revoked after use
+    with db.transaction() as tx:
+        tx.execute("UPDATE human_sessions SET revoked_at = now() WHERE id = %s", (actor[1],))
+    row = dict(
+        account_id=setup,
+        predecessor_id=_tip_of(db, setup),
+        account_revision=2,
+        old=30_000_000,
+        new=30_000_000,  # a no-op: nothing to apply, nothing to breach
+        category_deltas={},
+        baseline=_current_baseline(db, setup, {}),
+    )
+    # 1. no live session (revoked): the human-session guard refuses
+    with pytest.raises(Unauthorized, match="live human owner session"):
+        with db.transaction() as tx:
+            _raw_amendment(tx, row | {"actor": actor})
+    # 2. an authenticated owner of a DIFFERENT season: the season-owner guard
+    with pytest.raises(Unauthorized, match="own the account's season"):
+        with db.transaction() as tx:
+            _raw_amendment(tx, row | {"actor": other_ids})
+    # 3. a V1 account can never be amended — the actor OWNS the V1 season with
+    #    a live session, so the human-authority guards pass and the V3-only
+    #    guard is the one that refuses
+    from microdrama.contracts.season import CostPolicy
+
+    v1_owner = world.human_owner(f"at9-v1-{uuid.uuid4().hex[:6]}", "pw-at9-v1-owner-01")
+    v1_actor = _actor_ids(db, v1_owner)
+    with db.transaction() as tx:
+        v1_season = seed_season(tx, owner_id=v1_actor[0])
+        v1_episode = seed_episode(tx, v1_season)
+        v1_account = world.budget.open_episode_account(
+            tx, season_id=v1_season, episode_id=v1_episode, policy=CostPolicy()
+        )
+    with db.transaction(readonly=True) as tx:
+        v1_cap = tx.fetchval(
+            "SELECT cap_micro_usd FROM budget_accounts WHERE id = %s", (v1_account,)
+        )
+    with pytest.raises(Conflict, match="v1 budget accounts cannot be amended"):
+        with db.transaction() as tx:
+            _raw_amendment(
+                tx,
+                {
+                    "account_id": v1_account,
+                    "predecessor_id": None,
+                    "account_revision": 1,
+                    "old": v1_cap,
+                    "new": v1_cap,  # a no-op here too: the V3-only guard is the refusal
+                    "category_deltas": {},
+                    "baseline": _current_baseline(db, v1_account, {}),
+                    "actor": v1_actor,
+                },
+            )
+    # nothing was stored by any refused amendment (the approval row — the
+    # account's tip and only amendment — is still alone)
+    with db.transaction(readonly=True) as tx:
+        assert (
+            tx.fetchval(
+                "SELECT count(*) FROM account_cap_amendments WHERE account_id = %s", (setup,)
+            )
+            == 1
+        )
+
+
+def _raw_amendment(tx, row) -> None:
+    """A bare amendment INSERT in the sanctioned row shape, plus the account's
+    revision advance — everything the deferred guards would accept."""
+    from microdrama.persistence.db import jsonb
+
+    tx.execute(
+        "INSERT INTO account_cap_amendments (id, account_id, predecessor_id, "
+        "account_revision, old_effective_micro_usd, new_effective_micro_usd, "
+        "category_deltas, category_baseline, step_deltas, actor_owner_id, "
+        "actor_session_id, reason, idempotency_key) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, '{}'::jsonb, %s, %s, %s, %s)",
+        (
+            uuid.uuid4(),
+            row["account_id"],
+            row["predecessor_id"],
+            row["account_revision"],
+            row["old"],
+            row["new"],
+            jsonb(row["category_deltas"]),
+            jsonb(row["baseline"]),
+            row["actor"][0],
+            row["actor"][1],
+            "A-T9 authority negative",
+            f"at9-auth-{uuid.uuid4().hex[:8]}",
+        ),
+    )
+    tx.execute(
+        "UPDATE budget_accounts SET amendment_revision = %s WHERE id = %s",
+        (row["account_revision"], row["account_id"]),
+    )
