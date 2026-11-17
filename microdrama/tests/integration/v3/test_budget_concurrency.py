@@ -141,6 +141,7 @@ def _locked_season(
             tx,
             season_id=season_id,
             count=count,
+            binding_count=count,  # the binding count these direct tests bind to
             binding_hash="ab" * 32,
             cost_policy=_gpu_heavy_policy(),
         )

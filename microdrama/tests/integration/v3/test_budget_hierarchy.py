@@ -119,6 +119,7 @@ def _lock_episodes(world, principal, season_id: UUID, count: int = 10, cost_poli
             tx,
             season_id=season_id,
             count=count,
+            binding_count=count,  # the binding count these direct tests bind to
             binding_hash=binding_hash,
             cost_policy=cost_policy,
         )

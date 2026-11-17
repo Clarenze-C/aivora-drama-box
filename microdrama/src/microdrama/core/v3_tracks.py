@@ -773,8 +773,8 @@ class TrackService:
         *,
         season_id: UUID,
         count: int,
-        binding_count: int | None = None,
-        binding_hash: str | None = None,
+        binding_count: int,
+        binding_hash: str,
         now: datetime | None = None,
         correlation_id: UUID | None = None,
         per_episode_base_cap_micro_usd: int = 10_000_000,
@@ -786,7 +786,10 @@ class TrackService:
         Internal helper, never an external command: it runs INSIDE the LOCK
         decision's caller-owned transaction (A1 §5 step 8) and inherits its replay
         identity — it never opens its own transaction and never enters
-        ``IdempotencyService.execute``.
+        ``IdempotencyService.execute``. The approved decision's binding inputs
+        (``binding_count`` recomputed from the binding behind ``binding_hash``)
+        are REQUIRED at this boundary (A2R-10) — direct test conveniences live in
+        the test helpers, not in optional parameters of the production helper.
         """
         return self.create_v3_episodes_in(
             tx,
@@ -807,8 +810,8 @@ class TrackService:
         *,
         season_id: UUID,
         count: int,
-        binding_count: int | None = None,
-        binding_hash: str | None = None,
+        binding_count: int,
+        binding_hash: str,
         now: datetime | None = None,
         correlation_id: UUID | None = None,
         per_episode_base_cap_micro_usd: int = 10_000_000,
@@ -817,24 +820,36 @@ class TrackService:
     ) -> list[UUID]:
         """§4: episodes + episode_tracks, then the budget attach in §6-#7 order.
 
-        The count is validated against the approved activation binding (§4 step 8,
-        N2-10): ``binding_count`` is the episode count recomputed from the binding
-        inputs behind ``binding_sha256`` by the LOCK handler; a mismatch refuses
-        and rolls the whole decision back. ``binding_hash`` is the approved
-        activation's ``binding_sha256`` (the handler passes it); episodes carry it
-        as their ``approved_scope_hash`` — a V3 episode is bound to the LOCK
-        binding, never to an unapproved scope.
+        A2R-10: the approved decision's binding inputs are required — the
+        N2-10 count comparison always runs (``binding_count`` is the episode
+        count recomputed from the binding inputs behind ``binding_sha256`` by
+        the LOCK handler; a mismatch refuses and rolls the whole decision
+        back), and the plan's per-episode base cap must AGREE with the
+        ``CostPolicy`` the episode accounts are opened with (the aggregate
+        uses one number while the episodes use the other — a disagreement
+        would silently build an inconsistent plan). ``binding_hash`` is the
+        approved activation's ``binding_sha256`` (the handler passes it);
+        episodes carry it as their ``approved_scope_hash`` — a V3 episode is
+        bound to the LOCK binding, never to an unapproved scope.
         """
         from microdrama.contracts.errors import Conflict, SchemaInvalid
         from microdrama.core.workflow import require_workflow
 
         if count < 1:
             raise SchemaInvalid("episode creation needs a positive count")
-        if binding_count is not None and count != binding_count:
+        if count != binding_count:
             raise Conflict(
                 "the approved binding names a different episode count",
                 approved_episode_count=binding_count,
                 requested_episode_count=count,
+            )
+        if cost_policy is not None and (
+            cost_policy.episode_cap_micro_usd != per_episode_base_cap_micro_usd
+        ):
+            raise Conflict(
+                "the plan's per-episode base cap and its CostPolicy disagree",
+                per_episode_base_cap_micro_usd=per_episode_base_cap_micro_usd,
+                policy_episode_cap_micro_usd=cost_policy.episode_cap_micro_usd,
             )
         require_workflow(tx, season_id=season_id, expected="v3")
         instant = now or self._clock.now()

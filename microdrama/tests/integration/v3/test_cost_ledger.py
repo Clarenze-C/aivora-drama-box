@@ -124,6 +124,7 @@ def _locked_season(
             tx,
             season_id=season_id,
             count=count,
+            binding_count=count,  # the binding count these direct tests bind to
             binding_hash="cd" * 32,
             cost_policy=cost_policy,
         )

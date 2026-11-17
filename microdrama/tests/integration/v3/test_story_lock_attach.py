@@ -391,3 +391,93 @@ def test_setup_mutation_races_the_attach_stale_parent(world, db: Database, db_ds
         StoryLockAttachHandler.entered = None
         StoryLockAttachHandler.park = None
         StoryLockAttachHandler.hold_mutex_first = False
+
+
+# --- A2 fix round 1: the production helper requires the approved binding inputs (A2R-10) ------------
+
+
+def test_story_lock_helper_requires_binding_inputs_and_cap_agreement(
+    world, db: Database
+) -> None:
+    """A2R-10: ``create_v3_episodes_in`` requires the approved decision's
+    binding inputs (``binding_count`` is mandatory — the N2-10 count comparison
+    can never be skipped) and refuses a ``CostPolicy`` whose episode cap
+    disagrees with the plan's per-episode base cap (the aggregate is planned on
+    one number while the episode accounts open on the other)."""
+    principal = world.human_owner(f"a2r10-owner-{uuid.uuid4().hex[:6]}", "pw-a2r10-attach-01")
+    result = world.v3_tracks.create_v3_season(
+        principal, intake_ref="a2r10", idempotency_key=f"a2r10-{uuid.uuid4().hex[:8]}"
+    )
+    season_id = UUID(result["season_id"])
+    from microdrama.budget.ledger import SETUP_STEP_KEYS
+    from microdrama.contracts.errors import Conflict
+    from microdrama.contracts.primitives import DEFAULT_BUDGET_ALLOCATION_MICRO_USD
+    from microdrama.contracts.season import CostPolicy
+
+    def policy_with_cap(cap: int) -> CostPolicy:
+        """A consistent policy for ``cap``: nearly all on GPU, the shutdown
+        reserve inside recovery, the allocation summing exactly to the cap."""
+        allocation = {key: 0 for key in DEFAULT_BUDGET_ALLOCATION_MICRO_USD}
+        allocation[BudgetCategory.GPU_GENERATION] = cap - 250_000
+        allocation[BudgetCategory.RECOVERY_HEADROOM] = 250_000
+        return CostPolicy(episode_cap_micro_usd=cap, allocation_micro_usd=allocation)
+
+    step_caps = {key: 0 for key in sorted(SETUP_STEP_KEYS)}
+    step_caps["step_01"] = 1_000_000
+    world.budget.approve_setup_budget(
+        principal,
+        season_id=season_id,
+        amount_micro_usd=1_000_000,
+        category_deltas={"RESEARCH_SCRIPT_PROMPTS_METADATA": 1_000_000},
+        step_caps=step_caps,
+        reason="A2R-10 setup approval",
+        idempotency_key=f"a2r10-approve-{uuid.uuid4().hex[:8]}",
+    )
+    # the binding inputs are REQUIRED: omitting binding_count/binding_hash is a
+    # caller bug, never a skipped validation
+    with pytest.raises(TypeError):
+        with db.transaction() as tx:
+            world.v3_tracks.create_v3_episodes_in(tx, season_id=season_id, count=2)
+    with pytest.raises(TypeError):
+        with db.transaction() as tx:
+            world.v3_tracks.create_v3_episodes_in(
+                tx, season_id=season_id, count=2, binding_count=2
+            )
+    # a CostPolicy that disagrees with the plan's base cap refuses: the season
+    # aggregate is planned on 10M/episode while the episodes would open at 8M
+    mismatched = policy_with_cap(8_000_000)
+    with pytest.raises(Conflict, match="disagree"):
+        with db.transaction() as tx:
+            world.v3_tracks.create_v3_episodes_in(
+                tx,
+                season_id=season_id,
+                count=2,
+                binding_count=2,
+                binding_hash="ee" * 32,
+                cost_policy=mismatched,
+            )
+    # the AGREEING policy builds the consistent plan (base cap = policy cap)
+    with db.transaction() as tx:
+        episodes = world.v3_tracks.create_v3_episodes_in(
+            tx,
+            season_id=season_id,
+            count=2,
+            binding_count=2,
+            binding_hash="ee" * 32,
+            cost_policy=policy_with_cap(8_000_000),
+            per_episode_base_cap_micro_usd=8_000_000,
+            production_step_cap_micro_usd=1_500_000,  # 5 x 1.5M x 2 fits the 16M envelope
+        )
+    assert len(episodes) == 2
+    with db.transaction(readonly=True) as tx:
+        season_cap = tx.fetchval(
+            "SELECT cap_micro_usd FROM budget_accounts WHERE scope_kind='SEASON' "
+            "AND season_id = %s",
+            (season_id,),
+        )
+        episode_cap = tx.fetchval(
+            "SELECT cap_micro_usd FROM budget_accounts WHERE scope_kind='EPISODE' "
+            "AND season_id = %s LIMIT 1",
+            (season_id,),
+        )
+    assert season_cap == 2 * 8_000_000 and episode_cap == 8_000_000
