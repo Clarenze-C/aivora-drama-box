@@ -815,6 +815,7 @@ class ExperimentBudgetService(BudgetService):
             episode_id=reservation["episode_id"],
             season_id=None,
             job_id=None,
+            step_key=reservation["step_key"],  # A2R-2: the hold's immutable step
             category=BudgetCategory(reservation["category"]),
             amount_micro_usd=0,
             currency="USD",

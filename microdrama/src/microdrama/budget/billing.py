@@ -1638,7 +1638,7 @@ def settle_billed_lease(db: Database, budget: Any, *, lease_id: UUID, context: s
             interval_end=None,
             observed_at=lease["updated_at"],
             provenance=Provenance.LIVE_PROVIDER,
-            step_key=step_hint,
+            step_key=step_hint,  # A2R-2: linked — the reservation's immutable step
         )
         result = budget.record_usage_in_transaction(tx, receipt)
         if not result.replayed and pod_posted > invoice_sum:

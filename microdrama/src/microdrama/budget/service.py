@@ -49,6 +49,7 @@ from microdrama.contracts.cost import (
     RunpodBillingAllocation,
     RunpodBillingBucketObservation,
     UsageReceipt,
+    reservation_request_hash,
     validate_billing_invoice_verification,
 )
 from microdrama.contracts.enums import (
@@ -122,6 +123,7 @@ class Reservation:
     settled_micro_usd: int
     replayed: bool = False
     closed_reason: str | None = None
+    step_key: str | None = None  # the immutable v3 budget step (None for v1)
 
 
 @dataclass(frozen=True)
@@ -180,6 +182,7 @@ def _as_reservation(row: ReservationRow, *, replayed: bool = False) -> Reservati
         settled_micro_usd=row.settled,
         replayed=replayed,
         closed_reason=row.closed_reason,
+        step_key=row.step_key,
     )
 
 
@@ -537,7 +540,7 @@ class BudgetService:
         policy.check_price_admissible(request, self._settings)
         if request.scope_kind is BudgetScopeKind.SEASON_RESEARCH and request.episode_id is not None:
             raise SchemaInvalid("season research reservations must not name an episode")
-        request_hash = canonical_hash(request)
+        request_hash = reservation_request_hash(request)  # A2R-3: historical form for stepless v1
         # One rule for both the shutdown floor and the blocked-account bypass (PolicyDenied when the
         # flag is set outside production GPU/recovery/storage categories).
         cleanup = policy.shutdown_grant(
@@ -736,6 +739,7 @@ class BudgetService:
             reserved_micro_usd=worst,
             accrued_micro_usd=0,
             settled_micro_usd=0,
+            step_key=request.step_key,
         )
 
     def release(self, reservation_id: UUID, *, reason: str) -> Reservation:
@@ -927,21 +931,32 @@ class BudgetService:
         self,
         bucket: RunpodBillingBucketObservation,
         allocation: RunpodBillingAllocation,
+        *,
+        step_key: str | None = None,
     ) -> ChargeResult | None:
         with self._db.transaction() as tx:
-            return self.reconcile_provider_allocation_in_transaction(tx, bucket, allocation)
+            return self.reconcile_provider_allocation_in_transaction(
+                tx, bucket, allocation, step_key=step_key
+            )
 
     def reconcile_provider_allocation_in_transaction(
         self,
         tx: Tx,
         bucket: RunpodBillingBucketObservation,
         allocation: RunpodBillingAllocation,
+        *,
+        step_key: str | None = None,
     ) -> ChargeResult | None:
         """Idempotently accrue a positive provider-reported allocation delta.
 
         Negative revisions are retained as evidence only: they never decrement committed
         spend or restore allowance. Recovery allocations remain unassigned and block new
         Runpod reservations until an audited explicit reassignment is recorded.
+
+        A2R-2: a GPU delta covered by a lease-window reservation posts under that
+        reservation's immutable step; an unreserved V3 delta requires the caller's
+        explicit ``step_key`` and refuses loudly without one (0033 refuses a
+        stepless V3 charge at insert time — the refusal must come first).
         """
         if allocation.bucket_observation_id != bucket.observation_id:
             raise SchemaInvalid("billing allocation does not match bucket observation")
@@ -1027,7 +1042,13 @@ class BudgetService:
                 # Rank 7b's within-chain order (account → steps → categories →
                 # reservations) puts the category rows BEFORE this reservation lock.
                 reservation = self._lease_window_reservation(tx, bucket, episode_id)
-            reservation_step = reservation.step_key if reservation is not None else None
+            reservation_step = self._resolve_posting_step(
+                reservation=reservation,
+                v3=v3,
+                steps=steps,
+                explicit_step=step_key,
+                context="provider allocation",
+            )
             receipt = UsageReceipt(
                 receipt_id=uuid5(NAMESPACE_URL, f"runpod-billing:{allocation.allocation_id}"),
                 provider="runpod",
@@ -1126,8 +1147,17 @@ class BudgetService:
         assigned_episode_id: UUID,
         actor_ref: str,
         reason: str,
+        step_key: str | None = None,
     ) -> None:
-        """Audited human reassignment removes one recovery-pool paid-dispatch blocker."""
+        """Audited human reassignment removes one recovery-pool paid-dispatch blocker.
+
+        A2R-2: the reassignment charge carries a complete step attribution — a
+        GPU delta covered by a lease-window reservation derives its step from
+        that reservation's immutable identity; any other V3 reassignment
+        requires the caller's explicit ``step_key`` (the audited operator names
+        the budget step the exposure belongs to) and refuses loudly without
+        one. V1 reassignments stay stepless (``step_key`` must be None).
+        """
         if not actor_ref.strip() or not reason.strip():
             raise SchemaInvalid("recovery reassignment requires actor and reason")
         with self._db.transaction() as tx:
@@ -1167,12 +1197,45 @@ class BudgetService:
                     if row["component"] == "GPU"
                     else BudgetCategory.CPU_STORAGE_TRANSFER
                 )
+                # hierarchy before the child (C3 fix): mutex → SEASON → child,
+                # then the step block + envelope (A2R-2: the 7b order — the
+                # charge mirrors its step and the production envelope), then
+                # the categories, then the lease-window reservation a GPU delta
+                # may post against.
+                parent = lock_budget_hierarchy(tx, account_id)
+                account = lock_account(tx, account_id)
+                v3 = parent is not None or account.scope_kind == "SEASON_SETUP"
+                steps: dict[str, StepRow] | None = None
+                envelope: StepRow | None = None
+                if v3:
+                    steps = {
+                        step_row["step_key"]: step_from_row(step_row)
+                        for step_row in tx.fetchall(
+                            "SELECT * FROM budget_steps WHERE season_id = %s AND step_key IN "
+                            "('step_05','step_06','step_07','step_08','step_09') "
+                            "ORDER BY step_key FOR UPDATE",
+                            (account.season_id,),
+                        )
+                    }
+                    envelope = lock_envelope(tx, account.season_id)
+                categories = lock_categories(tx, account_id)
+                reservation = None
+                if category is BudgetCategory.GPU_GENERATION:
+                    reservation = self._lease_window_reservation(tx, bucket, assigned_episode_id)
+                posting_step = self._resolve_posting_step(
+                    reservation=reservation,
+                    v3=v3,
+                    steps=steps,
+                    explicit_step=step_key,
+                    context="recovery reassignment",
+                )
                 receipt = UsageReceipt(
                     receipt_id=uuid5(NAMESPACE_URL, f"runpod-billing:{allocation_id}"),
                     provider="runpod",
                     provider_receipt_id=f"billing-allocation:{allocation_id}",
                     kind=ReceiptKind.ADJUSTMENT,
                     cost_basis=CostBasis.PROVIDER_REPORTED,
+                    reservation_id=reservation.id if reservation is not None else None,
                     episode_id=assigned_episode_id,
                     category=category,
                     amount_micro_usd=row["delta_micro_usd"],
@@ -1180,18 +1243,25 @@ class BudgetService:
                     unit=PriceUnit.GIGABYTE if row["component"] == "DISK" else PriceUnit.GPU_SECOND,
                     observed_at=bucket.observed_at,
                     provenance=Provenance.LIVE_PROVIDER,
+                    step_key=posting_step,
                 )
                 policy.check_receipt_admissible(receipt, self._settings)
-                # hierarchy before the child (C3 fix): mutex → SEASON → child
-                parent = lock_budget_hierarchy(tx, account_id)
-                account = lock_account(tx, account_id)
-                categories = lock_categories(tx, account_id)
                 replay = self._replay(tx, receipt, account_id)
                 if replay is not None:
                     charge_id = replay.charge_id
                 else:
                     charge_id = self._post_charge(
-                        tx, self._ledger(tx, account, categories, parent=parent), receipt, None
+                        tx,
+                        self._ledger(
+                            tx,
+                            account,
+                            categories,
+                            steps=steps,
+                            envelope=envelope,
+                            parent=parent,
+                        ),
+                        receipt,
+                        reservation,
                     ).charge_id
             tx.execute(
                 "INSERT INTO runpod_billing_recovery_resolutions "
@@ -1418,6 +1488,43 @@ class BudgetService:
         if receipt.season_id is not None and _season_version(tx, receipt.season_id) == "v3":
             return setup_account_id(tx, receipt.season_id)
         return research_account_id(tx, receipt.season_id)
+
+    @staticmethod
+    def _resolve_posting_step(
+        *,
+        reservation: ReservationRow | None,
+        v3: bool,
+        steps: dict[str, StepRow] | None,
+        explicit_step: str | None,
+        context: str,
+    ) -> str | None:
+        """A2R-2: complete step attribution on every posting path. A linked
+        posting derives its step from the reservation's immutable identity
+        (an explicit step that disagrees refuses); an unreserved V3 posting
+        requires the caller's explicit, budgeted step and refuses loudly
+        without one — never a stepless V3 charge. V1 stays stepless."""
+        if reservation is not None:
+            if explicit_step is not None and explicit_step != reservation.step_key:
+                raise Conflict(
+                    f"the explicit {context} step disagrees with the linked reservation's step",
+                    explicit_step=explicit_step,
+                    reservation_step=reservation.step_key,
+                )
+            return reservation.step_key
+        if not v3:
+            if explicit_step is not None:
+                raise SchemaInvalid(f"v1 {context} receipts carry no budget step")
+            return None
+        if explicit_step is None:
+            raise Conflict(
+                f"an unreserved v3 {context} cannot post without an explicit budget step"
+            )
+        if steps is None or explicit_step not in steps:
+            raise Conflict(
+                f"the {context} step is not a budgeted step of this account kind",
+                step_key=explicit_step,
+            )
+        return explicit_step
 
     @staticmethod
     def _check_scope(receipt: UsageReceipt, acct: AccountRow) -> None:

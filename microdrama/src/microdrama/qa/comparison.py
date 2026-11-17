@@ -1046,6 +1046,7 @@ def _comparison_receipt(
         kind=ReceiptKind.SETTLEMENT,
         cost_basis=CostBasis.SYNTHETIC_FAKE,
         reservation_id=reservation.id,
+        step_key=reservation.step_key,  # A2R-2: the hold's immutable step
         episode_id=episode_id,
         category=BudgetCategory.QA_CAPTIONS,
         amount_micro_usd=amount_micro_usd,

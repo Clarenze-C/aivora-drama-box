@@ -607,7 +607,13 @@ def settle_from_recorded_usage(
     this call replays idempotently, and the janitor can finish an unsettled hold later.
     """
     with db.transaction(readonly=True) as tx:
-        row = tx.fetchone("SELECT * FROM pod_leases WHERE id = %s", (lease_id,))
+        row = tx.fetchone(
+            # A2R-2: the settlement is reservation-linked, so its step comes
+            # from the reservation's immutable identity (None for v1 holds).
+            "SELECT l.*, r.step_key AS reservation_step FROM pod_leases l "
+            "JOIN reservations r ON r.id = l.reservation_id WHERE l.id = %s",
+            (lease_id,),
+        )
         if row is None:
             raise NotFound("pod lease not found", lease_id=str(lease_id))
     total, units = _settlement_totals(db, row["reservation_id"])
@@ -639,6 +645,7 @@ def settle_from_recorded_usage(
         interval_end=None,
         observed_at=row["updated_at"],
         provenance=Provenance.FAKE_SYNTHETIC if mock else Provenance.LIVE_PROVIDER,
+        step_key=row["reservation_step"],  # A2R-2: the reservation's immutable step
     )
     budget.record_usage(receipt)
     return LeaseSettlement(settled_micro_usd=total)

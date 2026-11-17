@@ -1328,27 +1328,17 @@ def test_multi_season_expiry_races_admissions_on_both(world, db: Database) -> No
 
 
 def test_resolve_billing_recovery_races_reserve(world, db: Database) -> None:
-    """A human recovery reassignment (451049 → the 7b chain) racing a reserve
-    on the target episode's account: serialized, no deadlock, both complete.
-    The target is a V1 episode — the resolver's stepless ADJUSTMENT receipt is
-    refused on V3 accounts ("unreserved v3 charges must name a budgeted step"),
-    so the recovery path is the V1 billing domain's (recorded in the report)."""
+    """A human recovery reassignment (451049 → the 7b chain, explicit V3 step
+    per A2R-2) racing a reserve on the target episode's account: serialized,
+    no deadlock, both complete (A2R-2 restored this race to a V3 target — the
+    stepless resolver receipt could not post on V3 accounts before)."""
     from datetime import UTC, datetime
 
     from microdrama.budget.billing import BillingRepository
 
+    principal = _principal(world)
     _paid_billing(world)
-    with db.transaction() as tx:
-        from microdrama.testing.seed import seed_episode, seed_season
-
-        v1_season = seed_season(tx)
-        v1_episode = seed_episode(tx, v1_season)
-        world.budget.open_episode_account(
-            tx,
-            season_id=v1_season,
-            episode_id=v1_episode,
-            policy=__import__("microdrama.contracts.season", fromlist=["CostPolicy"]).CostPolicy(),
-        )
+    season_id, episodes = _locked_season(world, principal, count=2)
     t0 = datetime(2026, 11, 2, tzinfo=UTC)
     # a bucket for a pod with NO lease: the whole GPU amount is UNCOVERED and
     # leaves a recovery-pool allocation to reassign
@@ -1366,23 +1356,24 @@ def test_resolve_billing_recovery_races_reserve(world, db: Database) -> None:
     racers = Racers(
         resolve=lambda: world.budget.resolve_billing_recovery(
             allocation,
-            assigned_episode_id=v1_episode,
+            assigned_episode_id=episodes[0],
             actor_ref="t10-operator",
             reason="T10 recovery race",
+            step_key="step_05",
         ),
         reserve=lambda: _reserve(
             world,
-            episode_id=v1_episode,
+            episode_id=episodes[0],
             worst=1_000_000,
             key="t10-rr-reserve",
-            step=None,
-            paid=True,  # the V1 target: no step, paid-mode quote
+            paid=True,
         ),
     )
     racers.start()
     racers.join()
     _assert_no_deadlock(racers.errors())
     assert racers.errors() == {}, racers.results
+    _assert_budget_invariants(db, season_id)
 
 
 # --- caller-held child vs md_apply_cap_amendment (LO-C6) ---------------------------------------------
@@ -1602,13 +1593,28 @@ def test_lease_settlement_carries_the_reservations_step_on_v3(world, db: Databas
     season_id, episodes = _locked_season(world, principal, count=2)
     with db.transaction() as tx:
         lease = _seed_lease(tx, episodes[0], pod_id="pod-a2r2-lease", hold=900_000)
-    # recorded usage on the hold (a step-carrying ACCRUAL through the service)
+    # recorded usage on the hold (a step-carrying ACCRUAL through the service);
+    # _seed_lease's reservation is a runpod hold, so the receipt names runpod
     with db.transaction(readonly=True) as tx:
         reservation_id = tx.fetchval(
             "SELECT reservation_id FROM pod_leases WHERE id = %s", (lease,)
         )
-    accrual = _receipt(
-        "a2r2-accrual", ReceiptKind.ACCRUAL, 400_000, episodes[0], reservation=reservation_id
+    accrual = UsageReceipt(
+        receipt_id=receipt_id_for("runpod", "a2r2-accrual"),
+        provider="runpod",
+        provider_receipt_id="a2r2-accrual",
+        kind=ReceiptKind.ACCRUAL,
+        cost_basis=CostBasis.SYNTHETIC_FAKE,
+        reservation_id=reservation_id,
+        episode_id=episodes[0],
+        season_id=None,
+        category=BudgetCategory.GPU_GENERATION,
+        amount_micro_usd=400_000,
+        units=0,
+        unit=PriceUnit.GPU_SECOND,
+        observed_at=fake_price_quote(PriceUnit.GPU_SECOND).as_of,
+        provenance=Provenance.FAKE_SYNTHETIC,
+        step_key="step_05",
     )
     world.budget.record_usage(accrual)
     settled = settle_from_recorded_usage(

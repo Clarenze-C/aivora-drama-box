@@ -274,6 +274,14 @@ class ComfyRenderService:
             raise NotFound("comfy operation not found", operation_id=str(operation_id))
         return row
 
+    def _reservation_step(self, reservation_id: UUID | None) -> str | None:
+        """A2R-2: a linked settlement's step, from the reservation's immutable
+        identity (a plain read — step_key never changes; None for v1 holds)."""
+        if reservation_id is None:
+            return None
+        with self._db.transaction(readonly=True) as tx:
+            return tx.fetchval("SELECT step_key FROM reservations WHERE id = %s", (reservation_id,))
+
     @staticmethod
     def _op(row: Mapping[str, Any]) -> ProviderOperation:
         return ProviderOperation(
@@ -1376,6 +1384,7 @@ class ComfyRenderService:
             interval_end=interval_end,
             observed_at=interval_end,
             provenance=self.provenance,
+            step_key=self._reservation_step(row["reservation_id"]),  # A2R-2: linked
         )
         self._budget.record_usage(receipt)
         return self._settled_amount(row["reservation_id"])
@@ -1411,6 +1420,7 @@ class ComfyRenderService:
             interval_end=observed_at if interval_start is not None else None,
             observed_at=observed_at,
             provenance=self.provenance,
+            step_key=self._reservation_step(row["reservation_id"]),  # A2R-2: linked
         )
         policy.check_receipt_admissible(receipt, self._settings)
         self._budget.record_usage(receipt)
@@ -1458,6 +1468,7 @@ class ComfyRenderService:
             interval_end=None,
             observed_at=observed_at,
             provenance=self.provenance,
+            step_key=reservation["step_key"],  # A2R-2: the hold's immutable step
         )
         policy.check_receipt_admissible(receipt, self._settings)
         with self._db.transaction() as tx:
