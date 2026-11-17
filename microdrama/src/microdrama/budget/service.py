@@ -1931,6 +1931,24 @@ class BudgetService:
         results: list[ResearchAllocation] = []
         research_id = research_account_id(tx, season_id)
         target_ids = {ep: episode_account_id(tx, ep) for ep in episodes}
+        # A2R-5's ruled principle on the research path too: validate immutable
+        # target ancestry BEFORE locking — a mismatched target is refused
+        # without being locked, so a foreign season's account never enters the
+        # family block (locking one under this season's held block is an LO-1
+        # per-season violation, however the season ids sort).
+        target_seasons = {
+            row["id"]: row["season_id"]
+            for row in tx.fetchall(
+                "SELECT id, season_id FROM budget_accounts WHERE id = ANY(%s)",
+                (sorted(target_ids.values()),),
+            )
+        }
+        for episode_id, account_id in target_ids.items():
+            if target_seasons.get(account_id) != season_id:
+                raise Conflict(
+                    "episode budget belongs to a different season",
+                    episode_id=str(episode_id),
+                )
         # A2R-6 (LOCK-ORDER v1.3 rank 7b): one family block — EVERY account
         # (id order) first, then every account's categories — never interleaved
         # per-account chains.
@@ -1940,10 +1958,6 @@ class BudgetService:
             account_id: (accounts[account_id], lock_categories(tx, account_id))
             for account_id in ordered_ids
         }
-        for episode_id in episodes:
-            target = locked[target_ids[episode_id]][0]
-            if target.season_id != season_id:
-                raise Conflict("episode budget belongs to a different season")
         ledgers = {
             account_id: self._ledger(tx, acct, cats) for account_id, (acct, cats) in locked.items()
         }

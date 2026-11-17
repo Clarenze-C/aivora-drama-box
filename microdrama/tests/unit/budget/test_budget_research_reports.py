@@ -21,6 +21,7 @@ from budget_support import (
 
 from microdrama.contracts.enums import ReceiptKind
 from microdrama.contracts.errors import BudgetExhausted, Conflict, NotFound, SchemaInvalid
+from microdrama.persistence.db import Database
 
 
 def _research_setup(world: World):
@@ -144,6 +145,37 @@ def test_research_allocation_is_refused_across_seasons_and_for_unknown_episodes(
             episode_ids=[episodes[0].episode_id, episodes[0].episode_id],
             basis="dup",
         )
+
+
+def test_research_allocation_foreign_target_is_refused_without_being_locked(
+    world: World,
+    db: Database,
+    db_dsn: str,
+) -> None:
+    """A2R-5's ruled principle on the research path (found in A2 fix1 final
+    verification): a target episode from ANOTHER season is refused without its
+    account ever being locked — a NOWAIT probe takes the foreign account row
+    while the refusing transaction is still open."""
+    import psycopg
+
+    season, episodes, _ = _research_setup(world)
+    stray = world.episode()  # an episode of ANOTHER season
+    caught = None
+    with db.transaction() as tx:
+        try:
+            world.service._allocate_research_cost(
+                tx, season, [episodes[0].episode_id, stray.episode_id], "probe"
+            )
+        except Conflict as exc:
+            caught = exc  # refused INSIDE the transaction, which stays open
+        assert caught is not None
+        with psycopg.connect(db_dsn) as conn:
+            probe = conn.execute(
+                "SELECT 1 FROM budget_accounts WHERE id = %s FOR UPDATE NOWAIT",
+                (stray.account_id,),
+            ).fetchone()
+            conn.commit()
+        assert probe is not None  # nothing of the foreign season was locked
 
 
 def test_research_share_beyond_the_episode_allowance_is_refused_and_writes_nothing(
