@@ -1052,6 +1052,255 @@ def test_recovery_rediscovery_after_crash_between_result_and_aftermath(db, world
     assert candidates[0].needs_job_aftermath is True  # settled_after_cancel not recorded
 
 
+def _seed_paid_recovery_job(db, world, scope: dict, *, stale: bool = False, end: str = "nr"):
+    """A claimed V3 job carrying a durable paid operation (``render.comfy``) under
+    an ACTIVE reservation. ``stale`` bumps the episode fence past the job's
+    expected revision. ``end='nr'`` quarantines the job NEEDS_RECONCILIATION
+    (the §4.1 stale population); ``end='cancelled'`` cancels it mid-flight (the
+    §4.1 CANCELLED population — the sweep never cancels an NR job)."""
+    enqueued = _enqueue(db, world, scope, key=f"fence:paidrec:{uuid.uuid4().hex[:6]}")
+    claimed = world.jobs.claim("production", worker_id="w-fence", lease_ms=300_000)
+    assert claimed is not None and claimed.id == enqueued.job_id
+    reservation_id = _seed_paid_scaffold(db, scope)
+    now = world.fakes.clock.now()
+    with db.transaction() as tx:
+        op = begin_v3(
+            tx,
+            provider="runpod",
+            operation_kind="render.comfy",
+            client_token=f"paidrec:{enqueued.job_id}",
+            request_hash="7" * 64,
+            job_id=enqueued.job_id,
+            deadline_at=now,
+            now=now,
+            reservation_id=reservation_id,
+        )
+    if end == "cancelled":
+        with db.transaction() as tx:
+            world.jobs.cancel_in(tx, enqueued.job_id, reason="cancelled mid paid unit")
+        return enqueued.job_id, op.operation_id, reservation_id
+    if stale:
+        _bump(db, "episode_tracks", "episode_id", scope["episode_id"])
+    world.jobs.finish(
+        enqueued.job_id,
+        worker_id="w-fence",
+        outcome=NeedsReconciliation(detail="crash mid paid unit"),
+    )
+    return enqueued.job_id, op.operation_id, reservation_id
+
+
+def test_settle_cancelled_terminal_replay_settles_again_after_crash_before_money(db, world) -> None:
+    """A3R-3: the settlement transaction committed but the money settler died.
+    Rediscovery finds the still-ACTIVE reservation; the arm recognizes the
+    already-recorded terminal result — no SUCCEEDED->SUCCEEDED transition —
+    repairs its evidence/aftermath and re-runs the idempotent money settlement."""
+    from microdrama.core.v3_recovery import run_recovery_pass
+
+    scope = _seed_scope(db, world)
+    job_id, operation_id, _reservation = _seed_paid_recovery_job(db, world, scope, end="cancelled")
+    # pass A: the settlement transaction commits; the settler never runs (crash)
+    with db.transaction() as tx:
+        world.jobs.settle_cancelled_operations(
+            tx,
+            job_id=job_id,
+            results=[_result(operation_id)],
+            actor=_principal(),
+            evidence="settled before the crash",
+        )
+    probe_calls: list[UUID] = []
+    settle_calls: list[UUID] = []
+
+    def probe(candidate):  # noqa: ANN001
+        probe_calls.append(candidate.operation_id)
+        return _result(candidate.operation_id)
+
+    def settler(candidate):  # noqa: ANN001
+        settle_calls.append(candidate.operation_id)
+
+    dispositions = run_recovery_pass(
+        world.db,
+        jobs=world.jobs,
+        clock=world.fakes.clock,
+        paid_probe=probe,
+        paid_settler=settler,
+    )
+    assert "paid:settled:SUCCEEDED" in dispositions
+    assert probe_calls == [operation_id]
+    assert settle_calls == [operation_id]  # the money re-ran after the replay commit
+    with db.transaction(readonly=True) as tx:
+        assert tx.fetchval("SELECT count(*) FROM stale_artifacts WHERE job_id = %s", (job_id,)) == 1
+        assert (
+            tx.fetchval("SELECT state FROM provider_operations WHERE id = %s", (operation_id,))
+            == "SUCCEEDED"
+        )
+    assert world.jobs.get(job_id).status is JobStatus.CANCELLED
+
+
+def test_settle_cancelled_validates_the_linked_operation(db, world) -> None:
+    """A3R-3: the arm locks and validates each result's operation against the
+    supplied job — a result for ANOTHER job's operation is refused before any
+    write (no cross-job transition, no cross-job evidence)."""
+    scope_a = _seed_scope(db, world)
+    job_a, op_a, _claimed = _seed_collectable_job(db, world, scope_a)
+    scope_b = _seed_scope(db, world)
+    job_b, _op_b, _claimed_b = _seed_collectable_job(db, world, scope_b, with_op=False)
+    with db.transaction() as tx:
+        world.jobs.cancel_in(tx, job_b, reason="cancelled job B")
+    with pytest.raises(SchemaInvalid), db.transaction() as tx:
+        world.jobs.settle_cancelled_operations(
+            tx,
+            job_id=job_b,
+            results=[_result(op_a)],
+            actor=_principal(),
+            evidence="a result that belongs to job A",
+        )
+    with db.transaction(readonly=True) as tx:
+        # job A's operation is untouched and no evidence was invented for job B
+        assert (
+            tx.fetchval("SELECT state FROM provider_operations WHERE id = %s", (op_a,))
+            == "SUBMITTED"
+        )
+        assert tx.fetchval("SELECT count(*) FROM stale_artifacts WHERE job_id = %s", (job_b,)) == 0
+
+
+def test_recovery_pass_settles_stale_needs_reconciliation_paid(db, world) -> None:
+    """A3R-4: a stale NEEDS_RECONCILIATION paid operation is probed and settled
+    through the observation-only arm (routed in before RESUME/admission,
+    N3R3-1): evidence and money land, the job STAYS NEEDS_RECONCILIATION for the
+    operator's resolution."""
+    from microdrama.core.v3_recovery import run_recovery_pass
+
+    scope = _seed_scope(db, world)
+    job_id, operation_id, _reservation = _seed_paid_recovery_job(db, world, scope, stale=True)
+    probe_calls: list[UUID] = []
+    settle_calls: list[UUID] = []
+
+    def probe(candidate):  # noqa: ANN001
+        probe_calls.append(candidate.operation_id)
+        return _result(candidate.operation_id)
+
+    def settler(candidate):  # noqa: ANN001
+        settle_calls.append(candidate.operation_id)
+
+    dispositions = run_recovery_pass(
+        world.db,
+        jobs=world.jobs,
+        clock=world.fakes.clock,
+        paid_probe=probe,
+        paid_settler=settler,
+    )
+    assert "paid:settled:SUCCEEDED" in dispositions
+    assert probe_calls == [operation_id]  # probed, not skipped
+    assert settle_calls == [operation_id]
+    job = world.jobs.get(job_id)
+    assert job.status is JobStatus.NEEDS_RECONCILIATION  # the arm never resolves the job
+    with db.transaction(readonly=True) as tx:
+        assert (
+            tx.fetchval("SELECT state FROM provider_operations WHERE id = %s", (operation_id,))
+            == "SUCCEEDED"
+        )
+        evidence = tx.fetchone("SELECT * FROM stale_artifacts WHERE job_id = %s", (job_id,))
+        assert evidence is not None
+        assert evidence["reason"] == "stale_content_revision"
+
+
+def test_recovery_pass_completes_accounting_after_quarantined_closure(db, world) -> None:
+    """A3R-4: ``resolve_reconciliation(SUCCEEDED)`` closed a stale job while its
+    reservation stayed ACTIVE and no money settled — discovery keeps the
+    quarantined closure accountable until the idempotent settlement completes."""
+    from microdrama.core.v3_recovery import run_recovery_pass
+
+    scope = _seed_scope(db, world)
+    job_id, operation_id, _reservation = _seed_paid_recovery_job(db, world, scope, stale=True)
+    with db.transaction() as tx:
+        provider_ops.record_result(
+            tx, operation_id, _result(operation_id), now=world.fakes.clock.now()
+        )
+    resolved = world.jobs.resolve_reconciliation(
+        job_id, actor=_principal(), resolution="SUCCEEDED", evidence="stale success recorded"
+    )
+    assert resolved.status is JobStatus.SUCCEEDED
+    assert resolved.outcome["quarantined"] is True
+    probe_calls: list[UUID] = []
+    settle_calls: list[UUID] = []
+
+    def probe(candidate):  # noqa: ANN001
+        probe_calls.append(candidate.operation_id)
+        return _result(candidate.operation_id)
+
+    def settler(candidate):  # noqa: ANN001
+        settle_calls.append(candidate.operation_id)
+
+    dispositions = run_recovery_pass(
+        world.db,
+        jobs=world.jobs,
+        clock=world.fakes.clock,
+        paid_probe=probe,
+        paid_settler=settler,
+    )
+    assert "paid:settled:SUCCEEDED" in dispositions
+    assert probe_calls == [operation_id]
+    assert settle_calls == [operation_id]  # the accounting the closure never ran
+    with db.transaction(readonly=True) as tx:
+        assert tx.fetchval("SELECT count(*) FROM stale_artifacts WHERE job_id = %s", (job_id,)) == 1
+    assert world.jobs.get(job_id).status is JobStatus.SUCCEEDED  # stays closed
+
+
+def test_recovery_keeps_unsubmitted_paid_failure_until_accounting_completes(db, world) -> None:
+    """A3R-5: a legal PENDING_SUBMIT→FAILED result (lost submit acknowledgement,
+    authoritative failure evidence with usage) never sets ``submitted_at``; the
+    completion predicate is derived from the RESERVATION, so the ACTIVE hold
+    keeps the recovery item discoverable until the settler closes it."""
+    from microdrama.core.v3_recovery import run_recovery_pass
+
+    scope = _seed_scope(db, world)
+    job_id, operation_id, _reservation = _seed_paid_recovery_job(db, world, scope, end="cancelled")
+    failed = ProviderOperationResult(
+        operation_id=operation_id,
+        state=ProviderOperationState.FAILED,
+        error_code="PROVIDER_FAILED_WITH_USAGE",
+        provenance=Provenance.LIVE_PROVIDER,
+    )
+    with db.transaction() as tx:
+        world.jobs.settle_cancelled_operations(
+            tx,
+            job_id=job_id,
+            results=[failed],
+            actor=_principal(),
+            evidence="authoritative failure with usage",
+        )
+    with db.transaction(readonly=True) as tx:
+        assert (
+            tx.fetchval(
+                "SELECT submitted_at FROM provider_operations WHERE id = %s", (operation_id,)
+            )
+            is None
+        )  # FAILED is not a submission state: the old predicate's blind spot
+    settle_calls: list[UUID] = []
+
+    def probe(candidate):  # noqa: ANN001
+        return ProviderOperationResult(
+            operation_id=candidate.operation_id,
+            state=ProviderOperationState.FAILED,
+            error_code="PROVIDER_FAILED_WITH_USAGE",
+            provenance=Provenance.LIVE_PROVIDER,
+        )
+
+    def settler(candidate):  # noqa: ANN001
+        settle_calls.append(candidate.operation_id)
+
+    dispositions = run_recovery_pass(
+        world.db,
+        jobs=world.jobs,
+        clock=world.fakes.clock,
+        paid_probe=probe,
+        paid_settler=settler,
+    )
+    assert "paid:settled:FAILED" in dispositions
+    assert settle_calls == [operation_id]  # the usage charge finally settles
+    assert world.jobs.get(job_id).status is JobStatus.CANCELLED
+
+
 def test_settle_under_recovery_llm_arm_never_installs_or_rearms(db, world) -> None:
     """§4.1's LLM arm: settlement-only through settle_under_recovery — a DONE
     answer settles SUCCEEDED with quarantine evidence (job stays CANCELLED,

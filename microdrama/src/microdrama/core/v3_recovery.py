@@ -5,12 +5,16 @@ Discovery is **V3-only** (``track IS NOT NULL``) and independent of routing and 
 A0's in-flight-only candidate scan (N3R2-4/N3R4-1): a CANCELLED job with
 operations that are unresolved (PENDING_SUBMIT / SUBMITTED / RUNNING / UNKNOWN)
 **or terminal with an incomplete aftermath** — evidence missing for an uninstalled
-result, settlement incomplete, ``outcome.settled_after_cancel`` not recorded — and
-a stale NEEDS_RECONCILIATION job with the same incompletions. This closes the
-crash case an in-flight-only scan can never see again: a worker dying right after
-the result transaction commits a terminal operation on a job that can never be
-re-claimed. The durable completion predicate is defined on the operation row
-itself and the pass retries it idempotently.
+result, settlement incomplete, ``outcome.settled_after_cancel`` not recorded — a
+stale NEEDS_RECONCILIATION job with the same incompletions (routed in before
+RESUME/admission, N3R3-1), and **a recovery-closed job whose accounting item
+survived the closure** (A3R-4): a quarantined SUCCEEDED or reconciled FAILED
+resolution with an operation whose settlement is still incomplete — the durable
+aftermath item that keeps ``resolve_reconciliation``'s closure accountable. This
+closes the crash case an in-flight-only scan can never see again: a worker dying
+right after the result transaction commits a terminal operation on a job that can
+never be re-claimed. The durable completion predicate is defined on the operation
+row itself and the pass retries it idempotently.
 
 Permission (N3-3): every arm here is observation/settlement only — it records
 legal results, preserves evidence and settles accounting; it never creates,
@@ -29,6 +33,12 @@ from microdrama.persistence.db import Database, Tx
 
 _IN_FLIGHT = ("PENDING_SUBMIT", "SUBMITTED", "RUNNING", "UNKNOWN")
 
+#: A3R-4: the job populations the paid arm serves — CANCELLED (§4.1's original
+#: arm), stale/cancelled-scope NEEDS_RECONCILIATION (routed in before RESUME),
+#: and the recovery-closed SUCCEEDED(quarantined)/FAILED(reconciled) jobs whose
+#: accounting item survived the closure.
+_PAID_ARM_STATUSES = frozenset({"CANCELLED", "NEEDS_RECONCILIATION", "SUCCEEDED", "FAILED"})
+
 
 @dataclass(frozen=True)
 class RecoveryCandidate:
@@ -43,6 +53,39 @@ class RecoveryCandidate:
     needs_evidence: bool
     needs_settlement: bool
     needs_job_aftermath: bool
+    #: A3R-4: the ADVISORY plain-read scope classification of a
+    #: NEEDS_RECONCILIATION candidate ('current' | 'stale' | 'cancelled' |
+    #: 'future'); None for every other population. Routing only — the settlement
+    #: arm re-validates authoritatively under the fence locks.
+    scope_classification: str | None = None
+
+
+def _plain_classification(tx: Tx, row: Any) -> str:
+    """The advisory (plain-read, lock-free) classification used to ROUTE a
+    NEEDS_RECONCILIATION candidate: 'cancelled', 'stale', 'future' (a fence value
+    from the future — corruption, surfaced, never settled here) or 'current'.
+    Staleness and cancellation are monotone, so a non-current plain read can
+    never flip back; a current one may go stale right after, and the next pass
+    then picks the job up."""
+    from microdrama.core.v3_tracks import (
+        current_revision,
+        expected_revision_of,
+        resolve_fence_scope,
+        scope_cancelled,
+    )
+
+    scope = resolve_fence_scope(row)
+    if scope is None:  # pragma: no cover - discovery is V3-only
+        return "current"
+    if scope_cancelled(tx, scope):
+        return "cancelled"
+    actual = current_revision(tx, scope)
+    expected = expected_revision_of(row)
+    if actual > expected:
+        return "stale"
+    if actual < expected:
+        return "future"
+    return "current"
 
 
 def _operation_aftermath_complete(tx: Tx, row: Any) -> tuple[bool, bool, bool]:
@@ -60,12 +103,17 @@ def _operation_aftermath_complete(tx: Tx, row: Any) -> tuple[bool, bool, bool]:
         )
         needs_evidence = evidence is None
     needs_settlement = False
-    if row["reservation_id"] is not None and row["submitted_at"] is not None:
+    if row["reservation_id"] is not None:
         reservation_state = tx.fetchval(
             "SELECT state FROM reservations WHERE id = %s", (row["reservation_id"],)
         )
-        # ACTIVE (or EXPIRED-with-exposure) holds retain the exposure until the
-        # settler closes them; SETTLED/RELEASED are complete.
+        # A3R-5: required accounting is derived from the RESERVATION and the
+        # persisted result evidence, never from submitted_at — a legal
+        # PENDING_SUBMIT→FAILED result (a lost submit acknowledgement followed
+        # by authoritative failure evidence with usage) never sets that
+        # timestamp, and its incurred cost stays accountable until the settler
+        # closes the hold. ACTIVE (or EXPIRED-with-exposure) holds retain the
+        # exposure; SETTLED/RELEASED are complete.
         needs_settlement = reservation_state in ("ACTIVE", "EXPIRED")
     outcome = row["job_outcome"] or {}
     needs_job_aftermath = row["job_status"] == "CANCELLED" and "settled_after_cancel" not in outcome
@@ -75,21 +123,31 @@ def _operation_aftermath_complete(tx: Tx, row: Any) -> tuple[bool, bool, bool]:
 def discover_recovery_candidates(tx: Tx) -> list[RecoveryCandidate]:
     """The §4.1 discovery sweep (a plain read; the pass retries it idempotently).
 
-    Selects CANCELLED V3 jobs with unresolved-or-incomplete operations, and
+    Selects CANCELLED V3 jobs with unresolved-or-incomplete operations,
     NEEDS_RECONCILIATION V3 jobs whose scope is cancelled or stale with the same
-    operation incompletions (routed in before RESUME/admission, N3R3-1). V1 rows
-    (``track IS NULL``) are never selected."""
+    operation incompletions (routed in before RESUME/admission, N3R3-1), and —
+    A3R-4 — recovery-closed jobs (a quarantined SUCCEEDED or reconciled FAILED
+    resolution) whose operations still have an incomplete aftermath, so the
+    accounting item survives the closure. V1 rows (``track IS NULL``) are never
+    selected."""
     rows = tx.fetchall(
         "SELECT j.id AS job_id, j.status AS job_status, j.outcome AS job_outcome, "
-        "j.track AS track, po.id AS operation_id, po.operation_kind AS operation_kind, "
+        "j.track AS track, j.season_id AS season_id, j.episode_id AS episode_id, "
+        "j.extension_id AS extension_id, j.input AS input, "
+        "po.id AS operation_id, po.operation_kind AS operation_kind, "
         "po.state AS op_state, po.reservation_id AS reservation_id, po.submitted_at AS submitted_at "
         "FROM jobs j JOIN provider_operations po ON po.job_id = j.id "
         "WHERE j.track IS NOT NULL "
-        "AND (j.status = 'CANCELLED' OR j.status = 'NEEDS_RECONCILIATION') "
+        "AND (j.status IN ('CANCELLED', 'NEEDS_RECONCILIATION') "
+        "OR (j.status = 'SUCCEEDED' AND j.outcome @> '{\"quarantined\": true}'::jsonb) "
+        "OR (j.status = 'FAILED' AND j.outcome @> '{\"reconciled\": true}'::jsonb)) "
         "ORDER BY j.id, po.id"
     )
     candidates: list[RecoveryCandidate] = []
     for row in rows:
+        classification = (
+            _plain_classification(tx, row) if row["job_status"] == "NEEDS_RECONCILIATION" else None
+        )
         unresolved = row["op_state"] in _IN_FLIGHT
         if not unresolved:
             (
@@ -115,6 +173,7 @@ def discover_recovery_candidates(tx: Tx) -> list[RecoveryCandidate]:
                 needs_evidence=needs_evidence,
                 needs_settlement=needs_settlement,
                 needs_job_aftermath=needs_job_aftermath,
+                scope_classification=classification,
             )
         )
     return candidates
@@ -143,7 +202,12 @@ def run_recovery_pass(
       None leaves the operation untouched: UNKNOWN without recoverable external
       evidence stays UNKNOWN for the operator, exposure held), with
       ``paid_settler`` posting money AFTER the settlement transaction commits
-      (LO-2 keeps the 6b advisories ahead of any 6c lock).
+      (LO-2 keeps the 6b advisories ahead of any 6c lock). A3R-4: the arm serves
+      CANCELLED, stale/cancelled-scope NEEDS_RECONCILIATION and recovery-closed
+      jobs; a CURRENT NEEDS_RECONCILIATION job is left for the operator's RESUME
+      (A0), never probed here. The settler is idempotent (canonical receipts)
+      and re-runs on every pass until the durable completion predicate — the
+      reservation closed — succeeds (A3R-3).
     - stale NEEDS_RECONCILIATION jobs: the arms settle operations and evidence
       only — the job's own resolution stays with the audited operator command
       (``resolve_reconciliation``), whose quarantined SUCCEEDED closes it.
@@ -183,8 +247,16 @@ def run_recovery_pass(
         if (
             candidate.operation_kind != "llm.subscription"
             and paid_probe is not None
-            and candidate.job_status == "CANCELLED"
+            and candidate.job_status in _PAID_ARM_STATUSES
         ):
+            if candidate.job_status == "NEEDS_RECONCILIATION" and (
+                candidate.scope_classification in ("current", "future")
+            ):
+                # A3R-4: a current NR job resumes through the operator (A0); a
+                # fence value from the future is corruption — surfaced, never
+                # settled by this pass.
+                dispositions.append(f"paid:nr_left:{candidate.scope_classification or 'current'}")
+                continue
             result = paid_probe(candidate)
             if result is None:
                 dispositions.append("paid:unknown_left")

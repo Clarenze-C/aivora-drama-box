@@ -52,6 +52,17 @@ _IN_FLIGHT_OPERATIONS = (
     ProviderOperationState.RUNNING.value,
     ProviderOperationState.UNKNOWN.value,
 )
+#: A3R-3: the terminal operation states an already-recorded result may carry —
+#: the settlement arm recognizes them instead of repeating the transition.
+_TERMINAL_OPERATIONS = frozenset(
+    {
+        ProviderOperationState.SUCCEEDED.value,
+        ProviderOperationState.FAILED.value,
+        ProviderOperationState.CANCELLED.value,
+        ProviderOperationState.NOT_FOUND.value,
+        ProviderOperationState.REFUSED_PRELAUNCH.value,
+    }
+)
 
 
 # --- outcomes a handler returns ---------------------------------------------------------
@@ -1424,6 +1435,19 @@ class JobService:
         provider evidence, NOT a lift from ``resolve_reconciliation`` (which only
         checks recorded operations and changes job status).
 
+        Served populations (A3R-4): **CANCELLED** jobs (§4.1's original arm — the
+        settlement is written to ``outcome.settled_after_cancel = {state, at}``,
+        no status transition, ``J.CANCELLED``'s empty transition set stands);
+        **stale or cancelled-scope NEEDS_RECONCILIATION** jobs (routed in before
+        RESUME/admission, N3R3-1 — operations and evidence settle, the job STAYS
+        NEEDS_RECONCILIATION for the operator's resolution); and
+        **recovery-closed** jobs (a quarantined SUCCEEDED or reconciled FAILED
+        resolution whose accounting item survived the closure — N3R4-1's separate
+        predicates: only CANCELLED jobs take ``settled_after_cancel``). A CURRENT
+        NEEDS_RECONCILIATION job is refused: it resumes through the operator
+        (A0), and its operations stay with the resumed worker / the A0
+        reconciler.
+
         Per-kind legal transitions through ``record_result`` only: SUBMITTED /
         RUNNING → SUCCEEDED / FAILED / CANCELLED per the provider's authoritative
         answer. **PENDING_SUBMIT uses NOT_FOUND only with authoritative
@@ -1433,14 +1457,20 @@ class JobService:
         not settled here at all — leave it out of ``results`` and it stays UNKNOWN
         for the operator, exposure held.
 
+        A3R-3: each result's operation is locked and validated against this job
+        BEFORE any write; an already-recorded terminal result is recognized —
+        evidence and aftermath are repaired idempotently WITHOUT repeating the
+        transition (a crash after the settlement commit, before the money, must
+        never die on SUCCEEDED→SUCCEEDED), and no terminal transition is widened.
+        Contradictory evidence (a probe naming a different terminal state than
+        the recorded one) is refused.
+
         Permission (N3-3): observation/settlement only — evidence and accounting,
-        never create/rearm/submit/install/enqueue. The job STAYS CANCELLED: the
-        settlement is written to ``outcome.settled_after_cancel = {state, at}``
-        (settlement metadata, no status transition — ``J.CANCELLED``'s empty
-        transition set stands). Locks (§7): #2/#3 ``fence_classify`` SHARE → #5
-        job FOR UPDATE → #6c operation UPDATE → evidence writes. Money settles
-        after commit (the recovery pass invokes its settler outside this tx —
-        LO-2 keeps the 6b advisories ahead of any 6c lock).
+        never create/rearm/submit/install/enqueue. Locks (§7): #2/#3
+        ``fence_classify`` SHARE → #5 job FOR UPDATE → #6c operation UPDATE →
+        evidence writes. Money settles after commit (the recovery pass invokes
+        its settler outside this tx — LO-2 keeps the 6b advisories ahead of any
+        6c lock).
         """
         require_principal_kind(
             actor,
@@ -1469,9 +1499,31 @@ class JobService:
             )
         classification = fence_classify(tx, scope, expected=expected_revision_of(job_row))
         row = self._lock(tx, job_id)
-        if row["status"] != JobStatus.CANCELLED.value:
+        if row["status"] == JobStatus.NEEDS_RECONCILIATION.value:
+            if classification == "current":
+                raise InvalidTransition(
+                    "settle_cancelled_operations serves stale or cancelled-scope "
+                    "NEEDS_RECONCILIATION jobs; a current one resumes through RESUME",
+                    status=row["status"],
+                )
+        elif row["status"] == JobStatus.SUCCEEDED.value:
+            if not (row["outcome"] or {}).get("quarantined"):
+                raise InvalidTransition(
+                    "settle_cancelled_operations serves recovery-closed jobs; this "
+                    "SUCCEEDED job was not quarantined by reconciliation",
+                    status=row["status"],
+                )
+        elif row["status"] == JobStatus.FAILED.value:
+            if not (row["outcome"] or {}).get("reconciled"):
+                raise InvalidTransition(
+                    "settle_cancelled_operations serves recovery-closed jobs; this "
+                    "FAILED job was not closed by reconciliation",
+                    status=row["status"],
+                )
+        elif row["status"] != JobStatus.CANCELLED.value:
             raise InvalidTransition(
-                f"settle_cancelled_operations serves CANCELLED jobs; this one is {row['status']}",
+                "settle_cancelled_operations serves CANCELLED jobs and the §4.1 "
+                f"stale recovery populations; this one is {row['status']}",
                 status=row["status"],
             )
         from microdrama.core import provider_ops as _provider_ops
@@ -1479,8 +1531,36 @@ class JobService:
         refs_map = artifact_refs_by_operation or {}
         settled_states: list[str] = []
         for result in results:
-            updated_op = _provider_ops.record_result(tx, result.operation_id, result, now=instant)
-            settled_states.append(updated_op.state.value)
+            # A3R-3: lock and validate the linked operation before any write
+            linked = tx.fetchone(
+                "SELECT job_id, state FROM provider_operations WHERE id = %s FOR UPDATE",
+                (result.operation_id,),
+            )
+            if linked is None:
+                raise NotFound(f"provider operation {result.operation_id} not found")
+            if str(linked["job_id"]) != str(job_id):
+                raise SchemaInvalid(
+                    "the result's operation belongs to another job",
+                    operation_id=str(result.operation_id),
+                )
+            recorded_state: ProviderOperationState
+            if linked["state"] in _TERMINAL_OPERATIONS:
+                # A3R-3: an already-recorded terminal result — the settlement
+                # transaction committed and the crash lost the money/aftermath.
+                # Repair without repeating the transition; contradictory probe
+                # evidence against the recorded terminal state is refused.
+                if linked["state"] != result.state.value:
+                    raise Conflict(
+                        "provider evidence contradicts the recorded terminal state "
+                        f"({linked['state']}); refusing to re-settle",
+                        operation_id=str(result.operation_id),
+                    )
+                recorded_state = ProviderOperationState(linked["state"])
+            else:
+                recorded_state = _provider_ops.record_result(
+                    tx, result.operation_id, result, now=instant
+                ).state
+            settled_states.append(recorded_state.value)
             # a result that is not installed (this path never installs) appends
             # its evidence row: a SUCCEEDED result on a cancelled scope is
             # quarantined (§4.1); a result that produced nothing (FAILED /
@@ -1488,13 +1568,14 @@ class JobService:
             # the cancellation path whenever the scope itself is cancelled OR the
             # job alone was cancelled at an unchanged revision (the N3-4 equal-
             # revision case the 0035 CHECK admits); strict-inequality evidence is
-            # the revision race only.
-            if updated_op.state is ProviderOperationState.SUCCEEDED:
+            # the revision race only. record_stale is idempotent on
+            # (job_id, operation_id): a terminal replay repairs missing evidence.
+            if recorded_state is ProviderOperationState.SUCCEEDED:
                 record_stale(
                     tx,
                     job_row=row,
-                    operation_id=updated_op.operation_id,
-                    artifact_refs=refs_map.get(updated_op.operation_id, []),
+                    operation_id=result.operation_id,
+                    artifact_refs=refs_map.get(result.operation_id, []),
                     receipt_refs=[],
                     expected=expected_revision_of(row),
                     actual=current_revision(tx, scope),
@@ -1505,6 +1586,14 @@ class JobService:
                     ),
                     now=instant,
                 )
+        if row["status"] != JobStatus.CANCELLED.value:
+            # The stale NR / recovery-closed populations: observation/settlement
+            # only — the job's own resolution stays with the audited operator
+            # command (``resolve_reconciliation``) or is already closed; no
+            # ``settled_after_cancel`` aftermath (that predicate describes the
+            # CANCELLED population alone, N3R4-1).
+            final = tx.fetchone("SELECT * FROM jobs WHERE id = %s", (job_id,))
+            return _job(final)
         outcome = dict(row["outcome"] or {})
         outcome["settled_after_cancel"] = {
             "states": settled_states,
