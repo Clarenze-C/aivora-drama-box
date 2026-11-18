@@ -208,6 +208,23 @@ Everything below this section is history. This section is the live state.
       `phase-f-v05-brief.md`). Unit `f-spec-v05-after-a3` starts it once A3 is done and the F
       review is in. It does not commit; the orchestrator commits on accept.
     - Fix jobs for B, C, E and G get queued once their findings land, before each phase builds.
+    - **Results (08:14Z):**
+
+      | Spec | Verdict | BLOCKING | SHOULD | CUT | OPERATOR |
+      |------|---------|---------:|-------:|----:|---------:|
+      | F | SOUND WITH FIXES (also the round-3 check) | 5 | 8 | 3 | 1 |
+      | E | SOUND WITH FIXES | 4 | 5 | 2 | 2 |
+      | G | SOUND WITH FIXES | 6 | 6 | 3 | 2 |
+
+    - **Systemic gap:** none of F, E or G places its transactions in LOCK-ORDER v1.3 (OF-2, OE-1,
+      OG-7). That is the failure mode that cost A2 four rounds. Expect the same gap in B and C.
+    - **B and C did not finish:** Opus's 5h window ran out mid-job (exit 1, no transcript). Opus is
+      barely on pace (64% of the week used, 8.3%/day left against 8 needed), so B and C rerun after
+      the weekly reset: timer `v3-spec-opus-review-bc` fires at 22 Nov 16:30Z and reruns the chain,
+      which skips the specs already done. B builds only after A6c, so this costs no critical-path
+      time.
+    - The CUT and OPERATOR items are with the operator. The F, E and G fix jobs are queued once
+      they decide.
     - **Next:**
       1. **Done 23:00Z: Opus verified V1-LOCKFIX and the residuals at `3b5cb33`: 61 passed.**
          - The set: the K1/K1b/K2/K3 races, the tracer units, `test_lock_order.py`, A2R-15's six
