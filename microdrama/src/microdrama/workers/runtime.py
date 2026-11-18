@@ -43,7 +43,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from microdrama.contracts.enums import DeferReason, JobStatus, QueueName
+from microdrama.contracts.enums import DeferReason, JobStatus, ProviderOperationState, QueueName
 from microdrama.contracts.errors import DuplicateSemanticKey, MicrodramaError, SchemaInvalid
 from microdrama.contracts.infra import Clock, RateLimiter
 from microdrama.core.jobs import (
@@ -64,12 +64,21 @@ from microdrama.core.jobs import (
     Succeeded,
     WaitExternal,
 )
+from microdrama.core.provider_ops import V3_REARM_ADMITS
 from microdrama.core.v3_tracks import ScopeCancelled, StaleContentRevision
 from microdrama.persistence.db import Database, Tx
 from microdrama.workers.name_lock import WorkerOwnershipLost, lease_identity
 
 # Job types whose paid GPU work makes episodes mutually exclusive initially.
 GPU_EXCLUSIVE_TYPES: frozenset[str] = frozenset({"render.shot"})
+
+#: A3R-6 (ruling A): the operation states whose next dispatch BEGINS new paid
+#: work — a pending submit, or a source state the V3 paid rearm admits (a
+#: settled NOT_FOUND re-enters dispatch through the reconciler→janitor requeue
+#: lane as a rearm). Built from the same ``V3_REARM_ADMITS`` that
+#: ``resubmit_allowed_v3``'s guard consumes, so the admission gate cannot
+#: drift from the rearm's own admission set (a3r6-fix-REPORT.md §4).
+_V3_ADMITS_DISPATCH = frozenset({ProviderOperationState.PENDING_SUBMIT}) | V3_REARM_ADMITS
 
 #: A handler receives the claimed job with its validated input and returns a
 #: typed outcome for the frozen job service to record (same shape T027 uses).
@@ -283,16 +292,19 @@ class WorkerRuntime:
                 self._finish(job, defer, now=now)
             return RunReport(job.queue, job.id, job.job_type, action, defer.error_code)
         handler = self._deployment.handlers.get(job.job_type)
-        # A3R-6: the forecast gate is an ADMISSION gate (§3.2's split) — it is
-        # evaluated only for a dispatch that may BEGIN new work. A claimed job
-        # that already owns a provider operation is polling, collecting or
-        # settling it (a V3 step owns one durable operation per job): that is
-        # observation/settlement, which a new-admission budget refusal must
-        # never block — deferring it would push the job into
-        # NEEDS_RECONCILIATION and strand the paid unit from its handler.
+        # A3R-6 (ruling A): the forecast gate is an ADMISSION gate (§3.2's
+        # split) — it is evaluated only for a dispatch that may BEGIN new paid
+        # work: no provider operation yet, or one in ``_V3_ADMITS_DISPATCH``
+        # (a pending submit, or the settled NOT_FOUND operation whose next
+        # dispatch is the rearm). Every other state is observation
+        # (SUBMITTED/RUNNING), settlement (the terminal states) or
+        # REFUSED_PRELAUNCH (its rearm is the unmetered llm.subscription path):
+        # a new-admission budget refusal must never block it — deferring it
+        # would push the job into NEEDS_RECONCILIATION and strand the paid
+        # unit from its handler.
         blockers = (
             []
-            if self._deployment.dispatch_admission is None or self._owns_operation(job)
+            if self._deployment.dispatch_admission is None or not self._begins_paid_work(job)
             else self._dispatch_blockers(job)
         )
         if blockers:
@@ -424,19 +436,22 @@ class WorkerRuntime:
             )
         return version is not None and version != "v1"
 
-    def _owns_operation(self, job: Job) -> bool:
-        """A3R-6: does this dispatch observe an EXISTING provider operation? A
-        V3 step owns one durable operation per job (the ``client_token``
-        identity), so a claimed job that already owns one is observing it —
-        polling, terminal collection or settlement under §3.2's split — and the
-        admission gate does not apply to it."""
+    def _begins_paid_work(self, job: Job) -> bool:
+        """A3R-6 (ruling A): does this dispatch BEGIN new paid work under §3.2's
+        split? True when the job owns no provider operation yet (a fresh
+        admission), or when its operation's state is in ``_V3_ADMITS_DISPATCH``
+        (a PENDING_SUBMIT submit, or a settled NOT_FOUND operation whose next
+        dispatch re-arms it through ``resubmit_allowed_v3``). Every other state
+        — SUBMITTED/RUNNING observation, the terminal settlements, or
+        REFUSED_PRELAUNCH whose rearm is the unmetered llm.subscription path —
+        is observation/settlement of EXISTING paid work: the admission gate
+        does not apply to it (a V3 step owns one durable operation per job,
+        the ``client_token`` identity)."""
         with self._db.transaction(readonly=True) as tx:
-            return (
-                tx.fetchone(
-                    "SELECT id FROM provider_operations WHERE job_id = %s LIMIT 1", (job.id,)
-                )
-                is not None
+            row = tx.fetchone(
+                "SELECT state FROM provider_operations WHERE job_id = %s LIMIT 1", (job.id,)
             )
+            return row is None or ProviderOperationState(row["state"]) in _V3_ADMITS_DISPATCH
 
     def _dispatch_blockers(self, job: Job) -> list[str]:
         """A3 D-7: the pre-dispatch gate, evaluated live on every admission."""

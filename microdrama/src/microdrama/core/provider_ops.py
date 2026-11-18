@@ -77,6 +77,12 @@ ALLOWED_MOVES: Mapping[ProviderOperationState, frozenset[ProviderOperationState]
 }
 _IN_FLIGHT = frozenset({_S.PENDING_SUBMIT, _S.SUBMITTED, _S.RUNNING, _S.UNKNOWN})
 _SUBMISSION_STATES = frozenset({_S.SUBMITTED, _S.RUNNING, _S.SUCCEEDED})
+#: The source states the V3 paid rearm admits (A3 §3.2/§7, A3R-6 ruling A): NOT_FOUND
+#: only — REFUSED_PRELAUNCH re-arms through the unmetered llm.subscription path
+#: (``resubmit_allowed``), and every other state is refused. Declared beside the guard
+#: so the runtime's admission gate consumes the same set and cannot drift from it
+#: (a3r6-fix-REPORT.md §4).
+V3_REARM_ADMITS = frozenset({_S.NOT_FOUND})
 
 
 def _require_llm_edge(
@@ -629,7 +635,7 @@ def resubmit_allowed_v3(
     lock_linked(tx, peek["job_id"], peek["reservation_id"])  # 6a plan first (N3R3-2)
     row = _lock(tx, operation_id)
     current = ProviderOperationState(row["state"])
-    if current is not ProviderOperationState.NOT_FOUND:
+    if current not in V3_REARM_ADMITS:
         raise InvalidTransition(
             f"only a NOT_FOUND operation may be re-armed on the V3 paid path; "
             f"this one is {current.value}",
@@ -673,4 +679,5 @@ __all__ = [
     "record_result",
     "resubmit_allowed",
     "resubmit_allowed_v3",
+    "V3_REARM_ADMITS",
 ]

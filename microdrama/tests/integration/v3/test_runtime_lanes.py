@@ -816,3 +816,191 @@ def test_at8_d7_gate_never_blocks_observation_of_existing_paid_work(db, world) -
     row = _job(db, job_id)
     assert row["status"] == JobStatus.WAITING_EXTERNAL.value  # still polling
     assert row["defer_reason"] is None  # never a budget deferral
+
+
+# A3R-6 follow-up (ruling A, 18 Nov 2026, a3r6-fix-REPORT.md §3): there is
+# deliberately no "gate blocks a PENDING_SUBMIT dispatch above the cap" test —
+# that state is unreachable at dispatch. claim/requeue_expired quarantine every
+# in-flight operation before dispatch, and finish records no outcome while one
+# exists, so a job owning a PENDING_SUBMIT operation can never be claimed; its
+# only route back to a submission runs through reconciliation (404 → NOT_FOUND)
+# and then the gated rearm dispatch tested below. The reachable hole this
+# family closes is the NOT_FOUND rearm dispatch.
+
+
+def test_at8_d7_gate_blocks_a_not_found_rearm_dispatch_above_the_cap(db, world) -> None:
+    """A3R-6 follow-up: a NOT_FOUND operation is settled, and its next dispatch
+    RE-ARMS it (``resubmit_allowed_v3``: NOT_FOUND -> PENDING_SUBMIT, then the
+    submit) — new paid work under §3.2's split, so the D-7 gate applies. Above
+    the cap the dispatch must BUDGET-defer with zero rearm calls, the operation
+    unchanged in NOT_FOUND, and the job never in NEEDS_RECONCILIATION (a
+    settled operation defers freely — ``_apply_defer`` quarantines only
+    in-flight ones).
+
+    Staging is fully inside JobService's contract: begin, settle NOT_FOUND,
+    finish RetryLater (the reconciler's settled op + the janitor's requeue) —
+    the exact lane a rearmed job re-enters dispatch through."""
+    from microdrama.contracts.cost import Provenance, ProviderOperationResult
+    from microdrama.contracts.enums import ProviderOperationState
+    from microdrama.contracts.v3 import V3ScopedStepInput
+    from microdrama.core import provider_ops
+    from microdrama.core.jobs import RetryLater
+
+    worker_children.install_test_job_types()
+    scope = _d7_scope(db, world, season_cap=1_000_000)  # the forecast exceeds the cap
+    rearms = {"count": 0}
+
+    def handler(context):  # noqa: ANN001, ARG001
+        rearms["count"] += 1  # the rearm this dispatch would begin
+        from microdrama.core.jobs import Succeeded
+
+        return Succeeded(result={})
+
+    def gate(tx, job):  # noqa: ANN001
+        from microdrama.budget.reports import forecast_gate_blockers
+
+        return [] if job.season_id is None else forecast_gate_blockers(tx, job.season_id)
+
+    runtime = _d7_runtime(world, handler, gate)
+    with db.transaction() as tx:
+        job_id = world.jobs.enqueue(
+            tx,
+            job_type="at8.render.gate",
+            semantic_key="at8-d7-rearm",
+            payload=V3ScopedStepInput(
+                season_id=scope["season_id"],
+                episode_id=scope["episode_id"],
+                track="production",
+                expected_content_revision=0,
+            ),
+            season_id=scope["season_id"],
+            episode_id=scope["episode_id"],
+            track="production",
+            logical_work_id="at8-d7-rearm",
+        ).job_id
+    claimed = world.jobs.claim("production", worker_id="d7-seeder", lease_ms=300_000)
+    assert claimed is not None and claimed.id == job_id
+    now = world.fakes.clock.now()
+    with db.transaction() as tx:
+        op = provider_ops.begin(
+            tx,
+            provider="llm-gateway",
+            operation_kind="llm.subscription",
+            client_token=f"d7-rn:{job_id}",
+            request_hash="7" * 64,
+            job_id=job_id,
+            deadline_at=now,
+            now=now,
+        )
+        provider_ops.record_result(
+            tx,
+            op.operation_id,
+            ProviderOperationResult(
+                operation_id=op.operation_id,
+                state=ProviderOperationState.NOT_FOUND,
+                provenance=Provenance.LIVE_PROVIDER,
+            ),
+            now=now,
+        )
+    # the reconciler settled NOT_FOUND; the janitor's requeue returns the job
+    # to RETRY_WAIT (a settled operation is never in flight), due immediately
+    world.jobs.finish(
+        job_id, worker_id="d7-seeder", outcome=RetryLater(error_code="R", retry_after_ms=0)
+    )
+    with db.transaction() as tx:
+        tx.execute(
+            "UPDATE jobs SET run_after = %s WHERE id = %s", (world.fakes.clock.now(), job_id)
+        )
+    report = runtime.run_cycle()
+    assert report.reports[0].action == "BUDGET_DEFERRED"  # the gate refused this dispatch
+    assert rearms["count"] == 0  # nothing was rearmed
+    row = _job(db, job_id)
+    assert row["status"] == JobStatus.RETRY_WAIT.value  # BUDGET-deferred, retries later
+    assert row["defer_reason"] == "BUDGET"  # the waiting view's WAITING_BUDGET
+    assert row["status"] != JobStatus.NEEDS_RECONCILIATION.value  # never stranded
+    with db.transaction() as tx:
+        state = tx.fetchone("SELECT state FROM provider_operations WHERE job_id = %s", (job_id,))
+    assert state["state"] == ProviderOperationState.NOT_FOUND.value  # unchanged
+
+
+def test_at8_d7_gate_admits_a_pending_submit_dispatch_below_the_cap(db, world) -> None:
+    """A3R-6 follow-up: with the gate clear, a PENDING_SUBMIT dispatch proceeds
+    and submits exactly once (the admission contract's positive arm)."""
+    from microdrama.contracts.cost import Provenance, ProviderOperationResult
+    from microdrama.contracts.enums import ProviderOperationState
+    from microdrama.contracts.v3 import V3ScopedStepInput
+    from microdrama.core import provider_ops
+    from microdrama.core.jobs import WaitExternal
+
+    worker_children.install_test_job_types()
+    scope = _d7_scope(db, world, season_cap=100_000_000)  # well under the cap
+    submits = {"count": 0}
+    op_id = {"id": None}
+
+    def handler(context):  # noqa: ANN001, ARG001
+        submits["count"] += 1
+        with db.transaction() as tx:  # the submit settles the operation
+            world.jobs.lease_guard(tx, context.job.id, worker_id=context.worker_id)
+            provider_ops.record_result(
+                tx,
+                op_id["id"],
+                ProviderOperationResult(
+                    operation_id=op_id["id"],
+                    state=ProviderOperationState.SUBMITTED,
+                    external_id="d7-ps-ext",
+                    provenance=Provenance.LIVE_PROVIDER,
+                ),
+                now=world.fakes.clock.now(),
+            )
+        return WaitExternal(external_id="d7-ps-ext", poll_after_ms=300_000)
+
+    def gate(tx, job):  # noqa: ANN001
+        from microdrama.budget.reports import forecast_gate_blockers
+
+        return [] if job.season_id is None else forecast_gate_blockers(tx, job.season_id)
+
+    runtime = _d7_runtime(world, handler, gate)
+    with db.transaction() as tx:
+        job_id = world.jobs.enqueue(
+            tx,
+            job_type="at8.render.gate",
+            semantic_key="at8-d7-ps-admitted",
+            payload=V3ScopedStepInput(
+                season_id=scope["season_id"],
+                episode_id=scope["episode_id"],
+                track="production",
+                expected_content_revision=0,
+            ),
+            season_id=scope["season_id"],
+            episode_id=scope["episode_id"],
+            track="production",
+            logical_work_id="at8-d7-ps-admitted",
+        ).job_id
+    claimed = world.jobs.claim("production", worker_id="d7-seeder", lease_ms=300_000)
+    assert claimed is not None and claimed.id == job_id
+    now = world.fakes.clock.now()
+    with db.transaction() as tx:
+        op = provider_ops.begin(
+            tx,
+            provider="llm-gateway",
+            operation_kind="llm.subscription",
+            client_token=f"d7-pa:{job_id}",
+            request_hash="8" * 64,
+            job_id=job_id,
+            deadline_at=now,
+            now=now,
+        )
+    op_id["id"] = op.operation_id
+    with db.transaction() as tx:
+        tx.execute(
+            "UPDATE jobs SET status = 'WAITING_EXTERNAL', run_after = %s, lease_owner = NULL, "
+            "lease_expires_at = NULL WHERE id = %s",
+            (world.fakes.clock.now(), job_id),
+        )
+    report = runtime.run_cycle()
+    assert report.reports[0].action == "EXECUTED"  # the gate admitted; the handler ran
+    assert submits["count"] == 1  # exactly one submit
+    with db.transaction() as tx:
+        state = tx.fetchone("SELECT state FROM provider_operations WHERE job_id = %s", (job_id,))
+    assert state["state"] == ProviderOperationState.SUBMITTED.value
+    assert _job(db, job_id)["status"] == JobStatus.WAITING_EXTERNAL.value
