@@ -266,6 +266,16 @@ Everything below this section is history. This section is the live state.
       - Neither starts until A3 is done.
       - Each writes `phase-<p>-v05-REPORT.md`, marker `PHASE <P> v0.5: DONE`.
       - The orchestrator commits on accept.
+      - **Accepted and committed:** F v0.5 `e5052f1` (17/17 findings); E and G v0.5 `0642b32`
+        (13/13 and 17/17). SPEC-v3 changed only where DECISIONS named an edit: §15 deferrals, the
+        §4.7 date-free end card, and the §16.3 throughput row.
+      - **Cross-phase requests carried forward:**
+        - The orchestrator merges E §10.1, F §7.6 and G's leaf rows into **LOCK-ORDER v1.4** before
+          each phase's first note is accepted.
+        - The A6a brief registers G's `track.wait_started` scope variant and
+          `ops.llm_route_paused`/`resumed` (OG-5/OG-6).
+        - The D spec pins ED5 and ED7.
+        - The B/C fix briefs take the OF-3 carrier exclusions and C3's GD5.
     - **Cards to file:** `sfx_fill` after P1 (OE-11); G's throughput row from the first two
       production weeks (OG-15).
     - **Next:**
