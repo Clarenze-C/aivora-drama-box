@@ -27,11 +27,34 @@ loaders through this seam.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from typing import Any, Protocol
 from uuid import UUID
 
 from microdrama.contracts.enums import GateType
-from microdrama.core.workflow import season_workflow_version
-from microdrama.persistence.db import Tx
+from microdrama.contracts.errors import (
+    GateNotReady,
+    InvalidTransition,
+    NotAvailable,
+    NotFound,
+    SchemaInvalid,
+)
+from microdrama.contracts.hashing import canonical_hash
+from microdrama.contracts.principals import Principal
+from microdrama.contracts.v3 import (
+    AffectedScopeModel,
+    AmendmentClosure,
+    AmendmentCostEstimate,
+    AmendmentImpact,
+    AmendmentRoot,
+    AmendmentTriggerKind,
+    InvalidationUnitModel,
+    V3AmendmentPlanRequest,
+)
+from microdrama.core.auth import require_human_owner
+from microdrama.core.idempotency import IdempotencyService
+from microdrama.core.workflow import require_workflow, season_workflow_version
+from microdrama.persistence.db import Database, Tx
 
 #: The V3 season gates whose currently-effective APPROVEs a marked season scope
 #: supersedes (SEASON_CONCEPT is V1-only; EPISODE_FINAL belongs to episode scopes).
@@ -125,4 +148,455 @@ def effective_approval(
     return dict(row)
 
 
-__all__ = ["approval_is_effective", "effective_approval"]
+# --- the dependency-provider registry (spec §7.3; phase A wraps the two helpers) -------------------
+
+
+@dataclass(frozen=True)
+class InvalidationUnit:
+    """One invalidated dependent with its scope attribution (OQ-1)."""
+
+    provider: str
+    unit_kind: str
+    unit_id: str
+    episode_id: UUID | None = None
+
+
+class DependencyProvider(Protocol):
+    """The registry seam: phase A wraps ``targeted_invalidation`` and
+    ``invalidated_shot_ids``; later phases register their own loaders here."""
+
+    kind: str
+
+    def invalidations(
+        self, tx: Tx, *, season_id: UUID, roots: list[AmendmentRoot]
+    ) -> list[InvalidationUnit]: ...
+
+
+class ReferencesDependencyProvider:
+    """Wraps ``references.v2_planning.targeted_invalidation`` (unmodified).
+
+    ``loader(tx, season_id)`` returns ``(dependency_graph, attribution)`` — the
+    mapping of dependent id → its source ids, and each unit's episode attribution
+    (None = season-level work). Phase A: test-composition seeded; C/F: real loaders.
+    """
+
+    kind = "references"
+
+    def __init__(self, loader: Any) -> None:
+        self._loader = loader
+
+    def invalidations(
+        self, tx: Tx, *, season_id: UUID, roots: list[AmendmentRoot]
+    ) -> list[InvalidationUnit]:
+        from microdrama.references.v2_planning import targeted_invalidation
+
+        graph, attribution = self._loader(tx, season_id)
+        changed = sorted({str(root.id) for root in roots})
+        return [
+            InvalidationUnit(
+                provider=self.kind,
+                unit_kind="reference",
+                unit_id=unit_id,
+                episode_id=attribution.get(unit_id),
+            )
+            for unit_id in targeted_invalidation(changed, graph)
+        ]
+
+
+class ShotsDependencyProvider:
+    """Wraps ``story.directing.invalidated_shot_ids`` (unmodified).
+
+    ``loader(tx, episode_id)`` returns ``(manifest, source_hashes_of)`` — the
+    episode's directing manifest and the mapping of root id → changed source hash.
+    Every invalidated shot is attributed to that episode (OQ-1's episode bump).
+    """
+
+    kind = "shots"
+
+    def __init__(self, loader: Any) -> None:
+        self._loader = loader
+
+    def invalidations(
+        self, tx: Tx, *, season_id: UUID, roots: list[AmendmentRoot]
+    ) -> list[InvalidationUnit]:
+        from microdrama.story.directing import invalidated_shot_ids
+
+        episodes = tx.fetchall(
+            "SELECT e.id FROM episodes e WHERE e.season_id = %s ORDER BY e.id",
+            (season_id,),
+        )
+        units: list[InvalidationUnit] = []
+        for row in episodes:
+            manifest, source_hashes_of = self._loader(tx, row["id"])
+            hashes = {
+                source_hashes_of[str(root.id)] for root in roots if str(root.id) in source_hashes_of
+            }
+            if not hashes:
+                continue
+            units.extend(
+                InvalidationUnit(
+                    provider=self.kind,
+                    unit_kind="shot",
+                    unit_id=shot_id,
+                    episode_id=row["id"],
+                )
+                for shot_id in invalidated_shot_ids(manifest, hashes)
+            )
+        return units
+
+
+class DependencyProviderRegistry:
+    """The ordered provider set; empty means the coordinator is unavailable (AR-6)."""
+
+    def __init__(self, providers: list[DependencyProvider] | None = None) -> None:
+        self._providers: list[DependencyProvider] = list(providers or [])
+
+    def __bool__(self) -> bool:
+        return bool(self._providers)
+
+    def invalidations(
+        self, tx: Tx, *, season_id: UUID, roots: list[AmendmentRoot]
+    ) -> list[InvalidationUnit]:
+        units: list[InvalidationUnit] = []
+        for provider in self._providers:
+            units.extend(provider.invalidations(tx, season_id=season_id, roots=roots))
+        return units
+
+
+# --- the closure computation (A4 note §3.2–§3.4) --------------------------------------------------
+
+
+def _scope_track_row(
+    tx: Tx, *, season_id: UUID, episode_id: UUID | None, extension_id: UUID | None, lock: str
+) -> dict[str, Any]:
+    """The scope's track row, in LOCK-ORDER shape: ``season_tracks`` (the ancestor)
+    first, then the #2b/#3 scope row, ancestry-constrained (LO-C2). ``lock`` is
+    ``UPDATE`` (Confirm's apply), ``SHARE`` or ``NONE`` (plan: a pure display read —
+    a readonly transaction cannot take a lock, and correctness is anchored at
+    Confirm's recompute under FOR UPDATE, never at plan time)."""
+    suffix = {
+        "UPDATE": "FOR UPDATE",
+        "SHARE": "FOR SHARE",
+        "NONE": "",
+    }[lock]
+    of = " OF se" if lock != "NONE" else ""
+    of_et = " OF et" if lock != "NONE" else ""
+    season = tx.fetchone(
+        f"SELECT * FROM season_tracks WHERE season_id = %s {suffix}",  # noqa: S608
+        (season_id,),
+    )
+    if season is None:
+        raise GateNotReady("the season has no workflow track yet")
+    if extension_id is not None:
+        row = tx.fetchone(
+            "SELECT se.* FROM season_extensions se "
+            f"WHERE se.id = %s AND se.season_id = %s {suffix}{of}",  # noqa: S608
+            (extension_id, season_id),
+        )
+        if row is None:
+            raise NotFound(f"extension {extension_id} not found in this season")
+    elif episode_id is not None:
+        row = tx.fetchone(
+            "SELECT et.* FROM episode_tracks et JOIN episodes e ON e.id = et.episode_id "
+            f"WHERE et.episode_id = %s AND e.season_id = %s {suffix}{of_et}",  # noqa: S608
+            (episode_id, season_id),
+        )
+        if row is None:
+            raise GateNotReady("the episode has no workflow track in this season")
+    else:
+        row = season
+    return dict(row)
+
+
+def _effective_season_gate_approvals(
+    tx: Tx, season_id: UUID, *, extension_id: UUID | None = None
+) -> list[UUID]:
+    """The currently-effective APPROVEs of the season's V3 gates (an
+    extension-scoped query when the amendment's scope is an extension): the latest
+    decision per (gate, scope) that is an APPROVE and not superseded."""
+    approvals: list[UUID] = []
+    for gate in V3_SEASON_GATES:
+        row = effective_approval(tx, gate=gate, season_id=season_id, extension_id=extension_id)
+        if row is not None:
+            approvals.append(row["id"])
+    return approvals
+
+
+def _effective_episode_approval(tx: Tx, season_id: UUID, episode_id: UUID) -> UUID | None:
+    row = effective_approval(
+        tx, gate=GateType.EPISODE_FINAL, season_id=season_id, episode_id=episode_id
+    )
+    return None if row is None else row["id"]
+
+
+def _rewind_edges_key(scope_kind: str, rewind_to: str) -> tuple[str, str] | None:
+    """The §6.1 chain a rewind target belongs to for this scope kind (the target
+    sets are disjoint, so the target + scope kind pick the chain unambiguously)."""
+    from microdrama.core.v3_tracks import REWIND_EDGES
+
+    family = "season" if scope_kind in ("season", "extension") else "episode"
+    for key, edges in REWIND_EDGES.items():
+        if key[0] == family and rewind_to in edges.values():
+            return key
+    return None
+
+
+def compute_impact(
+    tx: Tx,
+    *,
+    season_id: UUID,
+    episode_id: UUID | None,
+    extension_id: UUID | None,
+    trigger_kind: AmendmentTriggerKind,
+    trigger_ref: str | None,
+    changed_roots: list[AmendmentRoot],
+    rewind_to: str | None,
+    registry: DependencyProviderRegistry,
+    unit_prices: dict[str, int] | None = None,
+    lock: str = "SHARE",
+) -> AmendmentImpact:
+    """The closure, cost estimate and ``impact_sha256`` (A4 note §3.2–§3.4).
+
+    Runs under the caller's scope locks (plan: FOR SHARE; Confirm: FOR UPDATE) —
+    the provider reads are plain reads under those locks. ``rewind_to`` is
+    validated as a legal §6.1 backward edge of the scope's CURRENT state (A3's
+    §6.1 rules, mirrored here so a refusal happens before any hash is shown); the
+    published-immutability line refuses the whole amendment, at plan AND apply.
+    """
+    scope_kind = (
+        "extension"
+        if extension_id is not None
+        else "episode"
+        if episode_id is not None
+        else "season"
+    )
+    track = _scope_track_row(
+        tx,
+        season_id=season_id,
+        episode_id=episode_id,
+        extension_id=extension_id,
+        lock=lock,
+    )
+    if track.get("cancelled_at") is not None:
+        raise InvalidTransition(f"the {scope_kind} scope is cancelled")
+    if rewind_to is not None:
+        from microdrama.core.v3_tracks import REWIND_EDGES
+
+        edges_key = _rewind_edges_key(scope_kind, rewind_to)
+        if edges_key is None:
+            raise NotAvailable(
+                f"{rewind_to} is not a legal backward edge for this {scope_kind} scope"
+            )
+        edges = REWIND_EDGES[edges_key]
+        # §6.1's immutable line: a release scope at or past the publish line is
+        # never amended, whatever the target (A3's rewind rule, mirrored).
+        if track.get(edges_key[1]) in _IMMUTABLE_FROM.get(edges_key, ()):
+            raise NotAvailable(
+                f"{scope_kind} release is {track.get(edges_key[1])}: published media is immutable"
+            )
+        if edges.get(track[edges_key[1]]) != rewind_to:
+            raise InvalidTransition(
+                f"the {scope_kind} scope is {track[edges_key[1]]}; {rewind_to} is not "
+                "its backward edge"
+            )
+
+    # 1. units (the registry; plain reads under the locks)
+    units = registry.invalidations(tx, season_id=season_id, roots=changed_roots)
+
+    # 2. affected scopes — OQ-1: every episode whose work the closure invalidates
+    episodes = {unit.episode_id for unit in units if unit.episode_id is not None}
+    if episode_id is not None:
+        episodes.add(episode_id)
+    season_marked = scope_kind in ("season", "extension") or any(
+        unit.episode_id is None for unit in units
+    )
+    episode_rows = (
+        tx.fetchall(
+            "SELECT et.* FROM episode_tracks et JOIN episodes e ON e.id = et.episode_id "
+            "WHERE et.episode_id = ANY(%s) AND e.season_id = %s ORDER BY et.id",
+            (sorted(episodes), season_id),
+        )
+        if episodes
+        else []
+    )
+    for row in episode_rows:
+        if row["release_state"] in _IMMUTABLE_FROM[("episode", "release_state")]:
+            raise NotAvailable(
+                f"episode {row['episode_id']} is PUBLISHED_VERIFIED: published media "
+                "is immutable; amend without the roots that touch it"
+            )
+    affected: list[AffectedScopeModel] = []
+    if season_marked:
+        release = tx.fetchone(
+            "SELECT release_state FROM season_tracks WHERE season_id = %s", (season_id,)
+        )
+        if (
+            release is not None
+            and release["release_state"] in _IMMUTABLE_FROM[("season", "release_state")]
+        ):
+            raise NotAvailable(
+                f"season release is {release['release_state']}: published media is immutable"
+            )
+        affected.append(AffectedScopeModel(kind="season", id=season_id))
+    if extension_id is not None:
+        affected.append(AffectedScopeModel(kind="extension", id=extension_id))
+    for row in episode_rows:
+        affected.append(AffectedScopeModel(kind="episode", id=row["episode_id"]))
+
+    # 3. superseded approvals: each marked scope's currently-effective APPROVEs
+    superseded = (
+        _effective_season_gate_approvals(tx, season_id, extension_id=extension_id)
+        if season_marked
+        else []
+    )
+    for row in episode_rows:
+        approval_id = _effective_episode_approval(tx, season_id, row["episode_id"])
+        if approval_id is not None:
+            superseded.append(approval_id)
+    superseded = sorted(set(str(a) for a in superseded))
+
+    # 4. the deterministic cost estimate
+    prices = dict(DEFAULT_UNIT_PRICE_MICRO_USD)
+    if unit_prices:
+        prices.update(unit_prices)
+    unit_counts: dict[str, int] = {}
+    for unit in units:
+        unit_counts[unit.provider] = unit_counts.get(unit.provider, 0) + 1
+    cost = AmendmentCostEstimate(
+        units=dict(sorted(unit_counts.items())),
+        affected_scopes=len(affected),
+        superseded_approvals=len(superseded),
+        unit_price_micro_usd=dict(sorted(prices.items())),
+        estimated_micro_usd=sum(
+            count * prices.get(provider, 0) for provider, count in unit_counts.items()
+        ),
+    )
+
+    prior = int(
+        tx.fetchval(
+            "SELECT count(*) FROM amendments WHERE season_id = %s "
+            "AND episode_id IS NOT DISTINCT FROM %s AND extension_id IS NOT DISTINCT FROM %s",
+            (season_id, episode_id, extension_id),
+        )
+        or 0
+    )
+    closure = AmendmentClosure(
+        invalidated=sorted(
+            (
+                InvalidationUnitModel(
+                    provider=unit.provider,
+                    unit_kind=unit.unit_kind,
+                    unit_id=unit.unit_id,
+                    episode_id=unit.episode_id,
+                )
+                for unit in units
+            ),
+            key=lambda u: (u.provider, u.unit_kind, u.unit_id, str(u.episode_id or "")),
+        ),
+        affected_scopes=affected,
+        superseded_approvals=[UUID(a) for a in superseded],
+    )
+    impact = AmendmentImpact(
+        season_id=season_id,
+        episode_id=episode_id,
+        extension_id=extension_id,
+        scope_revision=int(track["revision"]),
+        scope_content_revision=int(track["content_revision"]),
+        trigger_kind=trigger_kind,
+        trigger_ref=trigger_ref,
+        rewind_to=rewind_to,
+        changed_roots=sorted(changed_roots, key=lambda r: (r.kind.value, str(r.id))),
+        prior_amendments=prior,
+        closure=closure,
+        cost_estimate=cost,
+        impact_sha256="0" * 64,
+    )
+    return impact.model_copy(update={"impact_sha256": _impact_hash(impact)})
+
+
+def _impact_hash(impact: AmendmentImpact) -> str:
+    """sha256 over the exact canonical bytes (§3.4): every impact field except the
+    hash itself, reason excluded (operator prose, not impact)."""
+    body = impact.model_dump(mode="json", exclude={"impact_sha256"})
+    body["schema"] = _IMPACT_SCHEMA
+    return canonical_hash(body)
+
+
+def impact_hash_of(impact: AmendmentImpact) -> str:
+    """The public recompute helper (Confirm revalidates with it under FOR UPDATE)."""
+    return _impact_hash(impact)
+
+
+class V3AmendmentService:
+    """Plan (pure) + Confirm (the apply, §5). Commands ride IdempotencyService with
+    A1's preflight seam; the §5 lock order is the apply's."""
+
+    def __init__(
+        self,
+        db: Database,
+        *,
+        clock: Any,
+        ids: Any,
+        idempotency: IdempotencyService,
+        tracks: Any,
+        jobs: Any,
+        registry: DependencyProviderRegistry | None = None,
+        unit_prices: dict[str, int] | None = None,
+    ) -> None:
+        self._db = db
+        self._clock = clock
+        self._ids = ids
+        self._idempotency = idempotency
+        self._tracks = tracks
+        self._jobs = jobs
+        self._registry = registry or DependencyProviderRegistry()
+        self._unit_prices = unit_prices
+
+    # --- plan: the impact the operator sees (no writes) -----------------------------------
+
+    def plan(
+        self, principal: Principal, season_id: UUID, request: V3AmendmentPlanRequest
+    ) -> AmendmentImpact:
+        from microdrama.review.scope import require_season_access
+
+        require_human_owner(principal)
+        if request.season_id != season_id:
+            raise SchemaInvalid("the request must name the route's season")
+        if not self._registry:
+            raise NotAvailable(
+                "the amendment coordinator has no dependency providers in this "
+                "composition; phase F registers them"
+            )
+        with self._db.transaction(readonly=True) as tx:
+            require_season_access(tx, principal, season_id)
+            require_workflow(tx, season_id=season_id, expected="v3")
+            return compute_impact(
+                tx,
+                season_id=season_id,
+                episode_id=request.episode_id,
+                extension_id=request.extension_id,
+                trigger_kind=request.trigger_kind,
+                trigger_ref=request.trigger_ref,
+                changed_roots=request.changed_roots,
+                rewind_to=request.rewind_to,
+                registry=self._registry,
+                unit_prices=self._unit_prices,
+                lock="NONE",
+            )
+
+
+def build_v3_amendment_service(
+    db: Database,
+    *,
+    clock: Any,
+    ids: Any,
+    idempotency: IdempotencyService,
+    tracks: Any,
+    jobs: Any,
+) -> V3AmendmentService:
+    """A4's normal composition: ZERO dependency providers (the A1 zero-handler
+    pattern). Plan/Confirm answer NOT_AVAILABLE until F's integration registers
+    real loaders; test worlds inject providers explicitly."""
+    return V3AmendmentService(
+        db, clock=clock, ids=ids, idempotency=idempotency, tracks=tracks, jobs=jobs
+    )

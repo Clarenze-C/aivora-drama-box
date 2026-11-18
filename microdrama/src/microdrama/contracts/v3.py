@@ -94,11 +94,21 @@ class V3DecisionCommand(VersionedPayload):
 
 
 __all__ = [
+    "AffectedScopeModel",
+    "AmendmentAppliedPayload",
+    "AmendmentClosure",
+    "AmendmentCostEstimate",
+    "AmendmentImpact",
+    "AmendmentRoot",
+    "AmendmentTriggerKind",
+    "InvalidationUnitModel",
     "RevisionNoteTarget",
     "RevisionTargetKind",
     "SeasonRevisionNote",
     "TrackCancelledPayload",
     "TrackRewoundPayload",
+    "V3AmendmentConfirmCommand",
+    "V3AmendmentPlanRequest",
     "V3DecisionCommand",
     "V3ScopedStepInput",
 ]
@@ -149,3 +159,118 @@ class TrackRewoundPayload(VersionedPayload):
     content_revision_before: int = Field(ge=0)
     content_revision_after: int = Field(ge=0)
     amendment_ref: str = Field(min_length=1, max_length=200)
+
+
+# --- A4 (§3.5): the amendment coordinator's contracts --------------------------------------------
+#
+# Plan is a pure computation (no writes): it returns the exact impact the operator
+# sees — ``impact_sha256`` over the canonical bytes of A4 note §3.4. Confirm repeats
+# the shown hash and the scope's display revision; the apply recomputes the impact
+# under its FOR UPDATE locks and refuses a stale one (spec §7.3).
+
+
+class AmendmentTriggerKind(StrEnum):
+    OPERATOR = "OPERATOR"  # phase A's only writer: a human-confirmed amendment
+    GATE_REVISION = "GATE_REVISION"  # F's Revise-driven trigger, reserved now
+
+
+class AmendmentRoot(ContractModel):
+    """One changed root, typed like a revision-note target (§3.1)."""
+
+    kind: RevisionTargetKind
+    id: UUID
+
+
+class InvalidationUnitModel(VersionedPayload):
+    """One invalidated dependent, attributed to its episode (None = season-level)."""
+
+    provider: str = Field(min_length=1, max_length=40)
+    unit_kind: str = Field(min_length=1, max_length=40)
+    unit_id: str = Field(min_length=1, max_length=200)
+    episode_id: UUID | None = None
+
+
+class AffectedScopeModel(VersionedPayload):
+    kind: Literal["season", "episode", "extension"]
+    id: UUID
+
+
+class AmendmentClosure(VersionedPayload):
+    invalidated: list[InvalidationUnitModel] = Field(default_factory=list)
+    affected_scopes: list[AffectedScopeModel] = Field(min_length=1)
+    superseded_approvals: list[UUID] = Field(default_factory=list)
+
+
+class AmendmentCostEstimate(VersionedPayload):
+    """A deterministic estimate from the closure — recorded for the impact screen;
+    no budget row is read or written (A2's cap amendments are a different thing)."""
+
+    units: dict[str, int] = Field(default_factory=dict)
+    affected_scopes: int = Field(ge=0)
+    superseded_approvals: int = Field(ge=0)
+    unit_price_micro_usd: dict[str, int] = Field(default_factory=dict)
+    estimated_micro_usd: int = Field(ge=0)
+
+
+class V3AmendmentPlanRequest(VersionedPayload):
+    season_id: UUID
+    episode_id: UUID | None = None
+    extension_id: UUID | None = None
+    trigger_kind: AmendmentTriggerKind = AmendmentTriggerKind.OPERATOR
+    trigger_ref: str | None = Field(default=None, max_length=200)
+    changed_roots: list[AmendmentRoot] = Field(min_length=1)
+    rewind_to: str | None = Field(default=None, max_length=40)
+    reason: str = Field(min_length=1, max_length=2000)
+
+    @model_validator(mode="after")
+    def _scope_rules(self) -> V3AmendmentPlanRequest:
+        if self.episode_id is not None and self.extension_id is not None:
+            raise ValueError("an amendment names one scope: episode or extension, not both")
+        if self.trigger_kind is AmendmentTriggerKind.GATE_REVISION and not self.trigger_ref:
+            raise ValueError("a gate-revision amendment cites its triggering decision")
+        return self
+
+
+class V3AmendmentConfirmCommand(V3AmendmentPlanRequest):
+    """Confirm = the plan's content + what the operator saw and must repeat."""
+
+    expected_revision: Revision  # the scope's display revision on the shown impact
+    impact_sha256: Sha256Hex
+    idempotency_key: IdempotencyKey
+
+
+class AmendmentImpact(VersionedPayload):
+    """The plan response: exactly the fields ``impact_sha256`` covers (§3.4), the
+    hash itself, and the scope identities for display."""
+
+    season_id: UUID
+    episode_id: UUID | None = None
+    extension_id: UUID | None = None
+    scope_revision: Revision
+    scope_content_revision: Revision
+    trigger_kind: AmendmentTriggerKind
+    trigger_ref: str | None = None
+    rewind_to: str | None = None
+    changed_roots: list[AmendmentRoot]
+    prior_amendments: Revision
+    closure: AmendmentClosure
+    cost_estimate: AmendmentCostEstimate
+    impact_sha256: Sha256Hex
+
+
+class AmendmentAppliedPayload(VersionedPayload):
+    """The ``amendment.applied`` event payload (§5 step 4): what changed, what was
+    superseded, what was fenced — published media is never in this list."""
+
+    amendment_id: UUID
+    season_id: UUID
+    episode_id: UUID | None = None
+    extension_id: UUID | None = None
+    scope: Literal["season", "episode", "extension"]
+    rewind_to: str | None = None
+    impact_sha256: Sha256Hex
+    affected_scopes: list[AffectedScopeModel]
+    superseded_approvals: list[UUID]
+    cancelled_jobs: list[UUID]
+    invalidated_posts: list[UUID]
+    confirmed_by_owner_id: UUID
