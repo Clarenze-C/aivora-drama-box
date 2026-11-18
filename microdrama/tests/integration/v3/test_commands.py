@@ -626,11 +626,34 @@ def test_a2_a3_b_gated_commands_refuse_without_writes(db, world) -> None:
         world.v3_tracks.create_v3_season(
             machine, intake_ref="x", idempotency_key="a2a3b-create-season"
         )
+    # A3 (AR-6) activated the cancel commands: a service principal now refuses
+    # Unauthorized before any write (the behavioural gates moved to test_fence).
+    with pytest.raises(Unauthorized):
+        world.v3_tracks.cancel_season(
+            machine,
+            season_id=scope["season_id"],
+            expected_revision=0,
+            reason="no",
+            idempotency_key="a2a3b-cancel-season",
+        )
+    with pytest.raises(Unauthorized):
+        world.v3_tracks.cancel_episode(
+            machine,
+            episode_id=uuid.uuid4(),
+            expected_revision=0,
+            reason="no",
+            idempotency_key="a2a3b-cancel-episode",
+        )
+    # rewind_for_amendment stays the A4 coordinator's internal primitive (OQ-4):
+    # every non-coordinator caller — machine or human — is refused NOT_AVAILABLE.
     for call in (
-        lambda: world.v3_tracks.cancel_season(machine, season_id=scope["season_id"]),
-        lambda: world.v3_tracks.cancel_episode(machine, episode_id=uuid.uuid4()),
         lambda: world.v3_tracks.rewind_for_amendment(
-            machine, season_id=scope["season_id"], to="IDEA"
+            world.db,  # type: ignore[arg-type]
+            season_id=scope["season_id"],
+            to="IDEA",
+            amendment_ref="amend-1",
+            coordinator=machine,
+            expected_revision=0,
         ),
         lambda: world.v3_tracks.create_extension(
             machine, season_id=scope["season_id"], start=5, end=8

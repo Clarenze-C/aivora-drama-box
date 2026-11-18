@@ -23,7 +23,13 @@ from microdrama.contracts.enums import (
     ProviderOperationState,
     QueueName,
 )
-from microdrama.contracts.errors import Conflict, InvalidTransition, SchemaInvalid
+from microdrama.contracts.errors import (
+    Conflict,
+    InvalidTransition,
+    NotAvailable,
+    SchemaInvalid,
+    StaleRevision,
+)
 from microdrama.contracts.hashing import canonical_hash
 from microdrama.contracts.jobs import JOB_SPECS_BY_TYPE, JobSpec
 from microdrama.contracts.principals import Principal, PrincipalKind
@@ -81,6 +87,10 @@ _OWNER_SEQ = iter(range(30_000))
 def _seed_scope(db: Database, world, *, with_episode: bool = True) -> dict:
     n = next(_OWNER_SEQ)
     principal = world.human_owner(f"v3-fence-{n}", "pw-fence-01-ab")
+    with db.transaction(readonly=True) as rtx:
+        owner = rtx.fetchone(
+            "SELECT owner_id FROM human_sessions WHERE id = %s", (principal.session_id,)
+        )["owner_id"]
     with db.transaction() as tx:
         season_id = uuid.uuid4()
         episode_id = uuid.uuid4() if with_episode else None
@@ -95,6 +105,11 @@ def _seed_scope(db: Database, world, *, with_episode: bool = True) -> dict:
                 "approved_scope_hash": canonical_hash(season_scope()),
                 "workflow_version": "v3",
             },
+        )
+        insert_row(
+            tx,
+            "season_owners",
+            {"season_id": season_id, "owner_id": owner, "source": "CREATOR_AT_CREATION"},
         )
         insert_row(
             tx,
@@ -1138,3 +1153,427 @@ def test_adopt_confirmed_cancels_extends_to_v3_evidence_and_unknown(db, world) -
         evidence = tx.fetchone("SELECT * FROM stale_artifacts WHERE job_id = %s", (job_id,))
         assert evidence is not None  # ... and the result became quarantine evidence
         assert evidence["reason"] == "cancelled_operation_result"
+
+
+# --- §6/§6.1: the commands (A-T12a's command rows) ------------------------------------------------
+
+
+def _seed_scope_with_jobs(db, world, *, tracks=("planning", "production")) -> dict:
+    scope = _seed_scope(db, world)
+    scope["jobs"] = {}
+    if "planning" in tracks:
+        season_scope = {**scope, "episode_id": None}
+        scope["jobs"]["planning"] = _enqueue(
+            db, world, season_scope, key=f"cmd-plan:{uuid.uuid4().hex[:6]}"
+        ).job_id
+    if "production" in tracks:
+        scope["jobs"]["production"] = _enqueue(
+            db, world, scope, key=f"cmd-prod:{uuid.uuid4().hex[:6]}"
+        ).job_id
+    return scope
+
+
+def test_cancel_season_marks_tracks_sweeps_jobs_and_replays(db, world) -> None:
+    scope = _seed_scope_with_jobs(db, world)
+    result = world.v3_tracks.cancel_season(
+        scope["principal"],
+        season_id=scope["season_id"],
+        expected_revision=0,
+        reason="the concept is dead",
+        idempotency_key="cancel-season-1",
+    )
+    assert set(result["cancelled_jobs"]) == {str(j) for j in scope["jobs"].values()}
+    with db.transaction(readonly=True) as tx:
+        season = tx.fetchone(
+            "SELECT * FROM season_tracks WHERE season_id = %s", (scope["season_id"],)
+        )
+        assert season["cancelled_at"] is not None
+        assert season["revision"] == 1
+        assert (
+            tx.fetchval(
+                "SELECT count(*) FROM episode_tracks WHERE cancelled_at IS NOT NULL "
+                "AND episode_id = %s",
+                (scope["episode_id"],),
+            )
+            == 1
+        )
+        statuses = {
+            row["id"]: row["status"]
+            for row in tx.fetchall(
+                "SELECT id::text AS id, status FROM jobs WHERE season_id = %s",
+                (scope["season_id"],),
+            )
+        }
+        assert all(s == "CANCELLED" for s in statuses.values())
+        events = [
+            e["event_type"]
+            for e in tx.fetchall(
+                "SELECT event_type FROM domain_events WHERE aggregate_id = %s ORDER BY sequence",
+                (scope["season_id"],),
+            )
+        ]
+        assert events.count("track.cancelled") == 2  # the season + the episode
+    # replay identity: the same idempotency key returns the stored response
+    replay = world.v3_tracks.cancel_season(
+        scope["principal"],
+        season_id=scope["season_id"],
+        expected_revision=0,
+        reason="the concept is dead",
+        idempotency_key="cancel-season-1",
+    )
+    assert replay["replayed"] is True
+
+
+def test_cancel_season_negatives(db, world) -> None:
+    scope = _seed_scope_with_jobs(db, world)
+    machine = Principal(principal_id="svc:cancel-test", kind=PrincipalKind.SCHEDULER)
+    from microdrama.contracts.errors import NotFound, Unauthorized
+
+    with pytest.raises(Unauthorized):
+        world.v3_tracks.cancel_season(
+            machine,
+            season_id=scope["season_id"],
+            expected_revision=0,
+            reason="svc",
+            idempotency_key="neg-1",
+        )
+    stranger = world.human_owner("v3-fence-stranger", "pw-stranger-012")
+    with pytest.raises(NotFound):
+        world.v3_tracks.cancel_season(
+            stranger,
+            season_id=scope["season_id"],
+            expected_revision=0,
+            reason="not mine",
+            idempotency_key="neg-2",
+        )
+    with pytest.raises(StaleRevision):
+        world.v3_tracks.cancel_season(
+            scope["principal"],
+            season_id=scope["season_id"],
+            expected_revision=9,
+            reason="stale",
+            idempotency_key="neg-3",
+        )
+    with db.transaction(readonly=True) as tx:
+        assert tx.fetchval("SELECT count(*) FROM season_tracks WHERE cancelled_at IS NOT NULL") == 0
+
+
+def test_cancel_episode_scope_separation_and_sweep_enumeration(db, world) -> None:
+    scope = _seed_scope_with_jobs(db, world, tracks=("production",))
+    production_job = scope["jobs"]["production"]
+    # the seeded episode job is the only claimable one: drive it to
+    # NEEDS_RECONCILIATION — the sweep must enumerate ONLY the cancellable
+    # statuses and never cancel it (§6.1)
+    claimed = world.jobs.claim("production", worker_id="w-fence", lease_ms=60_000)
+    assert claimed is not None and claimed.id == production_job
+    _begin_op(db, world, production_job)
+    world.jobs.finish(
+        production_job,
+        worker_id="w-fence",
+        outcome=NeedsReconciliation(detail="in flight"),
+    )
+    # a fresh episode job (QUEUED — swept) and a season-scoped planning job
+    # (QUEUED — out of the episode scope, untouched)
+    episode_job = _enqueue(db, world, scope, key=f"cmd-ep:{uuid.uuid4().hex[:6]}").job_id
+    season_scope = {**scope, "episode_id": None}
+    season_job = _enqueue(db, world, season_scope, key=f"cmd-season:{uuid.uuid4().hex[:6]}").job_id
+    result = world.v3_tracks.cancel_episode(
+        scope["principal"],
+        episode_id=scope["episode_id"],
+        expected_revision=0,
+        reason="reshoot everything",
+        idempotency_key="cancel-ep-1",
+    )
+    assert result["cancelled_jobs"] == [str(episode_job)]
+    assert world.jobs.get(production_job).status is JobStatus.NEEDS_RECONCILIATION
+    with db.transaction(readonly=True) as tx:
+        # the season track and its planning job are untouched
+        assert (
+            tx.fetchval(
+                "SELECT cancelled_at FROM season_tracks WHERE season_id = %s",
+                (scope["season_id"],),
+            )
+            is None
+        )
+        assert tx.fetchval("SELECT status FROM jobs WHERE id = %s", (season_job,)) == "QUEUED"
+
+
+def _rewind(
+    db,
+    world,
+    scope,
+    *,
+    to,
+    ref,
+    coordinator=None,
+    episode_id=None,
+    extension_id=None,
+    expected_revision=0,
+    bumps=None,
+):
+    from microdrama.core.v3_tracks import AmendmentCoordinator
+
+    coord = coordinator or AmendmentCoordinator(impact_sha256="b" * 64)
+    with db.transaction() as tx:
+        return world.v3_tracks.rewind_for_amendment(
+            tx,
+            season_id=scope["season_id"],
+            to=to,
+            amendment_ref=ref,
+            coordinator=coord,
+            episode_id=episode_id,
+            extension_id=extension_id,
+            expected_revision=expected_revision,
+            content_bumps=bumps,
+        )
+
+
+def test_rewind_every_legal_edge_and_the_rejections(db, world) -> None:
+    from microdrama.core.v3_tracks import REWIND_EDGES
+
+    scope = _seed_scope(db, world)
+    # drive the season planning chain forward through every source state and
+    # rewind each legal edge in turn
+    chain = [
+        "IDEA",
+        "PROPOSED",
+        "LOCKED",
+        "BIBLE",
+        "PLANNED",
+        "STORY_LOCKED",
+        "CASTING",
+        "CAST_LOCKED",
+    ]
+    with db.transaction() as tx:
+        for state in chain:
+            tx.execute(
+                "UPDATE season_tracks SET planning_state = %s WHERE season_id = %s",
+                (state, scope["season_id"]),
+            )
+    edges = REWIND_EDGES[("season", "planning_state")]
+    revision = 0
+    step = 0
+    for source in [
+        "CAST_LOCKED",
+        "CASTING",
+        "STORY_LOCKED",
+        "PLANNED",
+        "BIBLE",
+        "LOCKED",
+        "PROPOSED",
+    ]:
+        with db.transaction() as tx:
+            tx.execute(
+                "UPDATE season_tracks SET planning_state = %s, revision = %s WHERE season_id = %s",
+                (source, revision, scope["season_id"]),
+            )
+        result = _rewind(
+            db,
+            world,
+            scope,
+            to=edges[source],
+            ref=f"amend-{step}",
+            expected_revision=revision,
+        )
+        assert result["to"] == edges[source]
+        revision += 1
+        step += 1
+    # rejected targets: NOT_AVAILABLE before any write
+    for bad in ("CAST_LOCKED", "RELEASING", "COMPLETE", "UNSCHEDULED"):
+        with pytest.raises(NotAvailable):
+            _rewind(db, world, scope, to=bad, ref="amend-bad")
+    with db.transaction(readonly=True) as tx:
+        assert (
+            tx.fetchval(
+                "SELECT planning_state FROM season_tracks WHERE season_id = %s",
+                (scope["season_id"],),
+            )
+            == "IDEA"
+        )
+        assert (
+            tx.fetchval("SELECT count(*) FROM domain_events WHERE event_type = 'track.rewound'")
+            == step
+        )
+
+
+def test_rewind_episode_and_release_edges_plus_rejections(db, world) -> None:
+    scope = _seed_scope(db, world)
+    # episode release: SCHEDULED -> UNSCHEDULED; PUBLISHING -> SCHEDULED
+    with db.transaction() as tx:
+        tx.execute(
+            "UPDATE episode_tracks SET release_state = 'SCHEDULED' WHERE episode_id = %s",
+            (scope["episode_id"],),
+        )
+    result = _rewind(
+        db,
+        world,
+        scope,
+        to="UNSCHEDULED",
+        ref="amend-ep-rel",
+        episode_id=scope["episode_id"],
+    )
+    assert result["scope"] == "episode"
+    with db.transaction() as tx:
+        tx.execute(
+            "UPDATE episode_tracks SET release_state = 'PUBLISHING' WHERE episode_id = %s",
+            (scope["episode_id"],),
+        )
+    _rewind(
+        db,
+        world,
+        scope,
+        to="SCHEDULED",
+        ref="amend-ep-rel2",
+        episode_id=scope["episode_id"],
+        expected_revision=1,
+    )
+    # published media is immutable: PUBLISHED_VERIFIED is refused before any write
+    with db.transaction() as tx:
+        tx.execute(
+            "UPDATE episode_tracks SET release_state = 'PUBLISHED_VERIFIED' WHERE episode_id = %s",
+            (scope["episode_id"],),
+        )
+    with pytest.raises(NotAvailable):
+        _rewind(
+            db, world, scope, to="SCHEDULED", ref="amend-ep-rel3", episode_id=scope["episode_id"]
+        )
+    # episode production: RENDERING -> DIRECTED; APPROVED as a target is refused
+    with db.transaction() as tx:
+        tx.execute(
+            "UPDATE episode_tracks SET production_state = 'RENDERING' WHERE episode_id = %s",
+            (scope["episode_id"],),
+        )
+    _rewind(
+        db,
+        world,
+        scope,
+        to="DIRECTED",
+        ref="amend-ep-prod",
+        episode_id=scope["episode_id"],
+        expected_revision=2,
+    )
+    with db.transaction() as tx:
+        tx.execute(
+            "UPDATE episode_tracks SET production_state = 'AWAITING_REVIEW' WHERE episode_id = %s",
+            (scope["episode_id"],),
+        )
+    with pytest.raises(NotAvailable):
+        _rewind(db, world, scope, to="APPROVED", ref="amend-ep-ap", episode_id=scope["episode_id"])
+    # an episode-scoped PLANNING rewind is rejected outright (no such column)
+    with pytest.raises(NotAvailable):
+        _rewind(db, world, scope, to="BIBLE", ref="amend-ep-plan", episode_id=scope["episode_id"])
+    # the season release chain: LAUNCH_APPROVED -> CALENDAR_PROPOSED; at/past
+    # RELEASING nothing rewinds
+    season_scope = {**scope, "episode_id": None}
+    with db.transaction() as tx:
+        tx.execute(
+            "UPDATE season_tracks SET release_state = 'LAUNCH_APPROVED' WHERE season_id = %s",
+            (scope["season_id"],),
+        )
+    _rewind(db, world, scope, to="CALENDAR_PROPOSED", ref="amend-season-rel")
+    with db.transaction() as tx:
+        tx.execute(
+            "UPDATE season_tracks SET release_state = 'RELEASING' WHERE season_id = %s",
+            (scope["season_id"],),
+        )
+    with pytest.raises(NotAvailable):
+        _rewind(db, world, scope, to="CALENDAR_PROPOSED", ref="amend-season-rel2")
+    del season_scope
+
+
+def test_rewind_extension_chain_and_closed_extension(db, world) -> None:
+    scope = _seed_scope(db, world, with_episode=False)
+    extension_id = _seed_extension(db, scope["season_id"])
+    with db.transaction() as tx:
+        tx.execute(
+            "UPDATE season_extensions SET planning_state = 'STORY_LOCKED' WHERE id = %s",
+            (extension_id,),
+        )
+    result = _rewind(db, world, scope, to="PLANNED", ref="amend-ext", extension_id=extension_id)
+    assert result["scope"] == "extension"
+    # a closed extension is never re-opened
+    with db.transaction() as tx:
+        tx.execute(
+            "UPDATE season_extensions SET planning_state = 'PLANNED', closed_at = now() "
+            "WHERE id = %s",
+            (extension_id,),
+        )
+    with pytest.raises(NotAvailable):
+        _rewind(db, world, scope, to="BIBLE", ref="amend-ext2", extension_id=extension_id)
+    # an episode-scoped target on an extension scope is refused
+    with pytest.raises(NotAvailable):
+        _rewind(db, world, scope, to="DRAFTING", ref="amend-ext3", extension_id=extension_id)
+
+
+def test_rewind_bumps_marked_scopes_and_fences_their_work(db, world) -> None:
+    scope = _seed_scope(db, world)
+    plan_scope = {**scope, "episode_id": None}
+    plan_job = _enqueue(db, world, plan_scope, key=f"rw-plan:{uuid.uuid4().hex[:6]}", revision=0)
+    prod_job = _enqueue(db, world, scope, key=f"rw-prod:{uuid.uuid4().hex[:6]}", revision=0)
+    with db.transaction() as tx:
+        tx.execute(
+            "UPDATE season_tracks SET planning_state = 'PLANNED' WHERE season_id = %s",
+            (scope["season_id"],),
+        )
+    result = _rewind(
+        db,
+        world,
+        scope,
+        to="BIBLE",
+        ref="amend-fence",
+        bumps=[{"kind": "episode", "id": scope["episode_id"]}],
+    )
+    assert result["content_revision_bumped"] is False  # the season scope was not marked
+    # the marked episode's fence moved: its job was swept; the season's stayed
+    assert world.jobs.get(prod_job.job_id).status is JobStatus.CANCELLED
+    assert world.jobs.get(plan_job.job_id).status is JobStatus.QUEUED
+    with db.transaction(readonly=True) as tx:
+        assert (
+            tx.fetchval(
+                "SELECT content_revision FROM episode_tracks WHERE episode_id = %s",
+                (scope["episode_id"],),
+            )
+            == 1
+        )
+        assert (
+            tx.fetchval(
+                "SELECT content_revision FROM season_tracks WHERE season_id = %s",
+                (scope["season_id"],),
+            )
+            == 0
+        )
+        # the unmarked scope's work is NOT fenced: its job enqueues at revision 0
+        assert (
+            tx.fetchval(
+                "SELECT count(*) FROM stale_artifacts WHERE job_id = %s", (prod_job.job_id,)
+            )
+            == 0
+        )
+    # semantic replay: the same amendment edge replays idempotently
+    replay = _rewind(db, world, scope, to="BIBLE", ref="amend-fence", expected_revision=1)
+    assert replay["replayed"] is True
+
+
+def test_rewind_refuses_noncoordinator_callers(db, world) -> None:
+    scope = _seed_scope(db, world)
+    # even the season's own owner is a non-coordinator caller (OQ-4)
+    human = scope["principal"]
+    from microdrama.core.v3_tracks import AmendmentCoordinator
+
+    with pytest.raises(NotAvailable), db.transaction() as tx:
+        world.v3_tracks.rewind_for_amendment(
+            tx,
+            season_id=scope["season_id"],
+            to="IDEA",
+            amendment_ref="x",
+            coordinator=human,
+            expected_revision=0,
+        )
+    # a malformed coordinator context is refused before anything is read
+    with pytest.raises(SchemaInvalid):
+        AmendmentCoordinator(impact_sha256="short")
+    with db.transaction(readonly=True) as tx:
+        assert (
+            tx.fetchval("SELECT count(*) FROM domain_events WHERE event_type = 'track.rewound'")
+            == 0
+        )

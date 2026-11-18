@@ -99,15 +99,67 @@ AVAILABLE_PRODUCTION_EDGES: dict[str, str] = {}
 AVAILABLE_SEASON_RELEASE_EDGES: dict[str, str] = {}
 AVAILABLE_EPISODE_RELEASE_EDGES: dict[str, str] = {}
 
-# AR-6: commands whose dependencies have not shipped.
+# AR-6: commands whose dependencies have not shipped. A3 ACTIVATED
+# cancel_season / cancel_episode / rewind_for_amendment (the primitive, internal
+# only — OQ-4); create_extension stays gated until phase B.
 _UNAVAILABLE = {
     "create_v3_season": "account-backed season creation ships with A2",
     "create_v3_episodes": "account-backed episode creation ships with A2",
-    "cancel_season": "cancellation and fencing ship with A3",
-    "cancel_episode": "cancellation and fencing ship with A3",
-    "rewind_for_amendment": "the amendment coordinator ships with A3/A4",
     "create_extension": "extension planning ships with phase B",
 }
+
+#: §6.1's cancellation sweep: exactly the statuses whose JOB_TRANSITIONS set
+#: admits CANCELLED. NEEDS_RECONCILIATION is excluded — its recovery intent is
+#: durable, its operations keep blocking track_waits, and §4.1 settles them
+#: observation-only. No A3 path cancels a broader "every non-terminal" set.
+CANCELLABLE_STATUSES = ("QUEUED", "RUNNING", "WAITING_EXTERNAL", "RETRY_WAIT")
+
+#: §6.1's legal backward edges per (scope kind, state column): source -> target.
+#: Every other target is rejected NOT_AVAILABLE before any write (forward
+#: targets, cross-chain targets, episode-scoped planning — no such column — and
+#: everything at or past published/complete media, which is immutable).
+REWIND_EDGES: dict[tuple[str, str], dict[str, str]] = {
+    ("season", "planning_state"): {
+        "CAST_LOCKED": "CASTING",
+        "CASTING": "STORY_LOCKED",
+        "STORY_LOCKED": "PLANNED",
+        "PLANNED": "BIBLE",
+        "BIBLE": "LOCKED",
+        "LOCKED": "PROPOSED",
+        "PROPOSED": "IDEA",
+    },
+    ("season", "release_state"): {
+        "LAUNCH_APPROVED": "CALENDAR_PROPOSED",
+        "CALENDAR_PROPOSED": "NOT_SCHEDULED",
+    },
+    ("episode", "production_state"): {
+        "AWAITING_REVIEW": "DRAFTING",
+        "DRAFTING": "EDITING",
+        "EDITING": "RENDERING",
+        "RENDERING": "DIRECTED",
+        "DIRECTED": "PLANNED",
+    },
+    ("episode", "release_state"): {
+        "PUBLISHING": "SCHEDULED",
+        "SCHEDULED": "UNSCHEDULED",
+    },
+}
+#: extension scope rewinds the SEASON planning chain on season_extensions.
+REWIND_EXTENSION_KEY = ("season", "planning_state")
+
+
+class AmendmentCoordinator:
+    """The A4 amendment coordinator's system context (OQ-4): A3's
+    ``rewind_for_amendment`` is the coordinator's internal primitive — no route,
+    no command surface, no test-world actor. Every other caller is refused
+    NOT_AVAILABLE before any write."""
+
+    def __init__(self, *, impact_sha256: str) -> None:
+        if not isinstance(impact_sha256, str) or len(impact_sha256) != 64:
+            from microdrama.contracts.errors import SchemaInvalid
+
+            raise SchemaInvalid("the coordinator context carries A4 Confirm's impact hash")
+        self.impact_sha256 = impact_sha256
 
 
 # --- the revision fence (A3 §3.1; module functions — JobService calls these) --------------------
@@ -504,12 +556,14 @@ class TrackService:
         ids: Any,
         idempotency: Any | None = None,
         budget: Any | None = None,
+        jobs: Any | None = None,
     ) -> None:
         self._db = db
         self._clock = clock
         self._ids = ids
         self._idempotency = idempotency  # A2 §7: the human commands' idempotency
         self._budget = budget  # A2 §4: the BudgetService (account factories)
+        self._jobs = jobs  # A3 §4: JobService.cancel_in for the sweeps
 
     # --- gate activations (§6 rows 3-4) ------------------------------------------------------
 
@@ -1268,17 +1322,566 @@ class TrackService:
                 envelope_cap_micro_usd=envelope_cap,
             )
 
-    def cancel_season(self, *_args: Any, **_kwargs: Any) -> None:
-        raise NotAvailable(_UNAVAILABLE["cancel_season"])
+    # --- A3 activation (AR-6): cancellation and the rewind primitive -------------------------
 
-    def cancel_episode(self, *_args: Any, **_kwargs: Any) -> None:
-        raise NotAvailable(_UNAVAILABLE["cancel_episode"])
+    def cancel_season(
+        self,
+        principal: Any,
+        *,
+        season_id: UUID,
+        expected_revision: int,
+        reason: str,
+        idempotency_key: str,
+    ) -> dict[str, Any]:
+        """§6: cancel the season scope — terminal (OQ-2). One command
+        transaction: the season track's cancelled_at, EVERY episode track under
+        the season (id order, OQ-5), and cancel_in on every V3 job in the season
+        scope in a cancellable status (§6.1, id order, all tracks). Nothing is
+        released: exposure and receipts stay until reconciliation (§4.1)."""
+        from microdrama.contracts.hashing import canonical_hash
+        from microdrama.core.auth import require_human_owner
+        from microdrama.core.workflow import require_workflow
+        from microdrama.review.scope import require_season_access
 
-    def rewind_for_amendment(self, *_args: Any, **_kwargs: Any) -> None:
-        raise NotAvailable(_UNAVAILABLE["rewind_for_amendment"])
+        require_human_owner(principal)
+        if self._idempotency is None or self._jobs is None:
+            raise NotAvailable("cancellation requires the composed idempotency and job services")
+        why = _bounded_reason(reason)
+        result = self._idempotency.execute(
+            scope=f"POST /v3/seasons/{season_id}/cancel",
+            key=idempotency_key,
+            principal_id=principal.principal_id,
+            request_hash=canonical_hash(
+                {"season_id": str(season_id), "expected_revision": expected_revision, "reason": why}
+            ),
+            preflight=lambda tx: (
+                require_workflow(tx, season_id=season_id, expected="v3"),
+                require_season_access(tx, principal, season_id),
+            ),
+            action=lambda tx: self._cancel_season_in(
+                tx,
+                principal,
+                season_id=season_id,
+                expected_revision=expected_revision,
+                reason=why,
+            ),
+        )
+        return dict(result.body, replayed=result.replayed)
+
+    def _cancel_season_in(
+        self, tx: Tx, principal: Any, *, season_id: UUID, expected_revision: int, reason: str
+    ) -> tuple[int, dict[str, Any]]:
+        instant = self._clock.now()
+        owner_id = _owner_id_of(tx, principal)
+        track = _lock_season_track(tx, season_id)
+        if track["cancelled_at"] is not None:
+            raise InvalidTransition("the season track is already cancelled")
+        if int(track["revision"]) != expected_revision:
+            raise StaleRevision(
+                f"season track is at revision {track['revision']}, command expected "
+                f"{expected_revision}",
+                current_revision=int(track["revision"]),
+            )
+        revision = int(track["revision"]) + 1
+        tx.execute(
+            "UPDATE season_tracks SET cancelled_at = %s, revision = %s, updated_at = %s "
+            "WHERE season_id = %s",
+            (instant, revision, instant, season_id),
+        )
+        episodes = tx.fetchall(
+            "SELECT et.id, et.episode_id FROM episode_tracks et "
+            "JOIN episodes e ON e.id = et.episode_id "
+            "WHERE e.season_id = %s AND et.cancelled_at IS NULL ORDER BY et.id",
+            (season_id,),
+        )
+        for row in episodes:
+            tx.execute(
+                "UPDATE episode_tracks SET cancelled_at = %s, updated_at = %s WHERE id = %s",
+                (instant, instant, row["id"]),
+            )
+        cancelled_jobs = self._sweep_cancellable(
+            tx,
+            season_id=season_id,
+            episode_id=None,
+            extension_id=None,
+            reason=reason,
+            now=instant,
+        )
+        append_event(
+            tx,
+            aggregate_type="season",
+            aggregate_id=season_id,
+            event_type="track.cancelled",
+            payload={
+                "season_id": str(season_id),
+                "episode_id": None,
+                "extension_id": None,
+                "track": "planning",
+                "actor_owner_id": str(owner_id),
+                "reason": reason,
+                "revision": revision,
+            },
+            correlation_id=self._ids.new_id(),
+            occurred_at=instant,
+        )
+        for row in episodes:
+            append_event(
+                tx,
+                aggregate_type="season",
+                aggregate_id=season_id,
+                event_type="track.cancelled",
+                payload={
+                    "season_id": str(season_id),
+                    "episode_id": str(row["episode_id"]),
+                    "extension_id": None,
+                    "track": "production",
+                    "actor_owner_id": str(owner_id),
+                    "reason": reason,
+                    "revision": revision,
+                },
+                correlation_id=self._ids.new_id(),
+                occurred_at=instant,
+            )
+        return 200, {
+            "season_id": str(season_id),
+            "cancelled_jobs": [str(job) for job in cancelled_jobs],
+        }
+
+    def cancel_episode(
+        self,
+        principal: Any,
+        *,
+        episode_id: UUID,
+        expected_revision: int,
+        reason: str,
+        idempotency_key: str,
+    ) -> dict[str, Any]:
+        """§6: cancel the episode scope — the episode track's cancelled_at plus
+        cancel_in on the episode's V3 jobs in a cancellable status (production +
+        release); season-track jobs untouched."""
+        from microdrama.contracts.hashing import canonical_hash
+        from microdrama.core.auth import require_human_owner
+        from microdrama.core.workflow import require_workflow
+        from microdrama.review.scope import require_episode_access
+
+        require_human_owner(principal)
+        if self._idempotency is None or self._jobs is None:
+            raise NotAvailable("cancellation requires the composed idempotency and job services")
+        why = _bounded_reason(reason)
+        result = self._idempotency.execute(
+            scope=f"POST /v3/episodes/{episode_id}/cancel",
+            key=idempotency_key,
+            principal_id=principal.principal_id,
+            request_hash=canonical_hash(
+                {
+                    "episode_id": str(episode_id),
+                    "expected_revision": expected_revision,
+                    "reason": why,
+                }
+            ),
+            preflight=lambda tx: (
+                require_episode_access(tx, principal, episode_id),
+                require_workflow(tx, episode_id=episode_id, expected="v3"),
+            ),
+            action=lambda tx: self._cancel_episode_in(
+                tx,
+                principal,
+                episode_id=episode_id,
+                expected_revision=expected_revision,
+                reason=why,
+            ),
+        )
+        return dict(result.body, replayed=result.replayed)
+
+    def _cancel_episode_in(
+        self, tx: Tx, principal: Any, *, episode_id: UUID, expected_revision: int, reason: str
+    ) -> tuple[int, dict[str, Any]]:
+        instant = self._clock.now()
+        owner_id = _owner_id_of(tx, principal)
+        episode = tx.fetchone("SELECT season_id FROM episodes WHERE id = %s", (episode_id,))
+        if episode is None:
+            raise NotFound(f"episode {episode_id} not found")
+        _lock_season_track(tx, episode["season_id"])  # #2 ancestor (the cancellation chain)
+        track = tx.fetchone(
+            "SELECT et.* FROM episode_tracks et JOIN episodes e ON e.id = et.episode_id "
+            "WHERE et.episode_id = %s AND e.season_id = %s FOR UPDATE OF et",
+            (episode_id, episode["season_id"]),
+        )
+        if track is None:
+            raise GateNotReady("the episode has no workflow track in this season")
+        if track["cancelled_at"] is not None:
+            raise InvalidTransition("the episode track is already cancelled")
+        if int(track["revision"]) != expected_revision:
+            raise StaleRevision(
+                f"episode track is at revision {track['revision']}, command expected "
+                f"{expected_revision}",
+                current_revision=int(track["revision"]),
+            )
+        revision = int(track["revision"]) + 1
+        tx.execute(
+            "UPDATE episode_tracks SET cancelled_at = %s, revision = %s, updated_at = %s "
+            "WHERE id = %s",
+            (instant, revision, instant, track["id"]),
+        )
+        cancelled_jobs = self._sweep_cancellable(
+            tx,
+            season_id=episode["season_id"],
+            episode_id=episode_id,
+            extension_id=None,
+            reason=reason,
+            now=instant,
+        )
+        append_event(
+            tx,
+            aggregate_type="episode",
+            aggregate_id=episode_id,
+            event_type="track.cancelled",
+            payload={
+                "season_id": str(episode["season_id"]),
+                "episode_id": str(episode_id),
+                "extension_id": None,
+                "track": "production",
+                "actor_owner_id": str(owner_id),
+                "reason": reason,
+                "revision": revision,
+            },
+            correlation_id=self._ids.new_id(),
+            occurred_at=instant,
+        )
+        return 200, {
+            "episode_id": str(episode_id),
+            "cancelled_jobs": [str(job) for job in cancelled_jobs],
+        }
+
+    def _sweep_cancellable(
+        self,
+        tx: Tx,
+        *,
+        season_id: UUID,
+        episode_id: UUID | None,
+        extension_id: UUID | None,
+        reason: str,
+        now: datetime,
+    ) -> list[UUID]:
+        """§6.1: cancel_in over exactly the cancellable statuses, id order (§6
+        #5). NEEDS_RECONCILIATION is never selected."""
+        rows = tx.fetchall(
+            "SELECT id FROM jobs WHERE track IS NOT NULL AND season_id = %s "
+            "AND (%s::uuid IS NULL OR episode_id = %s) "
+            "AND (%s::uuid IS NULL OR extension_id = %s) "
+            "AND status = ANY(%s) ORDER BY id",
+            (
+                season_id,
+                episode_id,
+                episode_id,
+                extension_id,
+                extension_id,
+                list(CANCELLABLE_STATUSES),
+            ),
+        )
+        cancelled: list[UUID] = []
+        for row in rows:
+            self._jobs.cancel_in(tx, row["id"], reason=reason, now=now)
+            cancelled.append(row["id"])
+        return cancelled
+
+    def rewind_for_amendment(
+        self,
+        tx: Tx,
+        *,
+        season_id: UUID,
+        to: str,
+        amendment_ref: str,
+        coordinator: Any,
+        episode_id: UUID | None = None,
+        extension_id: UUID | None = None,
+        expected_revision: int,
+        content_bumps: list[dict[str, Any]] | None = None,
+        now: datetime | None = None,
+        correlation_id: UUID | None = None,
+    ) -> dict[str, Any]:
+        """§6.1: the A4 coordinator's backward-edge primitive — INTERNAL ONLY
+        (OQ-4): every non-coordinator caller is refused NOT_AVAILABLE before any
+        write. One legal backward edge on exactly one state column; the display
+        revision advances once on the changed scope; content_revision bumps only
+        on the scopes the amendment's closure marks (A4 passes them); the
+        affected work is fenced through the §6.1 cancellation sweep."""
+        if not isinstance(coordinator, AmendmentCoordinator):
+            raise NotAvailable(
+                "rewind_for_amendment is the amendment coordinator's primitive; "
+                "no coordinator context, no write"
+            )
+        from microdrama.core.workflow import require_workflow
+
+        require_workflow(tx, season_id=season_id, expected="v3")
+        instant = now or self._clock.now()
+        correlation = correlation_id or self._ids.new_id()
+        if not isinstance(amendment_ref, str) or not 1 <= len(amendment_ref) <= 200:
+            from microdrama.contracts.errors import SchemaInvalid
+
+            raise SchemaInvalid("amendment_ref is a 1..200 character reference")
+        if episode_id is not None and extension_id is not None:
+            from microdrama.contracts.errors import SchemaInvalid
+
+            raise SchemaInvalid("a rewind names one scope: episode or extension, not both")
+        scope_kind = (
+            "extension"
+            if extension_id is not None
+            else ("episode" if episode_id is not None else "season")
+        )
+        edges_key = REWIND_EXTENSION_KEY if scope_kind == "extension" else None
+        track = _lock_season_track(tx, season_id)  # #2 (ancestor of every child scope)
+        if track["cancelled_at"] is not None:
+            raise InvalidTransition("a cancelled season cannot be rewound")
+        row: dict[str, Any]
+        column: str
+        if scope_kind == "extension":
+            ext = tx.fetchone(
+                "SELECT se.* FROM season_extensions se "
+                "WHERE se.id = %s AND se.season_id = %s FOR UPDATE OF se",
+                (extension_id, season_id),
+            )
+            if ext is None:
+                raise NotFound(f"extension {extension_id} not found in this season")
+            if ext["closed_at"] is not None:
+                raise NotAvailable("a closed extension is never re-opened by a rewind")
+            row, column, edges_key = dict(ext), "planning_state", REWIND_EXTENSION_KEY
+            aggregate, aggregate_type = extension_id, "season"
+        elif scope_kind == "episode":
+            episode = tx.fetchone("SELECT season_id FROM episodes WHERE id = %s", (episode_id,))
+            if episode is None:
+                raise NotFound(f"episode {episode_id} not found")
+            et = tx.fetchone(
+                "SELECT et.* FROM episode_tracks et JOIN episodes e ON e.id = et.episode_id "
+                "WHERE et.episode_id = %s AND e.season_id = %s FOR UPDATE OF et",
+                (episode_id, season_id),
+            )
+            if et is None:
+                raise GateNotReady("the episode has no workflow track in this season")
+            row, aggregate, aggregate_type = dict(et), episode_id, "episode"
+            edges_key = (
+                ("episode", "production_state")
+                if to in PRODUCTION_STATES
+                else ("episode", "release_state")
+            )
+            column = edges_key[1]
+        else:
+            row, aggregate, aggregate_type = dict(track), season_id, "season"
+            edges_key = (
+                ("season", "planning_state")
+                if to in PLANNING_STATES
+                else ("season", "release_state")
+            )
+            column = edges_key[1]
+        # §6.1: every target outside the legal backward edges — forward targets,
+        # cross-chain targets, an episode-scoped planning rewind (no such
+        # column), anything at or past published media — is NOT_AVAILABLE before
+        # any write.
+        edges = REWIND_EDGES.get(edges_key) if edges_key else None
+        if not edges or to not in edges.values():
+            raise NotAvailable(f"{to} is not a legal backward edge for this {scope_kind} scope")
+        current = row[column]
+        # §6.1's explicitly-rejected sources: a release scope at or past the
+        # publish line is immutable (master §12.6.5) — NOT_AVAILABLE before any
+        # write, whatever the target.
+        immutable_from = {
+            ("season", "release_state"): ("RELEASING", "COMPLETE"),
+            ("episode", "release_state"): ("PUBLISHED_VERIFIED",),
+        }.get(edges_key, ())
+        if current in immutable_from:
+            raise NotAvailable(f"{scope_kind} release is {current}: published media is immutable")
+        # semantic replay: the same amendment edge on an already-rewound scope
+        replay = tx.fetchone(
+            "SELECT event_id FROM domain_events WHERE event_type = 'track.rewound' "
+            "AND aggregate_id = %s AND payload->>'amendment_ref' = %s "
+            "AND payload->>'to' = %s",
+            (aggregate, amendment_ref, to),
+        )
+        if current == to:
+            if replay is not None:
+                return {"scope": scope_kind, "to": to, "replayed": True}
+            raise InvalidTransition(
+                f"the {scope_kind} scope is already at {to} without this amendment's edge",
+                state=current,
+            )
+        if edges.get(current) != to:
+            raise InvalidTransition(
+                f"the {scope_kind} scope is {current}; {to} is not its backward edge",
+                state=current,
+            )
+        if int(row["revision"]) != expected_revision:
+            raise StaleRevision(
+                f"{scope_kind} track is at revision {row['revision']}, command expected "
+                f"{expected_revision}",
+                current_revision=int(row["revision"]),
+            )
+        revision = int(row["revision"]) + 1
+        table = (
+            "season_extensions"
+            if scope_kind == "extension"
+            else "episode_tracks"
+            if scope_kind == "episode"
+            else "season_tracks"
+        )
+        tx.execute(
+            f"UPDATE {table} SET {column} = %s, revision = %s, updated_at = %s WHERE id = %s",  # noqa: S608
+            (to, revision, instant, row["id"]),
+        )
+        before_fence = int(row["content_revision"])
+        # The closure's content bumps (§6.1): exactly the scopes A4 marked. A
+        # mark is {"kind": "season"|"episode"|"extension", "id": <scope id>} —
+        # the rewound scope's own mark bumps its row here; every other mark
+        # bumps that scope's track row, display revision with it (every changed
+        # scope's display revision advances exactly once, §6.1). The season row
+        # is the #2 ancestor already held FOR UPDATE; extensions lock #2b,
+        # episodes #3, id order.
+        marks: list[tuple[str, UUID]] = []
+        for bump in content_bumps or []:
+            kind = str(
+                bump.get("kind")
+                or (
+                    "extension"
+                    if bump.get("extension_id")
+                    else "episode"
+                    if bump.get("episode_id")
+                    else "season"
+                )
+            )
+            target = bump.get("id") or bump.get("extension_id") or bump.get("episode_id")
+            if target is None:
+                from microdrama.contracts.errors import SchemaInvalid
+
+                raise SchemaInvalid("a content bump marks one scope kind and id")
+            marks.append((kind, UUID(str(target))))
+        own_bump = any(
+            kind == scope_kind and str(target) == str(row["id"]) for kind, target in marks
+        )
+        after_fence = before_fence + (1 if own_bump else 0)
+        if own_bump:
+            tx.execute(
+                f"UPDATE {table} SET content_revision = content_revision + 1, "  # noqa: S608
+                f"updated_at = %s WHERE id = %s",
+                (instant, row["id"]),
+            )
+        # sweep arguments (episode_id, extension_id) per content-bumped scope:
+        # the rewound scope first, then the other marks — season before
+        # extension before episode (§6.1's mark order). An already-cancelled
+        # job is outside CANCELLABLE_STATUSES, so overlapping sweeps are no-ops.
+        sweeps: list[tuple[UUID | None, UUID | None]] = (
+            [
+                (
+                    episode_id if scope_kind == "episode" else None,
+                    extension_id if scope_kind == "extension" else None,
+                )
+            ]
+            if own_bump
+            else []
+        )
+        seen: set[tuple[str, str]] = set()
+        for kind, target in sorted(
+            (
+                (kind, target)
+                for kind, target in marks
+                if not (kind == scope_kind and str(target) == str(row["id"]))
+            ),
+            key=lambda mark: (
+                0 if mark[0] == "season" else 1 if mark[0] == "extension" else 2,
+                str(mark[1]),
+            ),
+        ):
+            if (kind, str(target)) in seen:
+                continue  # one bump per marked scope; a duplicate changes nothing
+            seen.add((kind, str(target)))
+            if kind == "season":
+                if str(target) != str(season_id):
+                    raise InvalidTransition("a season bump marks the rewound season")
+                if scope_kind == "season":
+                    continue  # the rewound season's own mark already bumped it
+                tx.execute(
+                    "UPDATE season_tracks SET content_revision = content_revision + 1, "
+                    "revision = revision + 1, updated_at = %s WHERE season_id = %s",
+                    (instant, season_id),
+                )
+                sweeps.append((None, None))
+                continue
+            if kind == "extension":
+                tx.execute(
+                    "UPDATE season_extensions SET content_revision = content_revision + 1, "
+                    "revision = revision + 1, updated_at = %s "
+                    "WHERE id = %s AND season_id = %s",
+                    (instant, target, season_id),
+                )
+                sweeps.append((None, target))
+            else:
+                tx.execute(
+                    "UPDATE episode_tracks et SET content_revision = et.content_revision + 1, "
+                    "revision = et.revision + 1, updated_at = %s FROM episodes e "
+                    "WHERE e.id = et.episode_id AND et.episode_id = %s AND e.season_id = %s",
+                    (instant, target, season_id),
+                )
+                sweeps.append((target, None))
+        # the §6.1 sweep: exactly the scopes whose content_revision this rewind
+        # bumped — the rewound scope only when the closure marked it (an
+        # administrative edge that changes no content authority fences nothing,
+        # §6.1), plus every other marked scope; id order inside each sweep
+        cancelled: list[UUID] = []
+        for sweep_episode, sweep_extension in sweeps:
+            cancelled.extend(
+                self._sweep_cancellable(
+                    tx,
+                    season_id=season_id,
+                    episode_id=sweep_episode,
+                    extension_id=sweep_extension,
+                    reason=f"amendment {amendment_ref}",
+                    now=instant,
+                )
+            )
+        append_event(
+            tx,
+            aggregate_type=aggregate_type,
+            aggregate_id=aggregate,
+            event_type="track.rewound",
+            payload={
+                "scope": scope_kind,
+                "from": current,
+                "to": to,
+                "content_revision_before": before_fence,
+                "content_revision_after": after_fence,
+                "amendment_ref": amendment_ref,
+            },
+            correlation_id=correlation,
+            occurred_at=instant,
+        )
+        return {
+            "scope": scope_kind,
+            "from": current,
+            "to": to,
+            "revision": revision,
+            "content_revision_bumped": own_bump,
+            "cancelled_jobs": [str(job) for job in cancelled],
+        }
 
     def create_extension(self, *_args: Any, **_kwargs: Any) -> None:
         raise NotAvailable(_UNAVAILABLE["create_extension"])
+
+
+def _bounded_reason(reason: Any) -> str:
+    from microdrama.contracts.errors import SchemaInvalid
+
+    if not isinstance(reason, str) or not 1 <= len(reason) <= 2000:
+        raise SchemaInvalid("reason is a 1..2000 character explanation")
+    return reason
+
+
+def _owner_id_of(tx: Tx, principal: Any) -> UUID:
+    owner = tx.fetchone(
+        "SELECT owner_id FROM human_sessions WHERE id = %s", (principal.session_id,)
+    )
+    if owner is None:
+        from microdrama.contracts.errors import Unauthenticated
+
+        raise Unauthenticated("human session required")
+    return owner["owner_id"]
 
 
 def track_waits(
@@ -1377,7 +1980,9 @@ def dismiss_alert(
 
 
 __all__ = [
+    "AmendmentCoordinator",
     "AVAILABLE_EPISODE_RELEASE_EDGES",
+    "CANCELLABLE_STATUSES",
     "AVAILABLE_PRODUCTION_EDGES",
     "AVAILABLE_SEASON_RELEASE_EDGES",
     "EPISODE_RELEASE_STATES",
@@ -1386,6 +1991,7 @@ __all__ = [
     "PLANNING_GATE_EDGES",
     "PLANNING_STATES",
     "PRODUCTION_STATES",
+    "REWIND_EDGES",
     "SEASON_RELEASE_STATES",
     "ScopeCancelled",
     "StaleContentRevision",

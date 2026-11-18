@@ -578,7 +578,12 @@ def build_pipeline_world(
             db, clock=fake_clock, ids=fake_ids, idempotency=idempotency
         ),
         v3_tracks=TrackService(
-            db, clock=fake_clock, ids=fake_ids, idempotency=idempotency, budget=budget
+            db,
+            clock=fake_clock,
+            ids=fake_ids,
+            idempotency=idempotency,
+            budget=budget,
+            jobs=jobs,
         ),
     )
 
