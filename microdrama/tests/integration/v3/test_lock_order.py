@@ -1387,3 +1387,1483 @@ def test_a1v2_1_reversed_tx_start_superseding_after_the_approve_never_authorises
         world.v3_tracks.advance_planning(
             tx, season_id=scope["season_id"], to="STORY_LOCKED", expected_revision=1
         )
+
+
+# --- A3 §7: the seven competing-transaction tests (LOCK-ORDER v1.3) ------------------------------
+#
+# Two connections (the shared pool + raw psycopg), real PostgreSQL, every wait
+# bounded (lock_timeout on both sides), interleavings synchronized with explicit
+# barriers: the parked side holds every lock it has taken so far (its serialized
+# section is open) and the opponent always starts from its own connection, its
+# start barrier before its first lock. The lock tracer stays enforcing for every
+# pooled transaction (the conftest default), so each race also re-proves LO-1.
+
+
+@pytest.fixture
+def a3_spec():
+    """A test-registered V3 job type for the A3 races (V3 job types are distinct
+    and registered per phase)."""
+    from microdrama.contracts.enums import QueueName
+    from microdrama.contracts.jobs import JobSpec
+    from microdrama.contracts.v3 import V3ScopedStepInput
+    from microdrama.core.jobs import JOB_SPECS_BY_TYPE
+
+    spec = JobSpec(
+        "v3.lockrace.step",
+        QueueName.PRODUCTION,
+        "v3lock",
+        V3ScopedStepInput,
+        True,
+        description="A3 lock-order race step",
+    )
+    JOB_SPECS_BY_TYPE[spec.job_type] = spec
+    yield spec
+    JOB_SPECS_BY_TYPE.pop(spec.job_type, None)
+
+
+@pytest.fixture
+def a3_bounded(monkeypatch):
+    """Bounded waits for the A3 races: every pooled transaction carries a
+    PostgreSQL ``lock_timeout`` (a stuck wait fails in seconds, never hangs a
+    thread join) and ``run_in_transaction`` retries are disabled — a deadlock
+    must surface, never be retried into a pass."""
+    import contextlib
+
+    from microdrama.persistence.db import Database as _Db
+
+    original_run = _Db.run_in_transaction
+
+    def no_retry_run(self, fn, *, isolation=None, retries=0):  # noqa: ARG001
+        if isolation is None:
+            from microdrama.persistence.db import IsolationLevel
+
+            isolation = IsolationLevel.READ_COMMITTED
+        return original_run(self, fn, isolation=isolation, retries=0)
+
+    monkeypatch.setattr(_Db, "run_in_transaction", no_retry_run)
+    traced = _Db.transaction
+
+    @contextlib.contextmanager
+    def bounded(self, *, isolation=None, readonly=False):
+        kwargs = {"readonly": readonly}
+        if isolation is not None:
+            kwargs["isolation"] = isolation
+        with traced(self, **kwargs) as tx:
+            tx.execute("SET LOCAL lock_timeout = '15000ms'")
+            yield tx
+
+    monkeypatch.setattr(_Db, "transaction", bounded)
+
+
+class _Park:
+    """A one-shot thread barrier: ``wait_entered`` blocks until the parked
+    statement ran (its locks are held), ``release`` lets it continue."""
+
+    def __init__(self) -> None:
+        self.entered = threading.Event()
+        self.release = threading.Event()
+
+    def maybe_park(self, key: str = "") -> None:
+        if not self.entered.is_set():
+            self.entered.set()
+            assert self.release.wait(timeout=15), f"park {key!r} never released"
+
+
+class _ParkedTx:
+    """A Tx proxy that parks the calling thread right after the first statement
+    whose SQL contains ``marker`` — inside the same pooled transaction, with
+    every lock taken so far still held (the tracer still sees each statement:
+    the proxy forwards to the traced Tx)."""
+
+    def __init__(self, tx, marker: str, park: _Park) -> None:
+        self._tx = tx
+        self._marker = marker
+        self._park = park
+
+    def _after(self, sql: str) -> None:
+        if self._marker in sql:
+            self._park.maybe_park(self._marker)
+
+    def execute(self, sql, params=()):  # noqa: ANN001
+        out = self._tx.execute(sql, params)
+        self._after(sql)
+        return out
+
+    def fetchone(self, sql, params=()):  # noqa: ANN001
+        out = self._tx.fetchone(sql, params)
+        self._after(sql)
+        return out
+
+    def fetchall(self, sql, params=()):  # noqa: ANN001
+        out = self._tx.fetchall(sql, params)
+        self._after(sql)
+        return out
+
+    def fetchval(self, sql, params=()):  # noqa: ANN001
+        out = self._tx.fetchval(sql, params)
+        self._after(sql)
+        return out
+
+    def __getattr__(self, name):
+        return getattr(self._tx, name)
+
+
+def _a3_run(target, /, *args):
+    """Run ``target`` on a thread; collect its result or error."""
+    out: list = []
+    err: list = []
+
+    def wrapper() -> None:
+        try:
+            out.append(target(*args))
+        except BaseException as exc:  # noqa: BLE001 - recorded and asserted
+            err.append(exc)
+
+    thread = threading.Thread(target=wrapper)
+    thread.start()
+    return thread, out, err
+
+
+def _a3_seed(db: Database, world) -> dict:
+    """A V3 season + episode with tracks (planning PLANNED / production PLANNED),
+    an owner principal, and the A2 budget scaffold."""
+    tag = uuid.uuid4().hex[:8]
+    principal = world.human_owner(f"v3-race-owner-{tag}", "pw-race-0123456789")
+    with world.db.transaction(readonly=True) as tx:
+        owner = tx.fetchone(
+            "SELECT owner_id FROM human_sessions WHERE id = %s", (principal.session_id,)
+        )["owner_id"]
+    with db.transaction() as tx:
+        season_id = uuid.uuid4()
+        episode_id = uuid.uuid4()
+        insert_row(
+            tx,
+            "seasons",
+            {
+                "id": season_id,
+                "state": "PROPOSED",
+                "title_th": "ฤดูกาล v3",
+                "title_en": "V3 race season",
+                "approved_scope_hash": canonical_hash(season_scope()),
+                "workflow_version": "v3",
+            },
+        )
+        insert_row(
+            tx,
+            "season_owners",
+            {"season_id": season_id, "owner_id": owner, "source": "CREATOR_AT_CREATION"},
+        )
+        insert_row(
+            tx,
+            "season_tracks",
+            {
+                "id": uuid.uuid4(),
+                "season_id": season_id,
+                "planning_state": "PLANNED",
+                "release_state": "NOT_SCHEDULED",
+            },
+        )
+        insert_row(
+            tx,
+            "episodes",
+            {
+                "id": episode_id,
+                "season_id": season_id,
+                "episode_number": 1,
+                "state": "PLANNED",
+                "approved_scope_hash": canonical_hash(season_scope()),
+            },
+        )
+        insert_row(
+            tx,
+            "episode_tracks",
+            {
+                "id": uuid.uuid4(),
+                "episode_id": episode_id,
+                "production_state": "PLANNED",
+                "release_state": "UNSCHEDULED",
+            },
+        )
+        season_account = _seed_a2_budget_scaffold(tx, season_id)
+    return {
+        "season_id": season_id,
+        "episode_id": episode_id,
+        "principal": principal,
+        "season_account": season_account,
+    }
+
+
+def _a3_payload(scope: dict, *, revision: int = 0):
+    from microdrama.contracts.v3 import V3ScopedStepInput
+
+    return V3ScopedStepInput(
+        season_id=scope["season_id"],
+        episode_id=scope["episode_id"],
+        track="production",
+        expected_content_revision=revision,
+    )
+
+
+def _a3_enqueue(db: Database, world, scope: dict, *, key: str, revision: int = 0, tx_proxy=None):
+    """Enqueue a production-track V3 episode job on the caller's transaction (or
+    a fresh pooled one); returns the EnqueueResult."""
+    from microdrama.core.jobs import JOB_SPECS_BY_TYPE  # noqa: F401 - spec registered
+
+    payload = _a3_payload(scope, revision=revision)
+    if tx_proxy is not None:
+        return world.jobs.enqueue(
+            tx_proxy,
+            job_type="v3.lockrace.step",
+            semantic_key=key,
+            payload=payload,
+            season_id=scope["season_id"],
+            episode_id=scope["episode_id"],
+            track=payload.track,
+            logical_work_id=key,
+        )
+    with db.transaction() as tx:
+        return world.jobs.enqueue(
+            tx,
+            job_type="v3.lockrace.step",
+            semantic_key=key,
+            payload=payload,
+            season_id=scope["season_id"],
+            episode_id=scope["episode_id"],
+            track=payload.track,
+            logical_work_id=key,
+        )
+
+
+def _a3_amend(db: Database, world, scope: dict, *, ref: str, mark_episode: bool = True) -> dict:
+    """The §6.1 amendment: a season planning rewind (PLANNED -> BIBLE) whose
+    closure marks the episode scope — bumps its content_revision and sweeps its
+    cancellable jobs. Runs on its own pooled transaction (track FOR UPDATE ->
+    job FOR UPDATE, the §6 chain)."""
+    from microdrama.core.v3_tracks import AmendmentCoordinator
+
+    with db.transaction() as tx:
+        return world.v3_tracks.rewind_for_amendment(
+            tx,
+            season_id=scope["season_id"],
+            to="BIBLE",
+            amendment_ref=ref,
+            coordinator=AmendmentCoordinator(impact_sha256="a" * 64),
+            expected_revision=0,
+            content_bumps=[{"kind": "episode", "id": scope["episode_id"]}]
+            if mark_episode
+            else None,
+        )
+
+
+def _a3_raw_hold(db_dsn: str, hold_sql: str, hold_params: tuple, flip_sql: str, flip_params: tuple):
+    """A raw-connection amendment holder: takes the hold lock (barrier 1), parks,
+    applies the flip (the bump) and commits when released (barrier 2)."""
+    park = _Park()
+    out: list = []
+    err: list = []
+
+    def runner() -> None:
+        try:
+            with psycopg.connect(db_dsn) as conn:
+                conn.execute("SET lock_timeout = '10s'")
+                with conn.transaction():
+                    conn.execute(hold_sql, hold_params).fetchone()
+                    park.entered.set()
+                    assert park.release.wait(timeout=15)
+                    conn.execute(flip_sql, flip_params)
+            out.append(True)
+        except BaseException as exc:  # noqa: BLE001
+            err.append(exc)
+
+    thread = threading.Thread(target=runner)
+    thread.start()
+    return thread, park, out, err
+
+
+def test_a3_t1_enqueue_vs_amendment_both_orders(db_dsn, db, world, a3_spec, a3_bounded) -> None:
+    """§7.1: the enqueue's fence SHARE and the amendment's track FOR UPDATE
+    serialize in both orders — the fence is inside the enqueue transaction, so
+    an amendment cannot interleave between the fence read and the job INSERT."""
+    from microdrama.core.v3_tracks import StaleContentRevision  # noqa: F401
+
+    scope = _a3_seed(db, world)
+
+    # Order 1 — enqueue holds the fence SHARE (parked after the job INSERT);
+    # the amendment waits, then its bump + sweep cancel the committed job.
+    park = _Park()
+
+    def enqueue_holding() -> None:
+        with db.transaction() as tx:
+            _a3_enqueue(
+                db, world, scope, key="race-t1-a", tx_proxy=_ParkedTx(tx, "INSERT INTO jobs", park)
+            )
+
+    enqueuer, enq_out, enq_err = _a3_run(enqueue_holding)
+    assert park.entered.wait(timeout=15)
+    amend_out: list = []
+    amend_err: list = []
+
+    def amend() -> None:
+        try:
+            amend_out.append(_a3_amend(db, world, scope, ref="race-t1-amend"))
+        except BaseException as exc:  # noqa: BLE001
+            amend_err.append(exc)
+
+    amender = threading.Thread(target=amend)
+    amender.start()
+    import time
+
+    time.sleep(0.3)  # the amendment parks on the track FOR UPDATE
+    park.release.set()
+    enqueuer.join(timeout=15)
+    amender.join(timeout=15)
+    assert enq_err == [], enq_err
+    assert amend_err == [], amend_err
+    with db.transaction(readonly=True) as tx:
+        job = tx.fetchone("SELECT status, outcome FROM jobs WHERE semantic_key = 'race-t1-a'")
+        assert job["status"] == "CANCELLED"  # the amendment's sweep cancelled it
+        assert job["outcome"]["reason"].startswith("amendment race-t1-amend")
+        assert (
+            tx.fetchval(
+                "SELECT content_revision FROM episode_tracks WHERE episode_id = %s",
+                (scope["episode_id"],),
+            )
+            == 1
+        )
+
+    # Order 2 — the amendment holds the track FOR UPDATE (uncommitted bump); the
+    # enqueue's fence SHARE waits, and after the bump commits it refuses: no job row.
+    scope2 = _a3_seed(db, world)
+    holder, hold, raw_out, raw_err = _a3_raw_hold(
+        db_dsn,
+        "SELECT id FROM season_tracks WHERE season_id = %s FOR UPDATE",
+        (scope2["season_id"],),
+        "UPDATE episode_tracks SET content_revision = content_revision + 1 WHERE episode_id = %s",
+        (scope2["episode_id"],),
+    )
+    assert hold.entered.wait(timeout=15)
+    enq2_thread, _, enq2_err = _a3_run(lambda: _a3_enqueue(db, world, scope2, key="race-t1-b"))
+    time.sleep(0.3)  # the enqueue parks on the fence SHARE
+    hold.release.set()
+    holder.join(timeout=15)
+    enq2_thread.join(timeout=15)
+    assert raw_err == [], raw_err
+    assert len(enq2_err) == 1, enq2_err
+    assert type(enq2_err[0]).__name__ == "StaleContentRevision", enq2_err
+    with db.transaction(readonly=True) as tx:
+        assert tx.fetchval("SELECT count(*) FROM jobs WHERE semantic_key = 'race-t1-b'") == 0
+
+
+def _a3_claim_until(db: Database, world, job_id: UUID, *, worker: str) -> None:
+    """Claim (up to a bounded number of pulls) until ``job_id`` is leased by
+    ``worker``; other claimable jobs stay claimed (still cancellable, still in
+    their own scopes)."""
+    for _ in range(8):
+        claimed = world.jobs.claim("production", worker_id=worker, lease_ms=300_000)
+        if claimed is None:
+            break
+        if claimed.id == job_id:
+            return
+    raise AssertionError(f"job {job_id} never surfaced from the queue")
+
+
+def _a3_collectable(db: Database, world, scope: dict, *, key: str) -> tuple[UUID, UUID]:
+    """A claimed V3 job with one SUBMITTED provider operation (the LLM shape —
+    unmetered, no reservation): the collector's normal input."""
+    from microdrama.contracts.cost import ProviderOperationResult
+    from microdrama.contracts.enums import (
+        PrincipalKind,  # noqa: F401
+        Provenance,
+        ProviderOperationState,
+    )
+    from microdrama.core import provider_ops
+
+    enqueued = _a3_enqueue(db, world, scope, key=key)
+    _a3_claim_until(db, world, enqueued.job_id, worker="w-race")
+    now = world.fakes.clock.now()
+    with db.transaction() as tx:
+        op = provider_ops.begin(
+            tx,
+            provider="llm-gateway",
+            operation_kind="llm.subscription",
+            client_token=f"race-op:{enqueued.job_id}",
+            request_hash="a" * 64,
+            job_id=enqueued.job_id,
+            deadline_at=now,
+            now=now,
+        )
+        provider_ops.record_result(
+            tx,
+            op.operation_id,
+            ProviderOperationResult(
+                operation_id=op.operation_id,
+                state=ProviderOperationState.SUBMITTED,
+                provenance=Provenance.LIVE_PROVIDER,
+            ),
+            now=now,
+        )
+    return enqueued.job_id, op.operation_id
+
+
+class _RaceAsset:
+    def __init__(self, key: str) -> None:
+        self.asset_id = uuid.uuid4()
+        self.object_key = f"v3-race/{key}.bin"
+        self.sha256 = "c" * 64
+
+
+def _a3_collect(
+    db,
+    world,
+    job_id: UUID,
+    operation_id: UUID,
+    *,
+    park: _Park | None = None,
+    accept_calls: list | None = None,
+    settle_calls: list | None = None,
+):
+    from microdrama.contracts.cost import ProviderOperationResult
+    from microdrama.contracts.enums import Provenance, ProviderOperationState
+    from microdrama.core.v3_collect import collect_paid_result
+
+    def persist(tx, item):  # noqa: ANN001
+        if park is not None:
+            park.maybe_park("collect persist")
+        return _RaceAsset(f"out-{item}")
+
+    def accept(tx, job_row, assets):  # noqa: ANN001
+        if accept_calls is not None:
+            accept_calls.append(str(job_row["id"]))
+
+    def settle() -> None:
+        if settle_calls is not None:
+            settle_calls.append(operation_id)
+
+    return collect_paid_result(
+        world.db,
+        jobs=world.jobs,
+        job_id=job_id,
+        operation_id=operation_id,
+        result=ProviderOperationResult(
+            operation_id=operation_id,
+            state=ProviderOperationState.SUCCEEDED,
+            provenance=Provenance.LIVE_PROVIDER,
+        ),
+        now=world.fakes.clock.now(),
+        prepared=[0],
+        persist=persist,
+        accept=accept,
+        settle=settle,
+        worker_id="w-race",
+        receipt_refs=[],
+    )
+
+
+def test_a3_t2_collector_vs_amendment_both_orders(db_dsn, db, world, a3_spec, a3_bounded) -> None:
+    """§7.2 (the A-T12a core): the collector's fence SHARE and the amendment's
+    track FOR UPDATE serialize; no intermediate write ever lands as current at
+    N+1 — the collector's committed N-writes stay at N behind the moved fence."""
+    import time
+
+    from microdrama.core.v3_tracks import StaleContentRevision
+
+    scope = _a3_seed(db, world)
+    job_id, operation_id = _a3_collectable(db, world, scope, key="race-t2-a")
+    accept_calls: list = []
+    settle_calls: list = []
+    park = _Park()
+
+    def collect_holding():
+        return _a3_collect(
+            db,
+            world,
+            job_id,
+            operation_id,
+            park=park,
+            accept_calls=accept_calls,
+            settle_calls=settle_calls,
+        )
+
+    collector, col_out, col_err = _a3_run(collect_holding)
+    assert park.entered.wait(timeout=15)
+    amend_out: list = []
+    amend_err: list = []
+
+    def amend() -> None:
+        try:
+            amend_out.append(_a3_amend(db, world, scope, ref="race-t2-amend"))
+        except BaseException as exc:  # noqa: BLE001
+            amend_err.append(exc)
+
+    amender = threading.Thread(target=amend)
+    amender.start()
+    time.sleep(0.3)  # the amendment parks on the track FOR UPDATE
+    park.release.set()
+    collector.join(timeout=15)
+    amender.join(timeout=15)
+    assert col_err == [], col_err
+    assert amend_err == [], amend_err
+    collected = col_out[0]
+    assert collected.classification == "current" and collected.installed
+    assert accept_calls and settle_calls == [operation_id]  # N-writes committed
+    with db.transaction(readonly=True) as tx:
+        # the amendment's closure saw the committed N-writes: the fence moved
+        # with the bump and the (still RUNNING) job was swept — CANCELLED
+        assert tx.fetchval("SELECT status FROM jobs WHERE id = %s", (job_id,)) == "CANCELLED"
+        assert (
+            tx.fetchval(
+                "SELECT content_revision FROM episode_tracks WHERE episode_id = %s",
+                (scope["episode_id"],),
+            )
+            == 1
+        )
+    # nothing A wrote is current at N+1: fresh work at the old fence is refused
+    with pytest.raises(StaleContentRevision):
+        _a3_enqueue(db, world, scope, key="race-t2-after-0", revision=0)
+    _a3_enqueue(db, world, scope, key="race-t2-after-1", revision=1)
+
+    # Order 2 — the amendment's bump commits first; the collector classifies
+    # 'stale' at the ordered lock: quarantine evidence, money normal, NO install.
+    scope2 = _a3_seed(db, world)
+    job2, op2 = _a3_collectable(db, world, scope2, key="race-t2-b")
+    holder, hold, raw_out, raw_err = _a3_raw_hold(
+        db_dsn,
+        "SELECT id FROM episode_tracks WHERE episode_id = %s FOR UPDATE",
+        (scope2["episode_id"],),
+        "UPDATE episode_tracks SET content_revision = content_revision + 1 WHERE episode_id = %s",
+        (scope2["episode_id"],),
+    )
+    assert hold.entered.wait(timeout=15)
+    accept2: list = []
+    settle2: list = []
+    collector2, col2_out, col2_err = _a3_run(
+        lambda: _a3_collect(db, world, job2, op2, accept_calls=accept2, settle_calls=settle2)
+    )
+    time.sleep(0.3)  # the collector parks on the fence SHARE
+    hold.release.set()
+    holder.join(timeout=15)
+    collector2.join(timeout=15)
+    assert raw_err == [], raw_err
+    assert col2_err == [], col2_err
+    assert col2_out[0].classification == "stale"
+    assert col2_out[0].installed is False
+    assert accept2 == [] and settle2 == [op2]
+    with db.transaction(readonly=True) as tx:
+        assert tx.fetchval("SELECT count(*) FROM stale_artifacts WHERE job_id = %s", (job2,)) == 1
+
+
+def _a3_park_job_lock(monkeypatch, park: _Park, job_id: UUID) -> None:
+    """Park the JobService right after ``_lock`` takes the job row FOR UPDATE —
+    inside whatever service transaction runs next for ``job_id`` (the resolve /
+    cancellation chains' #5 point)."""
+    from microdrama.core.jobs import JobService
+
+    original = JobService._lock
+
+    def parked_lock(tx, target_id):  # noqa: ANN001
+        row = original(tx, target_id)
+        if target_id == job_id:
+            park.maybe_park("job _lock")
+        return row
+
+    monkeypatch.setattr(JobService, "_lock", staticmethod(parked_lock))
+
+
+def _a3_quarantined_job(db: Database, world, scope: dict, *, key: str) -> tuple[UUID, UUID]:
+    from microdrama.contracts.cost import ProviderOperationResult
+    from microdrama.contracts.enums import (
+        JobStatus,
+        Provenance,
+        ProviderOperationState,
+    )
+    from microdrama.core import provider_ops
+    from microdrama.core.jobs import NeedsReconciliation
+
+    job_id, operation_id = _a3_collectable(db, world, scope, key=key)
+    now = world.fakes.clock.now()
+    with db.transaction() as tx:
+        provider_ops.record_result(
+            tx,
+            operation_id,
+            ProviderOperationResult(
+                operation_id=operation_id,
+                state=ProviderOperationState.SUCCEEDED,
+                provenance=Provenance.LIVE_PROVIDER,
+            ),
+            now=now,
+        )
+    world.jobs.finish(
+        job_id, worker_id="w-race", outcome=NeedsReconciliation(detail="race quarantine")
+    )
+    assert world.jobs.get(job_id).status is JobStatus.NEEDS_RECONCILIATION
+    return job_id, operation_id
+
+
+def _a3_operator(world):
+    from microdrama.contracts.principals import Principal, PrincipalKind
+
+    return Principal(principal_id="svc:a3-race", kind=PrincipalKind.SCHEDULER)
+
+
+def test_a3_t3_resolve_reconciliation_vs_amendment_both_orders(
+    db_dsn, db, world, a3_spec, a3_bounded, monkeypatch
+) -> None:
+    """§7.3: fence SHARE -> job FOR UPDATE (resolve) against track FOR UPDATE ->
+    job FOR UPDATE (amendment): both orders complete without deadlock; when the
+    amendment wins, the resolution records quarantined + stale evidence."""
+    import time
+
+    from microdrama.contracts.enums import JobStatus
+
+    operator = _a3_operator(world)
+    scope = _a3_seed(db, world)
+    job_id, operation_id = _a3_quarantined_job(db, world, scope, key="race-t3-a")
+    park = _Park()
+    _a3_park_job_lock(monkeypatch, park, job_id)
+
+    def resolve_holding():
+        return world.jobs.resolve_reconciliation(
+            job_id, actor=operator, resolution="SUCCEEDED", evidence="recorded success"
+        )
+
+    resolver, res_out, res_err = _a3_run(resolve_holding)
+    assert park.entered.wait(timeout=15)
+    amend_out: list = []
+    amend_err: list = []
+
+    def amend() -> None:
+        try:
+            amend_out.append(_a3_amend(db, world, scope, ref="race-t3-amend"))
+        except BaseException as exc:  # noqa: BLE001
+            amend_err.append(exc)
+
+    amender = threading.Thread(target=amend)
+    amender.start()
+    time.sleep(0.3)  # the amendment parks on the track FOR UPDATE
+    park.release.set()
+    resolver.join(timeout=15)
+    amender.join(timeout=15)
+    assert res_err == [], res_err
+    assert amend_err == [], amend_err  # order 1 completes without deadlock
+    assert res_out[0].status is JobStatus.SUCCEEDED
+    with db.transaction(readonly=True) as tx:
+        assert (
+            tx.fetchval("SELECT count(*) FROM stale_artifacts WHERE job_id = %s", (job_id,)) == 0
+        )  # the resolution was current when it committed
+
+    # Order 2 — the amendment wins: the bump commits while the resolver waits at
+    # the ordered scope lock; the resolution still records the success, but
+    # quarantined, with stale_artifacts evidence and no installation.
+    scope2 = _a3_seed(db, world)
+    job2, op2 = _a3_quarantined_job(db, world, scope2, key="race-t3-b")
+    holder, hold, raw_out, raw_err = _a3_raw_hold(
+        db_dsn,
+        "SELECT id FROM season_tracks WHERE season_id = %s FOR UPDATE",
+        (scope2["season_id"],),
+        "UPDATE episode_tracks SET content_revision = content_revision + 1 WHERE episode_id = %s",
+        (scope2["episode_id"],),
+    )
+    assert hold.entered.wait(timeout=15)
+    resolver2, res2_out, res2_err = _a3_run(
+        lambda: world.jobs.resolve_reconciliation(
+            job2, actor=operator, resolution="SUCCEEDED", evidence="recorded success"
+        )
+    )
+    time.sleep(0.3)  # the resolver parks on the fence SHARE
+    hold.release.set()
+    holder.join(timeout=15)
+    resolver2.join(timeout=15)
+    assert raw_err == [], raw_err
+    assert res2_err == [], res2_err
+    resolved2 = res2_out[0]
+    assert resolved2.status is JobStatus.SUCCEEDED
+    assert resolved2.outcome["quarantined"] is True
+    with db.transaction(readonly=True) as tx:
+        assert tx.fetchval("SELECT count(*) FROM stale_artifacts WHERE job_id = %s", (job2,)) == 1
+
+
+def test_a3_t4_cancel_in_vs_live_worker(
+    db_dsn, db, world, a3_spec, a3_bounded, monkeypatch
+) -> None:
+    """§7.4: cancel_in under the §6 chain (track FOR UPDATE -> job FOR UPDATE)
+    against a live worker's guard (#5 SHARE): the worker's next guard/finish
+    raises Conflict after the cancellation commits — stop-without-finish; the
+    operation row is untouched and stays a blocking wait."""
+    import time
+
+    from microdrama.contracts.errors import Conflict
+
+    scope = _a3_seed(db, world)
+    job_id, operation_id = _a3_collectable(db, world, scope, key="race-t4")
+    park = _Park()
+    _a3_park_job_lock(monkeypatch, park, job_id)
+
+    def cancel_holding() -> None:
+        with db.transaction() as tx:
+            _a3_sweep_only(tx, world, scope)
+
+    canceller, _can_out, can_err = _a3_run(cancel_holding)
+    assert park.entered.wait(timeout=15)
+    guard_err: list = []
+
+    def worker_guard() -> None:
+        try:
+            with db.transaction() as tx:
+                world.jobs.lease_guard(tx, job_id, worker_id="w-race")
+        except BaseException as exc:  # noqa: BLE001
+            guard_err.append(exc)
+
+    worker = threading.Thread(target=worker_guard)
+    worker.start()
+    time.sleep(0.3)  # the worker's SHARE parks on the cancellation's FOR UPDATE
+    park.release.set()
+    canceller.join(timeout=15)
+    worker.join(timeout=15)
+    assert can_err == [], can_err
+    assert len(guard_err) == 1 and isinstance(guard_err[0], Conflict), guard_err
+    # stop-without-finish: the worker's finish is refused too, nothing recorded
+    from microdrama.core.jobs import Succeeded
+
+    with pytest.raises(Conflict):
+        world.jobs.finish(
+            job_id,
+            worker_id="w-race",
+            outcome=Succeeded(result={}),
+        )
+    with db.transaction(readonly=True) as tx:
+        job = tx.fetchone("SELECT status, lease_owner FROM jobs WHERE id = %s", (job_id,))
+        assert job["status"] == "CANCELLED" and job["lease_owner"] is None
+        # the operation and its reservation story are untouched: it keeps
+        # blocking track_waits until §4.1 settles it
+        assert (
+            tx.fetchval("SELECT state FROM provider_operations WHERE id = %s", (operation_id,))
+            == "SUBMITTED"
+        )
+        wait = tx.fetchone(
+            "SELECT operation_id FROM track_waits WHERE operation_id = %s", (operation_id,)
+        )
+        assert wait is not None
+
+
+def _a3_sweep_only(tx, world, scope: dict) -> None:
+    """The §6 cancellation chain on the caller's transaction: #2a FOR UPDATE ->
+    #3 episode FOR UPDATE -> the §6.1 sweep (cancel_in per cancellable job)."""
+    from microdrama.core.v3_tracks import CANCELLABLE_STATUSES
+
+    tx.fetchone(
+        "SELECT id FROM season_tracks WHERE season_id = %s FOR UPDATE", (scope["season_id"],)
+    )
+    tx.fetchone(
+        "SELECT et.id FROM episode_tracks et JOIN episodes e ON e.id = et.episode_id "
+        "WHERE et.episode_id = %s AND e.season_id = %s FOR UPDATE OF et",
+        (scope["episode_id"], scope["season_id"]),
+    )
+    for row in tx.fetchall(
+        "SELECT id FROM jobs WHERE track IS NOT NULL AND season_id = %s "
+        "AND episode_id = %s AND status = ANY(%s) ORDER BY id",
+        (scope["season_id"], scope["episode_id"], list(CANCELLABLE_STATUSES)),
+    ):
+        world.jobs.cancel_in(tx, row["id"], reason="amendment race-t4", now=None)
+
+
+def test_a3_t5_claim_vs_amendment_and_cancel_both_orders(
+    db_dsn, db, world, a3_spec, a3_bounded
+) -> None:
+    """§7.5 (N3R3-4, N3-4): claim admission against an amendment and against
+    cancel_season, both synchronized orders. Amendment/cancel committed first ->
+    admission refuses (STALE_CONTENT / SCOPE_CANCELLED), never leased. Admission
+    first -> the job leases, but its first fenced mutation raises and never
+    writes; a current job leases normally in both orders."""
+
+    from microdrama.contracts.enums import JobStatus
+    from microdrama.core.v3_tracks import (
+        ScopeCancelled,
+        StaleContentRevision,
+        fence,
+        resolve_fence_scope,
+    )
+
+    # (1a-i) the rewind amendment committed first (bump + sweep): the job is
+    # cancelled by the sweep before the claim ever sees it — never leased
+    scope = _a3_seed(db, world)
+    enq = _a3_enqueue(db, world, scope, key="race-t5-amend-first")
+    _a3_amend(db, world, scope, ref="race-t5-amend")  # committed bump + sweep
+    claimed = world.jobs.claim("production", worker_id="w-t5", lease_ms=60_000)
+    assert claimed is None or claimed.id != enq.job_id  # never leased
+    job = world.jobs.get(enq.job_id)
+    assert job.status is JobStatus.CANCELLED
+    assert job.outcome["reason"].startswith("amendment race-t5-amend")
+
+    # (1a-ii) a committed bump WITHOUT a sweep (the job stayed QUEUED): the
+    # claim's admission arm finishes it CANCELLED/STALE_CONTENT, never leased
+    scope_a2 = _a3_seed(db, world)
+    enq_a2 = _a3_enqueue(db, world, scope_a2, key="race-t5-bump-first")
+    with db.transaction() as tx:
+        tx.execute(
+            "UPDATE episode_tracks SET content_revision = content_revision + 1 "
+            "WHERE episode_id = %s",
+            (scope_a2["episode_id"],),
+        )
+    claimed_a2 = world.jobs.claim("production", worker_id="w-t5", lease_ms=60_000)
+    assert claimed_a2 is None or claimed_a2.id != enq_a2.job_id
+    job_a2 = world.jobs.get(enq_a2.job_id)
+    assert job_a2.status is JobStatus.CANCELLED
+    assert job_a2.error_code == "STALE_CONTENT"  # the admission arm's classification
+
+    # (1b) cancel_season committed first: admission SCOPE_CANCELLED
+    scope_b = _a3_seed(db, world)
+    enq_b = _a3_enqueue(db, world, scope_b, key="race-t5-cancel-first")
+    world.v3_tracks.cancel_season(
+        scope_b["principal"],
+        season_id=scope_b["season_id"],
+        expected_revision=0,
+        reason="race t5",
+        idempotency_key="race-t5-cancel",
+    )
+    claimed_b = world.jobs.claim("production", worker_id="w-t5", lease_ms=60_000)
+    assert claimed_b is None or claimed_b.id != enq_b.job_id
+    job_b = world.jobs.get(enq_b.job_id)
+    assert job_b.status is JobStatus.CANCELLED  # the sweep won; never leased
+
+    # (1b-ii) a sweep-less scope cancel (the track's cancelled_at alone): the
+    # job stays QUEUED and the claim's admission arm refuses it SCOPE_CANCELLED
+    scope_b2 = _a3_seed(db, world)
+    enq_b2 = _a3_enqueue(db, world, scope_b2, key="race-t5-cancel-nosweep")
+    with db.transaction() as tx:
+        tx.execute(
+            "UPDATE season_tracks SET cancelled_at = now() WHERE season_id = %s",
+            (scope_b2["season_id"],),
+        )
+    claimed_b2 = world.jobs.claim("production", worker_id="w-t5", lease_ms=60_000)
+    assert claimed_b2 is None or claimed_b2.id != enq_b2.job_id
+    job_b2 = world.jobs.get(enq_b2.job_id)
+    assert job_b2.status is JobStatus.CANCELLED
+    assert job_b2.error_code == "SCOPE_CANCELLED"
+
+    # (2a) admission first vs the amendment: the claim's plain reads see N, the
+    # job leases, the amendment's bump commits under the held track and its
+    # sweep cancels the RUNNING job — the first fenced mutation never writes.
+    scope2 = _a3_seed(db, world)
+    enq2 = _a3_enqueue(db, world, scope2, key="race-t5-admission-first")
+    holder, hold, raw_out, raw_err = _a3_raw_hold(
+        db_dsn,
+        "SELECT id FROM season_tracks WHERE season_id = %s FOR UPDATE",
+        (scope2["season_id"],),
+        "UPDATE episode_tracks SET content_revision = content_revision + 1 WHERE episode_id = %s",
+        (scope2["episode_id"],),
+    )
+    assert hold.entered.wait(timeout=15)
+    leased = world.jobs.claim("production", worker_id="w-t5b", lease_ms=60_000)
+    assert leased is not None and leased.id == enq2.job_id  # admission won
+    hold.release.set()
+    holder.join(timeout=15)
+    assert raw_err == [], raw_err
+    with db.transaction(readonly=True) as tx:
+        assert (
+            tx.fetchval(
+                "SELECT content_revision FROM episode_tracks WHERE episode_id = %s",
+                (scope2["episode_id"],),
+            )
+            == 1
+        )
+    # the handler's first fenced mutation raises — never a write
+    with db.transaction() as tx, pytest.raises(StaleContentRevision):
+        row = tx.fetchone("SELECT * FROM jobs WHERE id = %s", (enq2.job_id,))
+        fence(tx, resolve_fence_scope(row), expected=0)
+
+    # (2b) admission first vs cancel_season: same race, ScopeCancelled at the
+    # mutation fence; enqueue after the committed sweep refuses too (N3-4)
+    scope3 = _a3_seed(db, world)
+    enq3 = _a3_enqueue(db, world, scope3, key="race-t5-adm-cancel")
+    holder3, hold3, _raw3, raw3_err = _a3_raw_hold(
+        db_dsn,
+        "SELECT id FROM season_tracks WHERE season_id = %s FOR UPDATE",
+        (scope3["season_id"],),
+        "UPDATE season_tracks SET cancelled_at = now() WHERE season_id = %s",
+        (scope3["season_id"],),
+    )
+    assert hold3.entered.wait(timeout=15)
+    leased3 = world.jobs.claim("production", worker_id="w-t5c", lease_ms=60_000)
+    assert leased3 is not None and leased3.id == enq3.job_id
+    hold3.release.set()
+    holder3.join(timeout=15)
+    assert raw3_err == [], raw3_err
+    with db.transaction() as tx, pytest.raises(ScopeCancelled):
+        row = tx.fetchone("SELECT * FROM jobs WHERE id = %s", (enq3.job_id,))
+        fence(tx, resolve_fence_scope(row), expected=0)
+    with pytest.raises(ScopeCancelled):
+        _a3_enqueue(db, world, scope3, key="race-t5-after-cancel")
+
+    # (3) a current job leases normally in both orders
+    scope4 = _a3_seed(db, world)
+    enq4 = _a3_enqueue(db, world, scope4, key="race-t5-current")
+    leased4 = world.jobs.claim("production", worker_id="w-t5d", lease_ms=60_000)
+    assert leased4 is not None and leased4.id == enq4.job_id
+    assert world.jobs.get(enq4.job_id).status is JobStatus.RUNNING
+    with db.transaction() as tx:
+        row = tx.fetchone("SELECT * FROM jobs WHERE id = %s", (enq4.job_id,))
+        assert fence(tx, resolve_fence_scope(row), expected=0) == 0
+
+
+def _a3_paid_scaffold(db: Database, world, scope: dict) -> UUID:
+    """An EPISODE budget account + ACTIVE reservation through the REAL budget
+    service (counters, step and aggregate mirrors all consistent), so the
+    service's own paths accept it — release, the t7a opponent, must genuinely
+    commit. The account is parented to the season aggregate and carries every
+    category row (GPU covers the hold): the scaffold the real v3 flow
+    guarantees, not a bare row."""
+    from datetime import timedelta
+
+    from microdrama.contracts.cost import BudgetReservationRequest, ExposureCeilings
+    from microdrama.contracts.enums import (
+        BudgetCategory,
+        BudgetScopeKind,
+        PriceUnit,
+        QueueName,
+    )
+    from microdrama.testing.fakes import fake_price_quote
+
+    with db.transaction() as tx:
+        account_id = uuid.uuid4()
+        insert_row(
+            tx,
+            "budget_accounts",
+            {
+                "id": account_id,
+                "scope_kind": "EPISODE",
+                "season_id": scope["season_id"],
+                "episode_id": scope["episode_id"],
+                "parent_account_id": scope["season_account"],
+                "cap_micro_usd": 10_000_000,
+            },
+        )
+        for category in BudgetCategory:
+            insert_row(
+                tx,
+                "budget_category_allocations",
+                {
+                    "account_id": account_id,
+                    "category": category.value,
+                    "allocated_micro_usd": 2_000_000
+                    if category is BudgetCategory.GPU_GENERATION
+                    else 0,
+                },
+            )
+        tx.execute(
+            "INSERT INTO budget_steps (season_id, step_key, cap_micro_usd) "
+            "VALUES (%s, 'step_06', 10000000) ON CONFLICT DO NOTHING",
+            (scope["season_id"],),
+        )
+    price = fake_price_quote(unit=PriceUnit.GPU_SECOND)
+    reservation = world.budget.reserve(
+        BudgetReservationRequest(
+            request_id=uuid.uuid4(),
+            semantic_key=f"race-res:{uuid.uuid4().hex}",
+            scope_kind=BudgetScopeKind.EPISODE,
+            episode_id=scope["episode_id"],
+            season_id=scope["season_id"],
+            category=BudgetCategory.GPU_GENERATION,
+            queue=QueueName.PRODUCTION,
+            provider="runpod",
+            operation_kind="render.comfy",
+            price=price,
+            ceilings=ExposureCeilings(timeout_ms=60_000, max_units=1),
+            worst_case_micro_usd=1_000_000,
+            expires_at=price.as_of + timedelta(days=90),
+            step_key="step_06",
+        )
+    )
+    return reservation.id
+
+
+def _a3_begin_v3(
+    db, world, job_id: UUID, reservation_id: UUID | None, *, token: str, tx_proxy=None
+):
+    from microdrama.core.provider_ops import begin_v3
+
+    now = world.fakes.clock.now()
+
+    def run(tx):  # noqa: ANN001
+        return begin_v3(
+            tx,
+            provider="runpod" if reservation_id is not None else "llm-gateway",
+            operation_kind="render.comfy" if reservation_id is not None else "llm.subscription",
+            client_token=token,
+            request_hash="e" * 64,
+            job_id=job_id,
+            deadline_at=now,
+            now=now,
+            reservation_id=reservation_id,
+        )
+
+    if tx_proxy is not None:
+        return run(tx_proxy)
+    with db.transaction() as tx:
+        return run(tx)
+
+
+def test_a3_t6_begin_vs_begin_and_rearm_vs_rearm(db, world, a3_spec, a3_bounded) -> None:
+    """§7.6 (N3-5, N3R3-2): two connections begin on one job — exactly one
+    INSERT, the other replays the same client_token row (the 6a advisory
+    serialises them); the same one-writer proof for two concurrent rearms of
+    one NOT_FOUND operation — exactly one rearm commits."""
+    import time
+
+    from microdrama.contracts.cost import ProviderOperationResult
+    from microdrama.contracts.enums import Provenance, ProviderOperationState
+    from microdrama.contracts.errors import InvalidTransition
+    from microdrama.core import provider_ops
+    from microdrama.core.provider_ops import resubmit_allowed_v3
+
+    # LLM shape (unmetered): advisory-serialised, one INSERT + one replay
+    scope = _a3_seed(db, world)
+    enq = _a3_enqueue(db, world, scope, key="race-t6-llm")
+    park = _Park()
+
+    def begin_holding():
+        with db.transaction() as tx:
+            return _a3_begin_v3(
+                db,
+                world,
+                enq.job_id,
+                None,
+                token="race-t6:llm",
+                tx_proxy=_ParkedTx(tx, "INSERT INTO provider_operations", park),
+            )
+
+    first, first_out, first_err = _a3_run(begin_holding)
+    assert park.entered.wait(timeout=15)
+    second, second_out, second_err = _a3_run(
+        lambda: _a3_begin_v3(db, world, enq.job_id, None, token="race-t6:llm")
+    )
+    time.sleep(0.3)  # the second begin parks on the 6a advisory
+    park.release.set()
+    first.join(timeout=15)
+    second.join(timeout=15)
+    assert first_err == [], first_err
+    assert second_err == [], second_err
+    assert first_out[0].operation_id == second_out[0].operation_id  # replay, not a copy
+    with db.transaction(readonly=True) as tx:
+        assert (
+            tx.fetchval("SELECT count(*) FROM provider_operations WHERE job_id = %s", (enq.job_id,))
+            == 1
+        )
+
+    # paid shape: one job + one reservation, same one-writer proof
+    scope2 = _a3_seed(db, world)
+    enq2 = _a3_enqueue(db, world, scope2, key="race-t6-paid")
+    reservation_id = _a3_paid_scaffold(db, world, scope2)
+    park2 = _Park()
+
+    def begin_paid_holding():
+        with db.transaction() as tx:
+            return _a3_begin_v3(
+                db,
+                world,
+                enq2.job_id,
+                reservation_id,
+                token="race-t6:paid",
+                tx_proxy=_ParkedTx(tx, "INSERT INTO provider_operations", park2),
+            )
+
+    first2, first2_out, first2_err = _a3_run(begin_paid_holding)
+    assert park2.entered.wait(timeout=15)
+    second2, second2_out, second2_err = _a3_run(
+        lambda: _a3_begin_v3(db, world, enq2.job_id, reservation_id, token="race-t6:paid")
+    )
+    time.sleep(0.3)
+    park2.release.set()
+    first2.join(timeout=15)
+    second2.join(timeout=15)
+    assert first2_err == [], first2_err
+    assert second2_err == [], second2_err
+    assert first2_out[0].operation_id == second2_out[0].operation_id
+    with db.transaction(readonly=True) as tx:
+        assert (
+            tx.fetchval(
+                "SELECT count(*) FROM provider_operations WHERE job_id = %s", (enq2.job_id,)
+            )
+            == 1
+        )
+
+    # rearm vs rearm on one NOT_FOUND operation: exactly one rearm commits
+    scope3 = _a3_seed(db, world)
+    enq3 = _a3_enqueue(db, world, scope3, key="race-t6-rearm")
+    reservation3 = _a3_paid_scaffold(db, world, scope3)
+    now = world.fakes.clock.now()
+    with db.transaction() as tx:
+        op = _a3_begin_v3(db, world, enq3.job_id, reservation3, token="race-t6:rearm")
+        provider_ops.record_result(
+            tx,
+            op.operation_id,
+            ProviderOperationResult(
+                operation_id=op.operation_id,
+                state=ProviderOperationState.NOT_FOUND,
+                provenance=Provenance.LIVE_PROVIDER,
+            ),
+            now=now,
+        )
+    park3 = _Park()
+
+    def rearm_holding():
+        with db.transaction() as tx:
+            return resubmit_allowed_v3(
+                _ParkedTx(tx, "UPDATE provider_operations", park3), op.operation_id, now=now
+            )
+
+    rearm1, rearm1_out, rearm1_err = _a3_run(rearm_holding)
+    assert park3.entered.wait(timeout=15)
+    rearm2, rearm2_out, rearm2_err = _a3_run(lambda: _a3_rearm(db, world, op.operation_id))
+    time.sleep(0.3)  # the second rearm parks on the 6a advisory
+    park3.release.set()
+    rearm1.join(timeout=15)
+    rearm2.join(timeout=15)
+    assert rearm1_err == [], rearm1_err
+    assert len(rearm2_err) == 1 and isinstance(rearm2_err[0], InvalidTransition), rearm2_err
+    with db.transaction(readonly=True) as tx:
+        row = tx.fetchone(
+            "SELECT state, attempt FROM provider_operations WHERE id = %s", (op.operation_id,)
+        )
+        assert row["state"] == "PENDING_SUBMIT" and row["attempt"] == 2  # exactly one rearm
+
+
+def _a3_rearm(db: Database, world, operation_id: UUID):
+    from microdrama.core.provider_ops import resubmit_allowed_v3
+
+    with db.transaction() as tx:
+        return resubmit_allowed_v3(tx, operation_id, now=world.fakes.clock.now())
+
+
+def test_a3_t7a_paid_begin_and_rearm_vs_release_both_interleavings(
+    db, world, a3_spec, a3_bounded
+) -> None:
+    """§7.7(a) (N3R3-2): the V3 paid begin/rearm paths take #7b AFTER #6, each
+    audited separately, each against a concurrent budget release's #7 chain, in
+    both synchronized interleavings — deadlock-free; whichever wins, the loser
+    sees the committed state and refuses whole. A release is never lost and an
+    ineligible reservation never begins or rearms."""
+    import time
+
+    from microdrama.contracts.errors import Conflict
+
+    # begin, interleaving 1 — release wins: begin parked after the 6a advisories
+    # and the client-token replay check, BEFORE the operation INSERT — an
+    # uncommitted INSERT would pin the reservation row FOR KEY SHARE through the
+    # reservation_id FK and the release could never win. The release sees no
+    # operation, commits RELEASED; begin's INSERT lands, its #7b FOR SHARE then
+    # validates the committed state and refuses — the INSERT rolls back whole.
+    scope = _a3_seed(db, world)
+    enq = _a3_enqueue(db, world, scope, key="race-t7a-b1")
+    reservation = _a3_paid_scaffold(db, world, scope)
+    park = _Park()
+
+    def begin_holding():
+        with db.transaction() as tx:
+            return _a3_begin_v3(
+                db,
+                world,
+                enq.job_id,
+                reservation,
+                token="race-t7a:b1",
+                tx_proxy=_ParkedTx(tx, "AND client_token = %s", park),
+            )
+
+    begin_t, _b_out, begin_err = _a3_run(begin_holding)
+    assert park.entered.wait(timeout=15)
+    rel_t, _r_out, rel_err = _a3_run(lambda: world.budget.release(reservation, reason="race t7a"))
+    rel_t.join(timeout=15)
+    assert rel_err == [], rel_err  # the release committed
+    park.release.set()
+    begin_t.join(timeout=15)
+    assert len(begin_err) == 1 and isinstance(begin_err[0], Conflict), begin_err
+    with db.transaction(readonly=True) as tx:
+        assert (
+            tx.fetchval("SELECT count(*) FROM provider_operations WHERE job_id = %s", (enq.job_id,))
+            == 0
+        )  # rolled back whole
+        assert (
+            tx.fetchval("SELECT state FROM reservations WHERE id = %s", (reservation,))
+            == "RELEASED"
+        )
+
+    # begin, interleaving 2 — begin wins: parked AFTER the #7b validation SHARE
+    # (6a+6c+7b held); the release blocks on the reservation row, then sees the
+    # committed PENDING_SUBMIT operation and refuses — the hold is never lost.
+    scope2 = _a3_seed(db, world)
+    enq2 = _a3_enqueue(db, world, scope2, key="race-t7a-b2")
+    reservation2 = _a3_paid_scaffold(db, world, scope2)
+    park2 = _Park()
+
+    def begin_holding_2():
+        with db.transaction() as tx:
+            return _a3_begin_v3(
+                db,
+                world,
+                enq2.job_id,
+                reservation2,
+                token="race-t7a:b2",
+                tx_proxy=_ParkedTx(tx, "FROM reservations WHERE id = %s FOR SHARE", park2),
+            )
+
+    begin2_t, begin2_out, begin2_err = _a3_run(begin_holding_2)
+    assert park2.entered.wait(timeout=15)
+    rel2_t, _r2_out, rel2_err = _a3_run(
+        lambda: world.budget.release(reservation2, reason="race t7a-2")
+    )
+    time.sleep(0.3)  # the release parks on the reservation row (7b)
+    park2.release.set()
+    begin2_t.join(timeout=15)
+    rel2_t.join(timeout=15)
+    assert begin2_err == [], begin2_err  # the begin committed (#6 -> #7b, eligible)
+    assert len(rel2_err) == 1 and isinstance(rel2_err[0], Conflict), rel2_err
+    with db.transaction(readonly=True) as tx:
+        assert (
+            tx.fetchval("SELECT state FROM reservations WHERE id = %s", (reservation2,)) == "ACTIVE"
+        )
+        assert (
+            tx.fetchval("SELECT state FROM provider_operations WHERE job_id = %s", (enq2.job_id,))
+            == "PENDING_SUBMIT"
+        )
+
+    # rearm, interleaving 1 — release wins: the rearm parked AFTER its operation
+    # UPDATE (before #7b); the release commits; the rearm's #7b validation
+    # refuses and the rearm rolls back whole.
+    scope3 = _a3_seed(db, world)
+    enq3 = _a3_enqueue(db, world, scope3, key="race-t7a-r1")
+    reservation3 = _a3_paid_scaffold(db, world, scope3)
+    now = world.fakes.clock.now()
+    from microdrama.contracts.cost import ProviderOperationResult
+    from microdrama.contracts.enums import Provenance, ProviderOperationState
+    from microdrama.core import provider_ops
+    from microdrama.core.provider_ops import resubmit_allowed_v3
+
+    with db.transaction() as tx:
+        op3 = _a3_begin_v3(db, world, enq3.job_id, reservation3, token="race-t7a:r1")
+        provider_ops.record_result(
+            tx,
+            op3.operation_id,
+            ProviderOperationResult(
+                operation_id=op3.operation_id,
+                state=ProviderOperationState.NOT_FOUND,
+                provenance=Provenance.LIVE_PROVIDER,
+            ),
+            now=now,
+        )
+    park3 = _Park()
+
+    def rearm_holding():
+        with db.transaction() as tx:
+            return resubmit_allowed_v3(
+                _ParkedTx(tx, "UPDATE provider_operations", park3), op3.operation_id, now=now
+            )
+
+    rearm_t, _rm_out, rearm_err = _a3_run(rearm_holding)
+    assert park3.entered.wait(timeout=15)
+    rel3_t, _r3_out, rel3_err = _a3_run(
+        lambda: world.budget.release(reservation3, reason="race t7a-3")
+    )
+    rel3_t.join(timeout=15)
+    assert rel3_err == [], rel3_err
+    park3.release.set()
+    rearm_t.join(timeout=15)
+    assert len(rearm_err) == 1 and isinstance(rearm_err[0], Conflict), rearm_err
+    with db.transaction(readonly=True) as tx:
+        assert (
+            tx.fetchval("SELECT state FROM provider_operations WHERE id = %s", (op3.operation_id,))
+            == "NOT_FOUND"
+        )  # the rearm rolled back whole
+        assert (
+            tx.fetchval("SELECT state FROM reservations WHERE id = %s", (reservation3,))
+            == "RELEASED"
+        )
+
+    # rearm, interleaving 2 — rearm wins: parked after its #7b validation SHARE;
+    # the release then refuses on the committed PENDING_SUBMIT.
+    scope4 = _a3_seed(db, world)
+    enq4 = _a3_enqueue(db, world, scope4, key="race-t7a-r2")
+    reservation4 = _a3_paid_scaffold(db, world, scope4)
+    with db.transaction() as tx:
+        op4 = _a3_begin_v3(db, world, enq4.job_id, reservation4, token="race-t7a:r2")
+        provider_ops.record_result(
+            tx,
+            op4.operation_id,
+            ProviderOperationResult(
+                operation_id=op4.operation_id,
+                state=ProviderOperationState.NOT_FOUND,
+                provenance=Provenance.LIVE_PROVIDER,
+            ),
+            now=now,
+        )
+    park4 = _Park()
+
+    def rearm_holding_2():
+        with db.transaction() as tx:
+            return resubmit_allowed_v3(
+                _ParkedTx(tx, "FROM reservations WHERE id = %s FOR SHARE", park4),
+                op4.operation_id,
+                now=now,
+            )
+
+    rearm4_t, _rm4_out, rearm4_err = _a3_run(rearm_holding_2)
+    assert park4.entered.wait(timeout=15)
+    rel4_t, _r4_out, rel4_err = _a3_run(
+        lambda: world.budget.release(reservation4, reason="race t7a-4")
+    )
+    time.sleep(0.3)
+    park4.release.set()
+    rearm4_t.join(timeout=15)
+    rel4_t.join(timeout=15)
+    assert rearm4_err == [], rearm4_err
+    assert len(rel4_err) == 1 and isinstance(rel4_err[0], Conflict), rel4_err
+    with db.transaction(readonly=True) as tx:
+        assert (
+            tx.fetchval("SELECT state FROM provider_operations WHERE id = %s", (op4.operation_id,))
+            == "PENDING_SUBMIT"
+        )
+        assert (
+            tx.fetchval("SELECT state FROM reservations WHERE id = %s", (reservation4,)) == "ACTIVE"
+        )
+
+
+def test_a3_t7b_paid_rearm_vs_settlement_and_v1_shape(db, world, a3_spec, a3_bounded) -> None:
+    """§7.7(b) (N3R3-2): a committed begin/rearm's operation settles exactly
+    once against a concurrent settlement — both orders deadlock-free, no double
+    settlement, no settle-then-rearm of the same operation. The V1
+    ``provider_ops.begin`` #7→#6 shape stays unchanged for V1 callers (W1)."""
+    import time
+
+    from microdrama.contracts.cost import ProviderOperationResult
+    from microdrama.contracts.enums import Provenance, ProviderOperationState
+    from microdrama.contracts.errors import InvalidTransition
+    from microdrama.core import provider_ops
+    from microdrama.core.provider_ops import resubmit_allowed_v3
+
+    now = world.fakes.clock.now()
+
+    def _result(op_id, state):  # noqa: ANN001
+        return ProviderOperationResult(
+            operation_id=op_id, state=state, provenance=Provenance.LIVE_PROVIDER
+        )
+
+    # settle vs settle on one SUBMITTED operation: exactly one settlement
+    scope = _a3_seed(db, world)
+    enq = _a3_enqueue(db, world, scope, key="race-t7b-s1")
+    reservation = _a3_paid_scaffold(db, world, scope)
+    with db.transaction() as tx:
+        op = _a3_begin_v3(db, world, enq.job_id, reservation, token="race-t7b:s1")
+        provider_ops.record_result(
+            tx,
+            op.operation_id,
+            _result(op.operation_id, ProviderOperationState.SUBMITTED),
+            now=now,
+        )
+    park = _Park()
+
+    def settle_holding():
+        with db.transaction() as tx:
+            provider_ops.record_result(
+                _ParkedTx(tx, "UPDATE provider_operations", park),
+                op.operation_id,
+                _result(op.operation_id, ProviderOperationState.SUCCEEDED),
+                now=now,
+            )
+
+    settle_t, _s_out, settle_err = _a3_run(settle_holding)
+    assert park.entered.wait(timeout=15)
+    settle2_t, _s2_out, settle2_err = _a3_run(lambda: _a3_settle(db, world, op.operation_id))
+    time.sleep(0.3)  # the second settlement parks on the operation row
+    park.release.set()
+    settle_t.join(timeout=15)
+    settle2_t.join(timeout=15)
+    assert settle_err == [], settle_err
+    assert len(settle2_err) == 1, settle2_err  # no double settlement
+    with db.transaction(readonly=True) as tx:
+        assert (
+            tx.fetchval("SELECT state FROM provider_operations WHERE id = %s", (op.operation_id,))
+            == "SUCCEEDED"
+        )
+
+    # rearm vs settlement on one NOT_FOUND operation — both orders deadlock-free,
+    # the operation row serialises them, no settle-then-rearm of the same op:
+    # rearm-committed order — the blocked settlement applies SUCCEEDED to the
+    # committed PENDING_SUBMIT (a legal provider completion, exactly-once: the
+    # state machine validated against the committed state, one terminal row);
+    # settle-committed order — the blocked rearm refuses on SUCCEEDED.
+    scope2 = _a3_seed(db, world)
+    enq2 = _a3_enqueue(db, world, scope2, key="race-t7b-r1")
+    reservation2 = _a3_paid_scaffold(db, world, scope2)
+    with db.transaction() as tx:
+        op2 = _a3_begin_v3(db, world, enq2.job_id, reservation2, token="race-t7b:r1")
+        provider_ops.record_result(
+            tx,
+            op2.operation_id,
+            _result(op2.operation_id, ProviderOperationState.NOT_FOUND),
+            now=now,
+        )
+    park2 = _Park()
+
+    def rearm_holding():
+        with db.transaction() as tx:
+            return resubmit_allowed_v3(
+                _ParkedTx(tx, "UPDATE provider_operations", park2), op2.operation_id, now=now
+            )
+
+    rearm_t, _rm_out, rearm_err = _a3_run(rearm_holding)
+    assert park2.entered.wait(timeout=15)
+    settle3_t, _s3_out, settle3_err = _a3_run(lambda: _a3_settle(db, world, op2.operation_id))
+    time.sleep(0.3)  # the settlement parks on the operation row the rearm holds
+    park2.release.set()
+    rearm_t.join(timeout=15)
+    settle3_t.join(timeout=15)
+    assert rearm_err == [], rearm_err  # the rearm committed (PENDING_SUBMIT)
+    assert settle3_err == [], settle3_err  # SUCCEEDED from PENDING_SUBMIT: legal, once
+    with db.transaction(readonly=True) as tx:
+        row2 = tx.fetchone(
+            "SELECT state, attempt FROM provider_operations WHERE id = %s", (op2.operation_id,)
+        )
+        assert row2["state"] == "SUCCEEDED" and row2["attempt"] == 2  # one rearm, one settle
+    with pytest.raises(InvalidTransition):
+        _a3_rearm(db, world, op2.operation_id)  # terminal: no rearm of the settled row
+
+    # (A settle-committed-then-concurrent-rearm order on ONE row cannot be
+    # constructed: the state machine gives the two writers disjoint legal
+    # pre-states — the rearm is legal only from NOT_FOUND, and every settlement
+    # edge from NOT_FOUND is refused before any write — so "no settle-then-rearm"
+    # holds by construction and is asserted sequentially above.)
+
+    # the V1 begin shape (reservation SHARE before the advisories, W1) is
+    # unchanged for V1 callers; no V3 path takes it (begin_v3 audited above)
+    scope3 = _a3_seed(db, world)
+    enq3 = _a3_enqueue(db, world, scope3, key="race-t7b-v1")
+    reservation3 = _a3_paid_scaffold(db, world, scope3)
+    with db.transaction() as tx:
+        v1_op = provider_ops.begin(
+            tx,
+            provider="runpod",
+            operation_kind="render.comfy",
+            client_token=f"race-t7b:v1:{enq3.job_id}",
+            request_hash="e" * 64,
+            job_id=enq3.job_id,
+            deadline_at=now,
+            now=now,
+            reservation_id=reservation3,
+        )
+        assert v1_op.state is ProviderOperationState.PENDING_SUBMIT
+
+
+def _a3_settle(db: Database, world, operation_id: UUID) -> None:
+    from microdrama.contracts.cost import ProviderOperationResult
+    from microdrama.contracts.enums import Provenance, ProviderOperationState
+    from microdrama.core import provider_ops
+
+    with db.transaction() as tx:
+        provider_ops.record_result(
+            tx,
+            operation_id,
+            ProviderOperationResult(
+                operation_id=operation_id,
+                state=ProviderOperationState.SUCCEEDED,
+                provenance=Provenance.LIVE_PROVIDER,
+            ),
+            now=world.fakes.clock.now(),
+        )
