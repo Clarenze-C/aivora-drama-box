@@ -28,6 +28,7 @@ from microdrama.contracts.enums import (
     PrincipalKind,
     QueueName,
 )
+from microdrama.contracts.errors import SchemaInvalid
 from microdrama.contracts.examples import season_scope
 from microdrama.contracts.infra import Clock, IdGenerator, ObjectStore
 from microdrama.contracts.season import ManagementPolicy
@@ -193,30 +194,68 @@ class PipelineWorld:
             policy=policy,
         )
 
-    def runtime_for(self, deployment: WorkerDeployment) -> WorkerRuntime:
-        """A worker runtime over an integrator-built deployment."""
-        return WorkerRuntime(self.jobs, self.db, self.fakes.clock, deployment)
+    def runtime_for(
+        self,
+        deployment: WorkerDeployment,
+        *,
+        incarnation: str | None = None,
+        name_lock: object | None = None,
+    ) -> WorkerRuntime:
+        """A worker runtime over an integrator-built deployment.
 
-    def runtime(self, handlers, *, name: str = "pipeline-worker") -> WorkerRuntime:
+        A3 §5.1: an ``incarnation`` token and the process's ``name_lock`` wire
+        the per-queue worker's identity fence into every lease the runtime
+        takes; both default to None (V1 compositions lease under the bare name).
+        """
+        return WorkerRuntime(
+            self.jobs,
+            self.db,
+            self.fakes.clock,
+            deployment,
+            incarnation=incarnation,
+            name_lock=name_lock,
+        )
+
+    def runtime(
+        self,
+        handlers,
+        *,
+        name: str = "pipeline-worker",
+        queues: tuple[QueueName, ...] | None = None,
+        incarnation: str | None = None,
+        name_lock: object | None = None,
+    ) -> WorkerRuntime:
         """The composed worker runtime: one reserved slot per queue (T028 semantics).
 
         Provider-bound job types carry shared-bucket bindings (F04): the
-        limiter is enforced, not decorative.
+        limiter is enforced, not decorative. ``queues`` filters the composed
+        reservation to the chosen queues (A3 §5.1 per-queue workers, in the
+        caller's order); None keeps all three in declaration order — today's
+        behaviour.
         """
         from .deployments import lane_bindings
 
+        composed = (
+            QueueSlots(QueueName.PRODUCTION, 1),
+            QueueSlots(QueueName.PUBLICATION, 1),
+            QueueSlots(QueueName.COMMUNITY, 2),
+        )
+        if queues is None:
+            slots = composed
+        else:
+            chosen = list(queues)
+            slots = tuple(slot for slot in composed if slot.queue in chosen)
+            if len(slots) != len(set(chosen)):
+                missing = sorted(set(chosen) - {slot.queue for slot in slots})
+                raise SchemaInvalid("queues must name composed queues once each", unknown=missing)
         deployment = WorkerDeployment(
             name=name,
-            slots=(
-                QueueSlots(QueueName.PRODUCTION, 1),
-                QueueSlots(QueueName.PUBLICATION, 1),
-                QueueSlots(QueueName.COMMUNITY, 2),
-            ),
+            slots=slots,
             handlers=handlers,
             limiter=self.limiter,
             bindings=lane_bindings(self),
         )
-        return WorkerRuntime(self.jobs, self.db, self.fakes.clock, deployment)
+        return self.runtime_for(deployment, incarnation=incarnation, name_lock=name_lock)
 
 
 def _bytes_for_sha(world_store: ObjectStore, db: Database):

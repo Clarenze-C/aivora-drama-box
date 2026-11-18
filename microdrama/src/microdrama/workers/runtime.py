@@ -40,6 +40,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
+from typing import Any
 from uuid import UUID
 
 from microdrama.contracts.enums import JobStatus, QueueName
@@ -65,6 +66,7 @@ from microdrama.core.jobs import (
 )
 from microdrama.core.v3_tracks import ScopeCancelled, StaleContentRevision
 from microdrama.persistence.db import Database
+from microdrama.workers.name_lock import lease_identity
 
 # Job types whose paid GPU work makes episodes mutually exclusive initially.
 GPU_EXCLUSIVE_TYPES: frozenset[str] = frozenset({"render.shot"})
@@ -166,7 +168,15 @@ class CycleReport:
 
 
 class WorkerRuntime:
-    """Claim→throttle→execute→finish for one deployment."""
+    """Claim→throttle→execute→finish for one deployment.
+
+    A3 §5.1 (N3R3-3): a deployment may carry an ``incarnation`` token and the
+    process's ``name_lock``. The token makes every lease identity
+    process-unique (``<name>#<token>``), so a disconnected old process can
+    never act on its same-name replacement's leases; the name lock is checked
+    before every new claim and every guarded write, and a lost check raises
+    ``WorkerOwnershipLost`` — the worker exits rather than run unowned.
+    """
 
     def __init__(
         self,
@@ -174,11 +184,23 @@ class WorkerRuntime:
         db: Database,
         clock: Clock,
         deployment: WorkerDeployment,
+        *,
+        incarnation: str | None = None,
+        name_lock: Any | None = None,
     ) -> None:
         self._jobs = jobs
         self._db = db
         self._clock = clock
         self._deployment = deployment
+        self._lease_identity = lease_identity(deployment.name, incarnation)
+        self._name_lock = name_lock
+
+    # --- ownership (A3 §5.1, N3R3-3) ----------------------------------------------------
+
+    def _check_ownership(self) -> None:
+        """Stop before any new claim or guarded write once the name is lost."""
+        if self._name_lock is not None:
+            self._name_lock.check()
 
     # --- cycles -------------------------------------------------------------------------
 
@@ -195,9 +217,10 @@ class WorkerRuntime:
         for slot in self._deployment.slots:
             served = 0
             for _ in range(slot.slots):
+                self._check_ownership()
                 job = self._jobs.claim(
                     slot.queue,
-                    worker_id=self._deployment.name,
+                    worker_id=self._lease_identity,
                     lease_ms=self._deployment.lease_ms,
                     now=instant,
                 )
@@ -234,9 +257,10 @@ class WorkerRuntime:
                 # RETRY_WAIT without restoring the attempt would let healthy
                 # work silently exhaust its attempt allowance on quota waits
                 # (build-review F04).
+                self._check_ownership()
                 self._jobs.defer(
                     job.id,
-                    worker_id=self._deployment.name,
+                    worker_id=self._lease_identity,
                     retry_after_ms=defer.retry_after_ms,
                     now=now,
                 )
@@ -257,7 +281,7 @@ class WorkerRuntime:
                 detail=f"deployment {self._deployment.name} has no handler for {job.job_type}",
             )
         else:
-            context = self._jobs.context(job, self._deployment.name)
+            context = self._jobs.context(job, self._lease_identity)
             try:
                 outcome = handler(context)
             # A0 §5.2: signals are translated before generic exception handling —
@@ -293,9 +317,10 @@ class WorkerRuntime:
                 # window; the submit/collect seam closed it) rejected this dispatch —
                 # the job finishes CANCELLED with the fence's own error code, never
                 # a generic Failed.
+                self._check_ownership()
                 self._jobs.finish_admission_cancelled(
                     job.id,
-                    worker_id=self._deployment.name,
+                    worker_id=self._lease_identity,
                     error_code=(
                         "STALE_CONTENT"
                         if isinstance(error, StaleContentRevision)
@@ -312,9 +337,10 @@ class WorkerRuntime:
         if isinstance(outcome, Deferred):
             # A0 §5.2: a deferral is handled before ordinary completion — it never
             # reaches finish(), whose in-flight rules would quarantine instead.
+            self._check_ownership()
             self._jobs.defer(
                 job.id,
-                worker_id=self._deployment.name,
+                worker_id=self._lease_identity,
                 retry_after_ms=outcome.retry_after_ms,
                 now=now,
                 reason=outcome.reason,
@@ -379,7 +405,8 @@ class WorkerRuntime:
         return other is not None
 
     def _finish(self, job: Job, outcome: JobOutcome, *, now: datetime) -> None:
-        self._jobs.finish(job.id, worker_id=self._deployment.name, outcome=outcome, now=now)
+        self._check_ownership()
+        self._jobs.finish(job.id, worker_id=self._lease_identity, outcome=outcome, now=now)
 
 
 # --- helper handlers for deployments ----------------------------------------------------

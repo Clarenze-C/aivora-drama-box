@@ -9,6 +9,17 @@ scheduling drains) and keeps stale jobs honest without any provider traffic.
 
 ``--once``: drain until idle, sweep the janitor once, print a JSON report and
 exit (the drill/cron shape). ``--janitor-only``: one sweep and exit.
+
+A3 §5.1 per-queue workers: ``--queues`` restricts the composed deployment to
+the chosen queues (CSV of ``production``/``publication``/``community``; an
+unknown name exits 2) and ``--name`` names the process (default
+``worker-<queues joined by '+'>``). With either flag the process takes the
+session-level name lock on a dedicated connection and leases under
+``<name>#<incarnation>``: a duplicate name exits 2, and a lost name (the lock
+connection dropped under a blocked handler) makes the worker exit non-zero
+before any new claim or guarded write rather than run unowned. Without either
+flag the entry point is byte-identical to the pre-A3 staging worker
+(``staging-worker``, no lock, no incarnation).
 """
 
 from __future__ import annotations
@@ -22,7 +33,7 @@ import time
 from datetime import UTC, datetime
 
 from microdrama.config import Settings
-from microdrama.contracts.enums import ExecutionMode
+from microdrama.contracts.enums import ExecutionMode, QueueName
 
 _STOP = False
 
@@ -33,25 +44,67 @@ def _handle_term(_signum, _frame) -> None:
 
 
 def _world(settings: Settings, dsn: str):
+    """The composed world — or, when the guarded test seam is set, the test
+    factory's (world, db, handlers) (A3 §5.1 N3-10: honoured only under
+    OFFLINE_MOCK, which the caller has already enforced; production never
+    reads it, and the factory registers no production handler)."""
     from microdrama.core.clock import SystemClock, UuidIds
     from microdrama.persistence import Database, migrate
     from microdrama.pipeline.world import build_pipeline_world
+
+    factory_ref = os.environ.get("MICRODRAMA_TEST_WORKER_WORLD")
+    if factory_ref:
+        import importlib
+
+        module, _, attr = factory_ref.partition(":")
+        factory = getattr(importlib.import_module(module), attr)
+        return factory(settings, dsn)
 
     if os.environ.get("MICRODRAMA_SKIP_MIGRATE") != "1":
         migrate(dsn)
     db = Database(dsn, min_size=1, max_size=4).open()
     world = build_pipeline_world(settings, db, clock=SystemClock(), ids=UuidIds())
-    return world, db
+    return world, db, None
 
 
-def _report(world, cycles: int, sweeps: int) -> dict:
+def _report(world, cycles: int, sweeps: int, worker_name: str = "staging-worker") -> dict:
     return {
-        "worker": "staging-worker",
+        "worker": worker_name,
         "cycles": cycles,
         "janitor_sweeps": sweeps,
         "at": datetime.now(UTC).isoformat(),
         "mode": world.settings.execution_mode.value,
     }
+
+
+def _parse_queues(raw: str | None) -> tuple[QueueName, ...] | None:
+    """CSV → validated queue names in the caller's order; None keeps all three.
+
+    An unknown name is a usage error: print it and exit 2.
+    """
+    if raw is None:
+        return None
+    queues: list[QueueName] = []
+    for token in raw.split(","):
+        name = token.strip()
+        if not name:
+            continue
+        try:
+            queues.append(QueueName(name))
+        except ValueError:
+            print(
+                f"unknown queue {name!r}; --queues accepts only "
+                f"{', '.join(q.value for q in QueueName)}",
+                file=sys.stderr,
+            )
+            raise SystemExit(2) from None
+    if not queues:
+        print("--queues needs at least one queue name", file=sys.stderr)
+        raise SystemExit(2)
+    if len(set(queues)) != len(queues):
+        print("--queues names a queue twice", file=sys.stderr)
+        raise SystemExit(2)
+    return tuple(queues)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -60,7 +113,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--janitor-only", action="store_true", help="one janitor sweep, exit")
     parser.add_argument("--idle-sleep", type=float, default=2.0)
     parser.add_argument("--janitor-every", type=int, default=25, help="sweep every N cycles")
+    parser.add_argument(
+        "--queues",
+        help="serve only these queues (CSV of production,publication,community)",
+    )
+    parser.add_argument("--name", help="worker name (default worker-<queues joined by '+'>)")
     args = parser.parse_args(argv)
+    queues = _parse_queues(args.queues)
 
     dsn = os.environ.get("MICRODRAMA_DATABASE_URL")
     if not dsn:
@@ -71,11 +130,47 @@ def main(argv: list[str] | None = None) -> int:
         print("staging worker runs the OFFLINE_MOCK composition only", file=sys.stderr)
         return 2
 
-    world, db = _world(settings, dsn)
-    try:
-        from microdrama.pipeline.handlers import build_handlers
+    # A3 §5.1: the per-queue identity — name lock + incarnation — activates only
+    # when a flag is passed; the no-flag entry point stays byte-identical.
+    worker_name = "staging-worker"
+    incarnation = None
+    name_lock = None
+    if args.queues is not None or args.name is not None:
+        from microdrama.workers.name_lock import (
+            WorkerNameHeld,
+            WorkerNameLock,
+            mint_incarnation,
+        )
 
-        runtime = world.runtime(build_handlers(world), name="staging-worker")
+        if args.name is not None:
+            worker_name = args.name
+        else:
+            joined = "+".join(q.value for q in (queues or ()))
+            worker_name = f"worker-{joined}" if joined else "worker-all"
+        incarnation = mint_incarnation()
+        try:
+            name_lock = WorkerNameLock.acquire(dsn, worker_name)
+        except WorkerNameHeld as held:
+            print(str(held), file=sys.stderr)
+            return 2
+
+    world, db, test_handlers = _world(settings, dsn)
+    try:
+        from microdrama.workers.name_lock import WorkerOwnershipLost
+
+        if test_handlers is not None:
+            handlers = test_handlers
+        else:
+            from microdrama.pipeline.handlers import build_handlers
+
+            handlers = build_handlers(world)
+        runtime = world.runtime(
+            handlers,
+            name=worker_name,
+            queues=queues,
+            incarnation=incarnation,
+            name_lock=name_lock,
+        )
         janitor = world.workers_janitor
 
         def sweep() -> dict:
@@ -89,29 +184,40 @@ def main(argv: list[str] | None = None) -> int:
         signal.signal(signal.SIGINT, _handle_term)
         cycles = 0
         sweeps = 0
-        while not _STOP:
-            cycle = runtime.run_cycle()
-            cycles += 1
-            if cycles % args.janitor_every == 0:
-                print(json.dumps({"janitor": sweep()}, default=str))
-                sweeps += 1
-            all_idle = len(cycle.idle_queues) == len(runtime._deployment.slots)  # noqa: SLF001
-            if args.once:
+        try:
+            while not _STOP:
+                cycle = runtime.run_cycle()
+                cycles += 1
+                if cycles % args.janitor_every == 0:
+                    print(json.dumps({"janitor": sweep()}, default=str))
+                    sweeps += 1
+                all_idle = len(cycle.idle_queues) == len(runtime._deployment.slots)  # noqa: SLF001
+                if args.once:
+                    if all_idle:
+                        break
+                    continue
                 if all_idle:
-                    break
-                continue
-            if all_idle:
-                time.sleep(args.idle_sleep)
+                    time.sleep(args.idle_sleep)
+        except WorkerOwnershipLost as lost:
+            # Never run unowned: the name was lost under this process, so stop
+            # before any further claim or guarded write (A3 §5.1, N3R3-3).
+            print(f"worker {worker_name!r} lost its name lock: {lost}", file=sys.stderr)
+            return 3
         if args.once:
             final = sweep()
             sweeps += 1
             print(
-                json.dumps({**_report(world, cycles, sweeps), "last_janitor": final}, default=str)
+                json.dumps(
+                    {**_report(world, cycles, sweeps, worker_name), "last_janitor": final},
+                    default=str,
+                )
             )
         else:
-            print(json.dumps(_report(world, cycles, sweeps), default=str))
+            print(json.dumps(_report(world, cycles, sweeps, worker_name), default=str))
         return 0
     finally:
+        if name_lock is not None:
+            name_lock.close()
         db.close()
 
 
