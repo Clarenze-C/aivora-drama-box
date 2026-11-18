@@ -22,6 +22,7 @@ from microdrama.contracts.errors import Conflict, NotFound, SchemaInvalid
 from microdrama.contracts.hashing import canonical_hash
 from microdrama.contracts.release import PostMetadata
 from microdrama.contracts.v2 import ApprovedSlotMetadata, ReleaseApprovalManifest
+from microdrama.core import v3_amendments
 from microdrama.core.workflow import require_workflow
 from microdrama.persistence.db import Tx, insert_row, update_with_revision
 from microdrama.publishing.slots import POST_NAMESPACE
@@ -41,6 +42,27 @@ SUBSTANTIVE_FIELDS = (
 def initial_metadata_version_id(dedupe_key: str) -> UUID:
     """Deterministic id of a post's version-1 metadata row (the command names it first)."""
     return uuid5(POST_NAMESPACE, f"metadata-v1:{dedupe_key}")
+
+
+def approved_manifest_event(tx: Tx, *, approval_event_id: UUID, episode_id: UUID) -> dict | None:
+    """The episode's APPROVE approval event carrying a release manifest hash, or None.
+
+    A4 §2.1 rows 3–4: the ONE authority fetch shared by publishing admission
+    (``PublishingService._validate_and_begin``) and the live binding
+    (``approved_live_binding``). A superseded approval answers None — the caller's
+    existing "no authority" refusal fires — and a V1 approval, which can never be
+    superseded (0036's guard), keeps exactly today's answer.
+    """
+    row = tx.fetchone(
+        "SELECT release_manifest_hash FROM approval_events WHERE id = %s "
+        "AND entity_type = 'episode' AND entity_id = %s AND action = 'APPROVE'",
+        (approval_event_id, episode_id),
+    )
+    if row is None:
+        return None
+    if not v3_amendments.approval_is_effective(tx, approval_event_id):
+        return None
+    return dict(row)
 
 
 def metadata_hash(metadata: PostMetadata) -> str:
@@ -176,10 +198,8 @@ def approved_live_binding(
 ) -> tuple[ReleaseApprovalManifest, ApprovedSlotMetadata]:
     """Load exact V2 approval and current canonical metadata for a live slot."""
     require_workflow(tx, episode_id=post["episode_id"], expected="v1")  # A1 §7 live binding
-    event = tx.fetchone(
-        "SELECT release_manifest_hash FROM approval_events WHERE id = %s "
-        "AND entity_type = 'episode' AND entity_id = %s AND action = 'APPROVE'",
-        (approval_event_id, post["episode_id"]),
+    event = approved_manifest_event(
+        tx, approval_event_id=approval_event_id, episode_id=post["episode_id"]
     )
     if event is None or event["release_manifest_hash"] is None:
         raise Conflict("V1-only approval has no V2 live metadata authority")

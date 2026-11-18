@@ -49,6 +49,7 @@ from microdrama.contracts.states import (
     SEASON_TRANSITIONS,
     TERMINAL_OUTCOMES,
 )
+from microdrama.core import v3_amendments
 from microdrama.core.auth import require_human_owner, require_state_actor
 from microdrama.core.events import append_event
 from microdrama.core.hooks import TransitionGuard
@@ -119,6 +120,14 @@ def _require_gate_approval(
         raise Unauthorized(
             "approval event does not authorise this transition",
             approval_event_id=str(approval_event_id),
+        )
+    # A4 §2.1 row 1: a superseded approval is not authority. V1 approvals can never
+    # be superseded (0036's guard), so this predicate is True on every V1 path.
+    if not v3_amendments.approval_is_effective(tx, approval_event_id):
+        raise Unauthorized(
+            "approval event does not authorise this transition",
+            approval_event_id=str(approval_event_id),
+            superseded=True,
         )
     if row["expected_revision"] != expected_revision:
         raise StaleRevision(

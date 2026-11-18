@@ -45,6 +45,7 @@ from uuid import UUID
 from microdrama.contracts.catalog import EpisodeQualification, QualificationResult
 from microdrama.contracts.enums import EpisodeState, Provenance, QualificationStatus
 from microdrama.contracts.infra import Clock, IdGenerator
+from microdrama.core import v3_amendments
 from microdrama.core.workflow import require_workflow
 from microdrama.persistence.db import Database, Tx, insert_row, jsonb
 
@@ -128,9 +129,16 @@ def _episode_facts(tx: Tx, season_id: UUID) -> list[EpisodeFacts]:
             (row["id"],),
         )
         approval = tx.fetchone(
-            "SELECT id FROM release_packages WHERE episode_id = %s AND status = 'APPROVED' "
-            "AND approval_event_id IS NOT NULL",
+            "SELECT id, approval_event_id FROM release_packages WHERE episode_id = %s "
+            "AND status = 'APPROVED' AND approval_event_id IS NOT NULL",
             (row["id"],),
+        )
+        # A4 §2.1 row 7: the window's approval evidence must still be authority — a
+        # superseded package approval fails the window ("no approved package bound to
+        # an approval event" is the visible reason). V1 approvals are never
+        # superseded, so today's facts are unchanged.
+        approval_bound = approval is not None and v3_amendments.approval_is_effective(
+            tx, approval["approval_event_id"]
         )
         facts.append(
             EpisodeFacts(
@@ -147,7 +155,7 @@ def _episode_facts(tx: Tx, season_id: UUID) -> list[EpisodeFacts]:
                 required_slots_verified=(
                     slots is not None and slots["total"] > 0 and slots["verified"] == slots["total"]
                 ),
-                approval_bound=approval is not None,
+                approval_bound=approval_bound,
             )
         )
     return facts

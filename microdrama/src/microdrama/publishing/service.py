@@ -410,10 +410,10 @@ class PublishingService:
                 )
             ):
                 raise PolicyDenied("V1-only approval cannot authorize a live publication")
-            event = tx.fetchone(
-                "SELECT release_manifest_hash FROM approval_events WHERE id = %s "
-                "AND entity_id = %s AND action = 'APPROVE'",
-                (row["approval_event_id"], row["episode_id"]),
+            event = meta.approved_manifest_event(
+                tx,
+                approval_event_id=row["approval_event_id"],
+                episode_id=row["episode_id"],
             )
             if event is None or event["release_manifest_hash"] != command.release_manifest_sha256:
                 raise PolicyDenied(

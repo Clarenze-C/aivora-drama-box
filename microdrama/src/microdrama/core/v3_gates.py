@@ -31,6 +31,7 @@ from microdrama.contracts.errors import (
 from microdrama.contracts.hashing import canonical_hash
 from microdrama.contracts.principals import Principal
 from microdrama.contracts.v3 import RevisionNoteTarget, V3DecisionCommand
+from microdrama.core import v3_amendments
 from microdrama.core.auth import require_human_owner
 from microdrama.core.events import append_event
 from microdrama.core.idempotency import CommandResult, IdempotencyService
@@ -712,6 +713,14 @@ def v3_require_gate_approval(
         raise GateNotReady(
             f"the {gate.value} gate's latest decision did not approve; a REJECT or "
             "REVISE never authorises this transition"
+        )
+    # A4 §2.1 row 2: a superseded APPROVE is no authority either — the explicit
+    # check beside the r+1/fence arithmetic, so supersession never depends on the
+    # fence having moved (spec §7.2: the reader, not the bump, ends authority).
+    if not v3_amendments.approval_is_effective(tx, approval["id"]):
+        raise GateNotReady(
+            f"the {gate.value} approval was superseded by an amendment; a fresh "
+            "activation must be decided before this edge opens"
         )
 
     activation = _activation_row(tx, latest["activation_id"])

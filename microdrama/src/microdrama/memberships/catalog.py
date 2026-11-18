@@ -46,6 +46,7 @@ from microdrama.contracts.hashing import sha256_hex
 from microdrama.contracts.infra import Clock, IdGenerator
 from microdrama.contracts.primitives import ScheduleInstant, ShortText
 from microdrama.contracts.providers import MembershipProvider
+from microdrama.core import v3_amendments
 from microdrama.core.events import append_event
 from microdrama.core.workflow import require_workflow
 from microdrama.persistence.db import Database, Tx, insert_row, jsonb
@@ -435,6 +436,15 @@ class MembershipCatalogService:
                 approval_event_id=str(approval_event_id),
                 gate_type=row["gate_type"],
                 entity_id=str(row["entity_id"]),
+            )
+        # A4 §2.1 row 5: a superseded approval is not early-access authority. V1
+        # approvals can never be superseded (0036's guard) — unchanged for V1.
+        if not v3_amendments.approval_is_effective(tx, approval_event_id):
+            raise PolicyDenied(
+                "cannot sell early access: the approving Gate 2 decision was superseded "
+                "by an amendment",
+                approval_event_id=str(approval_event_id),
+                superseded=True,
             )
 
     def _announced_free_release(self, tx: Tx, episode_id: UUID) -> ScheduleInstant | None:

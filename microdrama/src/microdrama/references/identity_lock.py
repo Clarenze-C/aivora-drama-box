@@ -40,6 +40,7 @@ from microdrama.contracts.enums import (
 from microdrama.contracts.errors import Conflict, NotFound, SchemaInvalid, StaleRevision
 from microdrama.contracts.principals import Principal
 from microdrama.contracts.season import ApprovalCommand, IdentityLock, LockedAsset
+from microdrama.core import v3_amendments
 from microdrama.core.events import append_event
 from microdrama.core.workflow import require_workflow, season_workflow_version
 from microdrama.persistence.db import Tx, insert_row, jsonb, update_with_revision
@@ -288,10 +289,18 @@ class IdentityLocks:
         if season_workflow_version(tx, season_id=season_id) is None:
             return None
         require_workflow(tx, season_id=season_id, expected="v1")  # A1 §7 lock authority
-        return tx.fetchone(
+        row = tx.fetchone(
             "SELECT * FROM identity_locks WHERE season_id = %s ORDER BY version DESC LIMIT 1",
             (season_id,),
         )
+        if row is None:
+            return None
+        # A4 §2.1 row 8: a lock whose minting Gate 2 approval was superseded is not
+        # current authority — the caller's existing "no lock" branch decides, exactly
+        # like a lockless season. V1 approvals are never superseded.
+        if not v3_amendments.approval_is_effective(tx, row["approval_event_id"]):
+            return None
+        return row
 
     @staticmethod
     def members(tx: Tx, lock_id: UUID) -> list[dict[str, Any]]:

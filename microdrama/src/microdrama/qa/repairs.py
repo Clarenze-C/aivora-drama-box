@@ -86,6 +86,7 @@ from microdrama.contracts.primitives import (
 from microdrama.contracts.principals import Principal
 from microdrama.contracts.qa import QAFinding, RepairPlan, RepairStep
 from microdrama.contracts.season import Script
+from microdrama.core import v3_amendments
 from microdrama.core.events import append_event
 from microdrama.core.jobs import JobService
 from microdrama.core.state_machine import transition_episode
@@ -526,6 +527,15 @@ class RepairService:
                 raise Conflict(
                     "repair planning consumes a Gate 2 REVISE decision for this episode",
                     approval_event_id=str(approval_event_id),
+                )
+            # A4 §2.1 row 6: a superseded REVISE never plans — re-plan from the
+            # scope's current authority. V1 approvals can never be superseded.
+            if not v3_amendments.approval_is_effective(tx, approval_event_id):
+                raise Conflict(
+                    "the REVISE decision was superseded by an amendment; re-plan from "
+                    "the current decision",
+                    approval_event_id=str(approval_event_id),
+                    superseded=True,
                 )
             feedback = tx.fetchall(
                 "SELECT * FROM feedback_events WHERE approval_event_id = %s ORDER BY id",
