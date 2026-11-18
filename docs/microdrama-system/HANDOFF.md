@@ -276,8 +276,12 @@ Everything below this section is history. This section is the live state.
           `ops.llm_route_paused`/`resumed` (OG-5/OG-6).
         - The D spec pins ED5 and ED7.
         - The B/C fix briefs take the OF-3 carrier exclusions and C3's GD5.
-    - **Cards to file:** `sfx_fill` after P1 (OE-11); G's throughput row from the first two
-      production weeks (OG-15).
+    - **Cards filed 18 Nov (Mission Control #409–#427):**
+      - #409–#411: spec deferrals (OE-11, OG-15, OE-13).
+      - #412–#420: A3R-7..A3R-15.
+      - #421–#423: the A3 fix check's test cards and the AT-8 flake.
+      - #424–#426: the A2 carry-overs.
+      - #427: the stray `docs/microdrama-system/v3/workflow/` files.
     - **Next:**
       1. **Done 23:00Z: Opus verified V1-LOCKFIX and the residuals at `3b5cb33`: 61 passed.**
          - The set: the K1/K1b/K2/K3 races, the tracer units, `test_lock_order.py`, A2R-15's six
