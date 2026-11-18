@@ -457,8 +457,11 @@ has V4.
   - **all caption cues come from accepted native speech**;
   - no synthesised replacement dialogue, and no duplicated ambience.
 - **Recap:** ≤10 s, bound to the preceding approved episode version; rebuilt if that version changes.
-- **CTA (V3R-6):** resolved from the calendar revision it records a dependency on: the next air time, a
-  confirmed continuation, or a finale follow message. It never promises an unapproved extension.
+- **CTA (V3R-6):** a **date-free end card** (operator, 18 Nov 2026 — Opus review of phase E, OE-5):
+  a next-episode message, a
+  confirmed continuation, or a finale follow message. It never promises an unapproved extension, and
+  it carries no date — air times live only in the release metadata CTA (§4.8), which rebuilds
+  deterministically on a calendar revision.
 - **Transitions:** fade/xfade in both exporters with a synchronised timeline.
 - **Music (V3C-20):** a Drama-owned YuE2 job:
   - a pinned instrumental recipe;
@@ -974,7 +977,7 @@ The proposed thresholds below are confirmed or adjusted by the operator from P1/
 | Open CRITICAL continuity findings at approval | 0 |
 | Gate 2 human ratings: Thai delivery, lipsync, voice consistency | "acceptable" or better on ≥90% of shots |
 | Mixed-emotion shots | ≥80% read correctly (§6) |
-| Throughput | ≥ the §9.4 SLO at cost ≤ cap |
+| Throughput | ≥ the §9.4 SLO at cost ≤ cap — **at pilot close recorded UNMEASURED (operator, 18 Nov 2026, OG-15): four pilot episodes cannot fill the 7-day rolling window; a Mission Control card reads this row from the first two production weeks** |
 
 ---
 
