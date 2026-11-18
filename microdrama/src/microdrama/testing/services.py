@@ -10,6 +10,9 @@ transaction isolation behave exactly as in production. Only durability knobs
 (``fsync``/``synchronous_commit``/``full_page_writes``) are relaxed for speed;
 they do not change locking or visibility semantics.
 
+Auto-created clusters carry an owner record plus a detached guard process that stops and removes
+the cluster if the owning test process dies uncleanly; the next ``start()`` reaps stale clusters.
+
 ``initdb`` refuses to run as root; when the current user is root the server
 commands run as the ``postgres`` OS account via ``runuser``.
 
@@ -68,6 +71,129 @@ def _as_pg_user(cmd: list[str]) -> list[str]:
     return cmd
 
 
+_GUARD_MARKER = "microdrama-ephemeral-pg-guard"
+
+# Source for the detached guard process (``python -c``): argv[1] is _GUARD_MARKER
+# (so /proc/<pid>/cmdline scans can find it), argv[2:8] are data_dir, root, the
+# owner pid, the owner's /proc start time, keep ("0"/"1") and the pg bindir.
+# Every 2s: postmaster.pid gone -> a normal stop() ran, exit; owner pid dead or
+# reused -> stop the server immediately and, unless keep, delete the cluster.
+# It must never raise out and never write anything: exit 0, always.
+_GUARD_SRC = """\
+import os
+import shutil
+import subprocess
+import sys
+import time
+
+
+def _start_ticks(pid):
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as fh:
+            raw = fh.read().decode("ascii", "replace")
+        return int(raw.rsplit(")", 1)[1].split()[19])  # field 22: starttime
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def _watch(data_dir, root, pid, start_ticks, keep, bindir):
+    for _ in range(10000):  # ~5.5h of 2s checks; then give up quietly
+        time.sleep(2.0)
+        try:
+            if not os.path.exists(os.path.join(data_dir, "postmaster.pid")):
+                return 0  # a normal stop() ran
+            now = _start_ticks(int(pid))
+            if now is not None and now == int(start_ticks):
+                continue  # the owner process is still alive
+            cmd = [
+                os.path.join(bindir, "pg_ctl"),
+                "-D",
+                data_dir,
+                "-m",
+                "immediate",
+                "-w",
+                "-t",
+                "30",
+                "stop",
+            ]
+            if os.geteuid() == 0:
+                cmd = ["runuser", "-u", "postgres", "--", *cmd]
+            subprocess.run(cmd, check=False, capture_output=True)
+            if keep != "1":
+                shutil.rmtree(root, ignore_errors=True)
+            return 0
+        except Exception:
+            continue  # a transient error must not leave the cluster unguarded
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        _watch(*sys.argv[2:8])
+    except BaseException:
+        pass
+    sys.exit(0)
+"""
+
+
+def _proc_start_ticks(pid: int) -> int | None:
+    """Field 22 of ``/proc/<pid>/stat`` (start time in clock ticks), or None if gone."""
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_bytes().decode("ascii", "replace")
+        return int(stat.rsplit(")", 1)[1].split()[19])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def _owner_is_alive(record: dict[str, object]) -> bool:
+    """True when the recorded pid is running AND is the same process (start matches)."""
+    try:
+        pid = int(record["pid"])
+        start = int(record["start"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    return _proc_start_ticks(pid) == start
+
+
+def _reap_stale_clusters(bindir: Path) -> None:
+    """Stop and delete leftover auto-created clusters whose owner process is gone.
+
+    Only directories carrying an ``owner.json`` are considered - pre-fix dirs and
+    foreign clusters are skipped - and a live owner's cluster is never touched.
+    Per-directory errors are swallowed: the reaper must not break ``start()``.
+    """
+    for root in Path(tempfile.gettempdir()).glob("microdrama-pg-*"):
+        try:
+            owner_path = root / "owner.json"
+            if not owner_path.is_file():
+                continue
+            record = json.loads(owner_path.read_text())
+            if not isinstance(record, dict) or _owner_is_alive(record):
+                continue
+            data_dir = root / "data"
+            if (data_dir / "postmaster.pid").exists():
+                subprocess.run(
+                    _as_pg_user(
+                        [
+                            str(bindir / "pg_ctl"),
+                            "-D",
+                            str(data_dir),
+                            "-m",
+                            "immediate",
+                            "-w",
+                            "-t",
+                            "30",
+                            "stop",
+                        ]
+                    ),
+                    check=False,
+                    capture_output=True,
+                )
+            shutil.rmtree(root, ignore_errors=True)
+        except Exception:
+            continue
+
+
 def postgres_server_opts(*, durable: bool = False) -> str:
     """The pg_ctl server options string for a cluster.
 
@@ -94,6 +220,7 @@ class EphemeralPostgres:
     root: Path | None = None
     keep: bool = False
     durable: bool = False
+    guard: bool = True
     _started: bool = False
 
     @property
@@ -107,7 +234,10 @@ class EphemeralPostgres:
 
     def start(self) -> str:
         bindir = find_pg_bindir()
-        if self.root is None:
+        auto_root = self.root is None
+        if auto_root:
+            # Stale reaper: clean up clusters abandoned by killed owners first.
+            _reap_stale_clusters(bindir)
             self.root = Path(tempfile.mkdtemp(prefix="microdrama-pg-"))
         self.root.mkdir(parents=True, exist_ok=True)
         if os.geteuid() == 0:
@@ -155,7 +285,44 @@ class EphemeralPostgres:
             capture_output=True,
         )
         self._started = True
+        if auto_root and self.guard and not self.durable:
+            start_ticks = _proc_start_ticks(os.getpid())
+            if start_ticks is not None:
+                self._write_owner_record(start_ticks)
+                self._spawn_guard(bindir, start_ticks)
         return self.dsn
+
+    def _write_owner_record(self, start_ticks: int) -> None:
+        """Mark this process as the cluster owner, for the stale reaper."""
+        assert self.root is not None
+        record = {"pid": os.getpid(), "start": start_ticks}
+        try:
+            (self.root / "owner.json").write_text(json.dumps(record))
+        except OSError:
+            pass  # a missing record only costs the reaper coverage, not the cluster
+
+    def _spawn_guard(self, bindir: Path, start_ticks: int) -> None:
+        """Detach a watcher that stops + removes this cluster if this process dies."""
+        assert self.root is not None
+        subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                _GUARD_SRC,
+                _GUARD_MARKER,
+                str(self.data_dir),
+                str(self.root),
+                str(os.getpid()),
+                str(start_ticks),
+                "1" if self.keep else "0",
+                str(bindir),
+            ],
+            start_new_session=True,  # survives a SIGKILL of this process group
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            close_fds=True,
+        )
 
     def stop(self) -> None:
         if self.root is None:
@@ -250,7 +417,7 @@ def _cli(argv: list[str] | None = None) -> int:
             return 0
         local = state_path.parent
         local.mkdir(parents=True, exist_ok=True)
-        pg = EphemeralPostgres(root=local / "pg", keep=True)
+        pg = EphemeralPostgres(root=local / "pg", keep=True, guard=False)
         rd = EphemeralRedis(root=local / "redis", keep=True)
         dsn = pg.start()
         url = rd.start()
