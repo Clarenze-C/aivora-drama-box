@@ -123,6 +123,7 @@ class LlmReconciler:
             rows = tx.fetchall(
                 "SELECT j.id AS job_id, po.id AS operation_id, po.state AS state, "
                 "po.external_id AS external_id, po.operation_kind AS operation_kind, "
+                "j.track AS track, "
                 "li.invocation_id::text AS invocation_id "
                 "FROM jobs j JOIN provider_operations po ON po.job_id = j.id "
                 "LEFT JOIN llm_invocations li ON li.operation_id = po.id "
@@ -171,6 +172,49 @@ class LlmReconciler:
             )
         gateway_state = (record or {}).get("state")
         result = (record or {}).get("result") or {}
+        # A3 §3.2/§4.1: the auto-reconciler adopts results through the same rule —
+        # settle first, classify at the ordered lock, install only when current.
+        # A V3 job that is cancelled or stale-recovering never enters ensure's
+        # admission arm (and never RESUMEs — §3.2's reconciliation row): its
+        # gateway answer settles through the recovery entry, observation-only.
+        if op.get("track") is not None:
+            with self._db.transaction(readonly=True) as rtx:
+                job = rtx.fetchone(
+                    "SELECT track, season_id, episode_id, extension_id, input "
+                    "FROM jobs WHERE id = %s",
+                    (op["job_id"],),
+                )
+                from microdrama.core.v3_tracks import (
+                    current_revision,
+                    resolve_fence_scope,
+                    scope_cancelled,
+                )
+
+                scope = resolve_fence_scope(job) if job is not None else None
+                cancelled = scope_cancelled(rtx, scope) if scope is not None else False
+                actual = current_revision(rtx, scope) if scope is not None else None
+            if scope is not None:
+                expected = int((job["input"] or {}).get("expected_content_revision") or 0)
+                if cancelled or actual > expected:
+                    from microdrama.llm.cancel_outbox import settle_llm_under_recovery
+
+                    disposition = settle_llm_under_recovery(
+                        self._db,
+                        job_id=op["job_id"],
+                        operation_id=op["operation_id"],
+                        invocation_id=invocation_id,
+                        record=record,
+                        clock=self._clock,
+                        provenance=self._provenance,
+                        expected_policy_identity=self._expected_policy_identity,
+                    )
+                    return ReconcileAction(
+                        op["job_id"],
+                        invocation_id,
+                        op["state"],
+                        gateway_state,
+                        f"V3_RECOVERY_{disposition.upper()}",
+                    )
         # resume under our own audited identity and lease (A0S-1)
         self._jobs.resolve_reconciliation(
             op["job_id"],

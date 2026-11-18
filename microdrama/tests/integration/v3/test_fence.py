@@ -239,12 +239,38 @@ def _begin_op(db: Database, world, job_id: UUID, *, state=ProviderOperationState
                 ProviderOperationResult(
                     operation_id=op.operation_id,
                     state=state,
-                    external_id=str(job_id),
                     provenance=Provenance.LIVE_PROVIDER,
                 ),
                 now=world.fakes.clock.now(),
             )
         return op.operation_id
+
+
+def _seed_invocation(db: Database, job_id: UUID, operation_id: UUID, scope: dict) -> str:
+    """The llm_invocations row a real LlmStep begin writes (A0 §5.6), so the
+    cancel-forwarding and recovery paths see the invocation identity."""
+    invocation_id = uuid.uuid4()
+    with db.transaction() as tx:
+        insert_row(
+            tx,
+            "llm_invocations",
+            {
+                "id": uuid.uuid4(),
+                "logical_call_id": f"fence-logical:{job_id}",
+                "invocation_id": invocation_id,
+                "operation_id": operation_id,
+                "job_id": job_id,
+                "season_id": scope["season_id"],
+                "episode_id": scope["episode_id"],
+                "profile": "fence",
+                "model": "fake-model",
+                "max_budget_microusd": 1_000_000,
+                "frozen_call_text": "frozen",
+                "frozen_call_sha256": "a" * 64,
+                "policy_identity": "fake-identity",
+            },
+        )
+    return str(invocation_id)
 
 
 def _result(operation_id: UUID, state=ProviderOperationState.SUCCEEDED) -> ProviderOperationResult:
@@ -857,3 +883,258 @@ def test_current_needs_reconciliation_resumes_like_v1(db, world) -> None:
     )
     assert resumed.status is JobStatus.RUNNING
     assert resumed.lease_owner == "w-resume"
+
+
+# --- §4/§4.1: cancellation and cancelled-operation recovery (A-T12a's corrected row) --------------
+
+
+def test_cancel_in_joins_the_caller_transaction_and_revokes_the_lease(db, world) -> None:
+    scope = _seed_scope(db, world)
+    job_id, _operation_id, _claimed = _seed_collectable_job(db, world, scope)
+    with db.transaction() as tx:
+        cancelled = world.jobs.cancel_in(tx, job_id, reason="amendment sweep")
+    assert cancelled.status is JobStatus.CANCELLED
+    assert cancelled.lease_owner is None
+    # the stale worker stops under the lease guard: finish/heartbeat refused
+    with pytest.raises(Conflict):
+        world.jobs.heartbeat(job_id, worker_id="w-fence", lease_ms=60_000)
+    with pytest.raises(Conflict):
+        world.jobs.finish(job_id, worker_id="w-fence", outcome=NeedsReconciliation(detail="x"))
+    # the external operation is untouched (§4: exposure and receipts retained)
+    with db.transaction(readonly=True) as tx:
+        assert (
+            tx.fetchval(
+                "SELECT count(*) FROM provider_operations WHERE job_id = %s "
+                "AND state = 'SUBMITTED'",
+                (job_id,),
+            )
+            == 1
+        )
+
+
+def test_cancel_in_needs_reconciliation_jobs_are_never_cancelled(db, world) -> None:
+    scope = _seed_scope(db, world)
+    job_id, _operation_id = _quarantined_reconciliation_job(db, world, scope)
+    with pytest.raises(InvalidTransition), db.transaction() as tx:
+        world.jobs.cancel_in(tx, job_id, reason="sweep must skip me")
+
+
+def test_settle_cancelled_operations_paid_arm_stays_cancelled_with_evidence(db, world) -> None:
+    from microdrama.core.jobs import JobService  # noqa: F401 - the arm's home
+
+    scope = _seed_scope(db, world)
+    job_id, operation_id, _claimed = _seed_collectable_job(db, world, scope)
+    with db.transaction() as tx:
+        world.jobs.cancel_in(tx, job_id, reason="operator cancelled the season episode")
+    settle_calls: list[UUID] = []
+
+    def settler() -> None:
+        settle_calls.append(operation_id)
+
+    result = _result(operation_id)
+    with db.transaction() as tx:
+        settled = world.jobs.settle_cancelled_operations(
+            tx,
+            job_id=job_id,
+            results=[result],
+            actor=_principal(),
+            evidence="provider answered SUCCEEDED after the cancel",
+        )
+    settler()  # money posts after commit (exactly-once per canonical receipt)
+    assert settled.status is JobStatus.CANCELLED  # stays CANCELLED (§4.1)
+    assert settled.outcome["settled_after_cancel"]["states"] == ["SUCCEEDED"]
+    assert settle_calls == [operation_id]
+    with db.transaction(readonly=True) as tx:
+        evidence = tx.fetchone("SELECT * FROM stale_artifacts WHERE job_id = %s", (job_id,))
+        assert evidence is not None
+        # the scope was NOT cancelled (job-only cancel at unchanged revision): the
+        # N3-4 equal-revision cancellation case
+        assert evidence["reason"] == "cancelled_operation_result"
+        assert evidence["expected_content_revision"] == evidence["actual_content_revision"]
+
+
+def test_settle_cancelled_operations_paid_pending_submit_uses_not_found_only(db, world) -> None:
+    """A0 restricts PENDING_SUBMIT→CANCELLED to llm.subscription: the paid arm's
+    PENDING_SUBMIT settles NOT_FOUND with no-execution evidence, and records its
+    actual state when the provider found the work."""
+    scope = _seed_scope(db, world)
+    job_id, _operation_id, _claimed = _seed_collectable_job(db, world, scope, with_op=False)
+    reservation_id = _seed_paid_scaffold(db, scope)
+    now = world.fakes.clock.now()
+    with db.transaction() as tx:
+        op = begin_v3(
+            tx,
+            provider="runpod",
+            operation_kind="render.comfy",
+            client_token=f"pend:{job_id}",
+            request_hash="9" * 64,
+            job_id=job_id,
+            deadline_at=now,
+            now=now,
+            reservation_id=reservation_id,
+        )
+    with db.transaction() as tx:
+        world.jobs.cancel_in(tx, job_id, reason="cancelled before dispatch")
+    not_found = ProviderOperationResult(
+        operation_id=op.operation_id,
+        state=ProviderOperationState.NOT_FOUND,
+        error_code="PROVIDER_NO_RECORD",
+        provenance=Provenance.LIVE_PROVIDER,
+    )
+    with db.transaction() as tx:
+        settled = world.jobs.settle_cancelled_operations(
+            tx, job_id=job_id, results=[not_found], actor=_principal(), evidence="never launched"
+        )
+    assert settled.outcome["settled_after_cancel"]["states"] == ["NOT_FOUND"]
+
+
+def test_recovery_discovery_and_completion_predicate(db, world) -> None:
+    """§4.1 discovery: unresolved operations of CANCELLED jobs, terminal-with-
+    incomplete-aftermath (the crash window an in-flight-only scan never re-sees),
+    and idempotent retry until complete (N3R2-4/N3R4-1)."""
+    from microdrama.core.v3_recovery import discover_recovery_candidates
+
+    scope = _seed_scope(db, world)
+    job_id, operation_id, _claimed = _seed_collectable_job(db, world, scope)
+    with db.transaction() as tx:
+        world.jobs.cancel_in(tx, job_id, reason="cancelled mid-flight")
+    with db.transaction(readonly=True) as tx:
+        candidates = discover_recovery_candidates(tx)
+    mine = [c for c in candidates if c.job_id == job_id]
+    assert mine and mine[0].unresolved is True
+    # settle through the paid arm: the aftermath completes and the pass forgets it
+    with db.transaction() as tx:
+        world.jobs.settle_cancelled_operations(
+            tx,
+            job_id=job_id,
+            results=[_result(operation_id)],
+            actor=_principal(),
+            evidence="pass settle",
+        )
+    with db.transaction(readonly=True) as tx:
+        assert [c for c in discover_recovery_candidates(tx) if c.job_id == job_id] == []
+
+
+def test_recovery_rediscovery_after_crash_between_result_and_aftermath(db, world) -> None:
+    """N3R4-1: the durable completion predicate retries idempotently — a crash
+    after the result commit but before the job's aftermath is rediscovered."""
+    from microdrama.core.v3_recovery import discover_recovery_candidates
+
+    scope = _seed_scope(db, world)
+    job_id, operation_id, _claimed = _seed_collectable_job(db, world, scope)
+    with db.transaction() as tx:
+        world.jobs.cancel_in(tx, job_id, reason="cancelled mid-flight")
+    # the provider result lands (the worker's last committed transaction) but the
+    # aftermath never runs — the crash window
+    with db.transaction() as tx:
+        provider_ops.record_result(
+            tx, operation_id, _result(operation_id), now=world.fakes.clock.now()
+        )
+    with db.transaction(readonly=True) as tx:
+        candidates = [c for c in discover_recovery_candidates(tx) if c.job_id == job_id]
+    assert candidates and candidates[0].unresolved is False
+    assert candidates[0].needs_evidence is True  # the SUCCEEDED result is uninstalled
+    assert candidates[0].needs_job_aftermath is True  # settled_after_cancel not recorded
+
+
+def test_settle_under_recovery_llm_arm_never_installs_or_rearms(db, world) -> None:
+    """§4.1's LLM arm: settlement-only through settle_under_recovery — a DONE
+    answer settles SUCCEEDED with quarantine evidence (job stays CANCELLED,
+    settled_after_cancel recorded); a NOT_FOUND operation is recorded and left,
+    never rearmed (N3R2-1)."""
+    from microdrama.llm.cancel_outbox import settle_llm_under_recovery
+
+    scope = _seed_scope(db, world)
+    job_id, operation_id, _claimed = _seed_collectable_job(db, world, scope)
+    invocation = _seed_invocation(db, job_id, operation_id, scope)
+    with db.transaction() as tx:
+        world.jobs.cancel_in(tx, job_id, reason="cancelled while the gateway ran")
+    from microdrama.testing.fakes.llm_gateway import FakeLlmGatewayClient
+
+    fake = FakeLlmGatewayClient()
+    done_record = {
+        "state": "DONE",
+        "result": fake.succeeded_result(invocation, {"line": "ผมไม่ได้โกหก"}),
+        "attempts": [{"attempt": 1, "launched": True}],
+    }
+    disposition = settle_llm_under_recovery(
+        world.db,
+        job_id=job_id,
+        operation_id=operation_id,
+        invocation_id=invocation,
+        record=done_record,
+        clock=world.fakes.clock,
+    )
+    assert disposition == "settled:SUCCEEDED"
+    job = world.jobs.get(job_id)
+    assert job.status is JobStatus.CANCELLED  # stays CANCELLED
+    assert job.outcome["settled_after_cancel"]["state"] == "SUCCEEDED"
+    with db.transaction(readonly=True) as tx:
+        evidence = tx.fetchone("SELECT * FROM stale_artifacts WHERE job_id = %s", (job_id,))
+        assert evidence is not None
+        assert evidence["reason"] == "cancelled_operation_result"
+        assert evidence["artifact_refs"][0]["kind"] == "llm.structured_output"
+    # NOT_FOUND in recovery is recorded and left, never rearmed: a 404 settles
+    # a never-launched PENDING_SUBMIT to NOT_FOUND (authoritative no-execution
+    # evidence), and a later pass over the terminal NOT_FOUND leaves it —
+    # recovery structurally never rearms (N3R2-1).
+    not_found_job = _enqueue(db, world, scope, key="fence:nf-left").job_id
+    claimed_nf = world.jobs.claim("production", worker_id="w-fence", lease_ms=300_000)
+    assert claimed_nf is not None and claimed_nf.id == not_found_job
+    not_found_op = _begin_op(db, world, not_found_job, state=ProviderOperationState.PENDING_SUBMIT)
+    invocation2 = _seed_invocation(db, not_found_job, not_found_op, scope)
+    with db.transaction() as tx:
+        world.jobs.cancel_in(tx, not_found_job, reason="cancelled")
+    first = settle_llm_under_recovery(
+        world.db,
+        job_id=not_found_job,
+        operation_id=not_found_op,
+        invocation_id=invocation2,
+        record=None,
+        clock=world.fakes.clock,
+    )
+    assert first == "settled:NOT_FOUND"
+    disposition2 = settle_llm_under_recovery(
+        world.db,
+        job_id=not_found_job,
+        operation_id=not_found_op,
+        invocation_id=invocation2,
+        record=None,
+        clock=world.fakes.clock,
+    )
+    assert disposition2 == "not_found_left"
+    with db.transaction(readonly=True) as tx:
+        state = tx.fetchval("SELECT state FROM provider_operations WHERE id = %s", (not_found_op,))
+    assert state == "NOT_FOUND"  # never rearmed
+
+
+def test_adopt_confirmed_cancels_extends_to_v3_evidence_and_unknown(db, world) -> None:
+    """The A0 consumer's A3 extension: UNKNOWN operations join the scan; a 404
+    settles PENDING_SUBMIT NOT_FOUND; the completion race appends the V3
+    evidence row beside the preserved AD-11 settlement."""
+    from microdrama.llm.cancel_outbox import adopt_confirmed_cancels
+    from microdrama.testing.fakes.llm_gateway import FakeLlmGatewayClient
+
+    gateway = FakeLlmGatewayClient()
+    scope = _seed_scope(db, world)
+    # a completion race: the job is cancelled but the gateway finished the work
+    job_id, operation_id, _claimed = _seed_collectable_job(db, world, scope)
+    invocation = _seed_invocation(db, job_id, operation_id, scope)
+    with db.transaction() as tx:
+        world.jobs.cancel_in(tx, job_id, reason="cancelled just too late")
+    record = gateway.script_invocation(
+        invocation,
+        state="DONE",
+        result=gateway.succeeded_result(invocation, {"line": "สายเกินไป"}),
+    )
+    record.attempts = [{"attempt": 1, "launched": True}]
+    adopted = adopt_confirmed_cancels(world.db, gateway, clock=world.fakes.clock)
+    assert adopted == 1
+    with db.transaction(readonly=True) as tx:
+        op_state = tx.fetchval(
+            "SELECT state FROM provider_operations WHERE id = %s", (operation_id,)
+        )
+        assert op_state == "SUCCEEDED"  # settled to what actually happened (AD-11)
+        evidence = tx.fetchone("SELECT * FROM stale_artifacts WHERE job_id = %s", (job_id,))
+        assert evidence is not None  # ... and the result became quarantine evidence
+        assert evidence["reason"] == "cancelled_operation_result"

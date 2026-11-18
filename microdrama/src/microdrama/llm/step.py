@@ -656,6 +656,18 @@ def require_llm_route(
         )
 
 
+class _RecoveryClock:
+    """Wraps the step's clock, pinning an explicit ``now`` when the recovery
+    caller supplies one (tests do; the pass passes none)."""
+
+    def __init__(self, clock: Clock, pinned: datetime | None) -> None:
+        self._clock = clock
+        self._pinned = pinned
+
+    def now(self) -> datetime:
+        return self._pinned if self._pinned is not None else self._clock.now()
+
+
 class LlmStep:
     """The §5.1 state-driven step. One instance per composition; thread-safe by
     lease discipline (one job, one worker at a time)."""
@@ -694,6 +706,38 @@ class LlmStep:
         self._admission = admission
 
     # -- public entry ----------------------------------------------------------------------
+
+    def settle_under_recovery(
+        self,
+        job_id: uuid.UUID,
+        operation_id: uuid.UUID,
+        invocation_id: str,
+        *,
+        record: dict[str, Any] | None,
+        now: datetime | None = None,
+    ) -> str:
+        """A3 §3.2/§4.1 (N3R2-2): the observation/settlement entry — the same
+        state dispatch as ``ensure`` over the gateway's answer (fetched OUTSIDE
+        by the caller), but NEVER under ``_guarded`` (that guard requires a
+        RUNNING job with a live lease, which a CANCELLED or stale
+        NEEDS_RECONCILIATION job cannot satisfy) and structurally never calls
+        ``_begin_under_lease``/``_rearm_under_lease``/``_submit``: a NOT_FOUND
+        operation in recovery is recorded and left, never rearmed (N3R2-1).
+        Ordered ``fence_classify`` scope locking replaces admission rejection —
+        the settlement commits evidence and accounting; only current execution
+        may install content, and this path is never current execution."""
+        from microdrama.llm.cancel_outbox import settle_llm_under_recovery
+
+        return settle_llm_under_recovery(
+            self._db,
+            job_id=job_id,
+            operation_id=operation_id,
+            invocation_id=invocation_id,
+            record=record,
+            clock=_RecoveryClock(self._clock, now),
+            provenance=self._provenance,
+            expected_policy_identity=self._expected_policy_identity,
+        )
 
     def ensure(self, ctx: JobContext, call: FrozenLlmCall) -> LlmDone:
         """Drive the step from the operation's current state (the §5.1 table).

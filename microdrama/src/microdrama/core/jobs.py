@@ -1379,6 +1379,126 @@ class JobService:
                 )
             return _job(updated)
 
+    def settle_cancelled_operations(
+        self,
+        tx: Tx,
+        *,
+        job_id: UUID,
+        results: list[Any],
+        actor: Principal,
+        evidence: str,
+        now: datetime | None = None,
+        artifact_refs_by_operation: dict[UUID, list[dict[str, Any]]] | None = None,
+    ) -> Job:
+        """A3 §4.1's paid settlement arm — an explicit settlement body over
+        provider evidence, NOT a lift from ``resolve_reconciliation`` (which only
+        checks recorded operations and changes job status).
+
+        Per-kind legal transitions through ``record_result`` only: SUBMITTED /
+        RUNNING → SUCCEEDED / FAILED / CANCELLED per the provider's authoritative
+        answer. **PENDING_SUBMIT uses NOT_FOUND only with authoritative
+        no-execution evidence; work the provider found records its actual state**
+        — the paid PENDING_SUBMIT→CANCELLED edge is not legal (A0 restricts it to
+        ``llm.subscription``). UNKNOWN without recoverable external evidence is
+        not settled here at all — leave it out of ``results`` and it stays UNKNOWN
+        for the operator, exposure held.
+
+        Permission (N3-3): observation/settlement only — evidence and accounting,
+        never create/rearm/submit/install/enqueue. The job STAYS CANCELLED: the
+        settlement is written to ``outcome.settled_after_cancel = {state, at}``
+        (settlement metadata, no status transition — ``J.CANCELLED``'s empty
+        transition set stands). Locks (§7): #2/#3 ``fence_classify`` SHARE → #5
+        job FOR UPDATE → #6c operation UPDATE → evidence writes. Money settles
+        after commit (the recovery pass invokes its settler outside this tx —
+        LO-2 keeps the 6b advisories ahead of any 6c lock).
+        """
+        require_principal_kind(
+            actor,
+            OWNER_OR_OPERATOR_KINDS,
+            action="settle a cancelled job's operations",
+            error=Unauthorized,
+        )
+        proof = _text(evidence, "evidence")
+        instant = self._now(now)
+        from microdrama.core.v3_tracks import (
+            current_revision,
+            expected_revision_of,
+            fence_classify,
+            record_stale,
+            resolve_fence_scope,
+        )
+
+        job_row = tx.fetchone("SELECT * FROM jobs WHERE id = %s", (job_id,))
+        if job_row is None:
+            raise NotFound(f"job {job_id} not found")
+        scope = resolve_fence_scope(job_row)
+        if scope is None:
+            raise WorkflowMismatch(
+                "settle_cancelled_operations is the V3 recovery arm; this job has no work scope",
+                expected="v3",
+            )
+        classification = fence_classify(tx, scope, expected=expected_revision_of(job_row))
+        row = self._lock(tx, job_id)
+        if row["status"] != JobStatus.CANCELLED.value:
+            raise InvalidTransition(
+                f"settle_cancelled_operations serves CANCELLED jobs; this one is {row['status']}",
+                status=row["status"],
+            )
+        from microdrama.core import provider_ops as _provider_ops
+
+        refs_map = artifact_refs_by_operation or {}
+        settled_states: list[str] = []
+        for result in results:
+            updated_op = _provider_ops.record_result(tx, result.operation_id, result, now=instant)
+            settled_states.append(updated_op.state.value)
+            # a result that is not installed (this path never installs) appends
+            # its evidence row: a SUCCEEDED result on a cancelled scope is
+            # quarantined (§4.1); a result that produced nothing (FAILED /
+            # CANCELLED / NOT_FOUND) records no artifact evidence. The reason is
+            # the cancellation path whenever the scope itself is cancelled OR the
+            # job alone was cancelled at an unchanged revision (the N3-4 equal-
+            # revision case the 0035 CHECK admits); strict-inequality evidence is
+            # the revision race only.
+            if updated_op.state is ProviderOperationState.SUCCEEDED:
+                record_stale(
+                    tx,
+                    job_row=row,
+                    operation_id=updated_op.operation_id,
+                    artifact_refs=refs_map.get(updated_op.operation_id, []),
+                    receipt_refs=[],
+                    expected=expected_revision_of(row),
+                    actual=current_revision(tx, scope),
+                    reason=(
+                        "cancelled_operation_result"
+                        if classification != "stale"
+                        else "stale_content_revision"
+                    ),
+                    now=instant,
+                )
+        outcome = dict(row["outcome"] or {})
+        outcome["settled_after_cancel"] = {
+            "states": settled_states,
+            "at": instant.isoformat(),
+            "evidence": proof,
+            "actor_kind": actor.kind.value,
+        }
+        tx.execute(
+            "UPDATE jobs SET outcome = %s, updated_at = %s WHERE id = %s",
+            (jsonb(outcome), instant, job_id),
+        )
+        final = tx.fetchone("SELECT * FROM jobs WHERE id = %s", (job_id,))
+        append_event(
+            tx,
+            aggregate_type="job",
+            aggregate_id=job_id,
+            event_type="job.settled_after_cancel",
+            payload={"states": settled_states, "evidence": proof},
+            correlation_id=row["correlation_id"] or job_id,
+            causation_id=row["causation_id"],
+            occurred_at=instant,
+        )
+        return _job(final)
+
     def finish_admission_cancelled(
         self,
         job_id: UUID,
@@ -1415,13 +1535,24 @@ class JobService:
             return _job(updated)
 
     def cancel(self, job_id: UUID, *, reason: str, now: datetime | None = None) -> Job:
-        """Cancel a job that has not reached a terminal state (and is not awaiting reconciliation).
+        """``cancel_in`` in its own transaction — byte-identical behaviour for
+        every existing caller (A3 §4 makes ``cancel`` the three-line wrapper)."""
+        with self._db.transaction() as tx:
+            return self.cancel_in(tx, job_id, reason=reason, now=now)
+
+    def cancel_in(self, tx: Tx, job_id: UUID, *, reason: str, now: datetime | None = None) -> Job:
+        """``cancel()`` on the caller's transaction (spec §7.4), so cancelling
+        joins the amendment / cancel-season transaction. Identical semantics to
+        ``cancel()``.
 
         Cancelling does not itself touch external work. A provider operation still in flight for
         this job (PENDING_SUBMIT, SUBMITTED, RUNNING or UNKNOWN) is left as it is: it is not
-        cancelled, resubmitted or refunded here. It stays for reconciliation, and its budget
-        reservation stays open until the reconciler settles it. A RUNNING holder loses its lease
-        and its later ``finish`` is refused with ``Conflict``.
+        cancelled, resubmitted or refunded here. It stays for the authorised reconciliation
+        path (A3 §4.1), and its budget reservation stays open until that settles it. A RUNNING
+        holder loses its lease (``_move`` clears it) and its later ``finish`` is refused with
+        ``Conflict``. The transition map refuses terminal states and NEEDS_RECONCILIATION:
+        a quarantined job is never cancelled — its operations still need the authorised
+        reconciliation path (AR-4).
 
         A0 §5.4 (cancellation forwarding): for jobs with an in-flight ``llm.subscription``
         operation, the same transaction persists ``llm_invocations.cancel_requested_at_ms``
@@ -1432,54 +1563,62 @@ class JobService:
         """
         why = _text(reason, "reason")
         instant = self._now(now)
-        with self._db.transaction() as tx:
-            row = self._lock(tx, job_id)
-            llm_ops = tx.fetchall(
-                # A0-D fix1 AD-3: a pending-submit crash never wrote external_id;
-                # the invocation id is recovered through llm_invocations.operation_id
-                # (written in the same transaction as the operation's begin)
-                "SELECT po.id, COALESCE(po.external_id, li.invocation_id::text) AS invocation_id "
-                "FROM provider_operations po "
-                "LEFT JOIN llm_invocations li ON li.operation_id = po.id "
-                "WHERE po.job_id = %s AND po.operation_kind = 'llm.subscription' "
-                "AND po.state IN ('PENDING_SUBMIT','SUBMITTED','RUNNING','UNKNOWN')",
-                (job_id,),
-            )
-            forwarded = []
-            for op in llm_ops:
-                if op["invocation_id"] is None:
-                    continue
-                tx.execute(
-                    "UPDATE llm_invocations SET cancel_requested_at_ms = %s "
-                    "WHERE invocation_id = %s AND cancel_requested_at_ms IS NULL",
-                    (int(instant.timestamp() * 1000), UUID(op["invocation_id"])),
-                )
-                forwarded.append(
-                    {"invocation_id": op["invocation_id"], "operation_id": str(op["id"])}
-                )
-            updated = self._move(
+        row = self._lock(tx, job_id)
+        forwarded = self._forward_llm_cancellation(tx, row, why=why, instant=instant)
+        updated = self._move(
+            tx,
+            row,
+            JobStatus.CANCELLED,
+            now=instant,
+            changes={
+                "error_code": "CANCELLED",
+                "outcome": {"kind": "CANCELLED", "reason": why},
+            },
+            event={"reason": why},
+        )
+        for item in forwarded:
+            append_event(
                 tx,
-                row,
-                JobStatus.CANCELLED,
-                now=instant,
-                changes={
-                    "error_code": "CANCELLED",
-                    "outcome": {"kind": "CANCELLED", "reason": why},
-                },
-                event={"reason": why},
+                aggregate_type="job",
+                aggregate_id=job_id,
+                event_type="llm.cancel_requested",
+                payload={"reason": why, **item},
+                correlation_id=updated["correlation_id"] or job_id,
+                causation_id=updated["causation_id"],
+                occurred_at=instant,
             )
-            for item in forwarded:
-                append_event(
-                    tx,
-                    aggregate_type="job",
-                    aggregate_id=job_id,
-                    event_type="llm.cancel_requested",
-                    payload={"reason": why, **item},
-                    correlation_id=updated["correlation_id"] or job_id,
-                    causation_id=updated["causation_id"],
-                    occurred_at=instant,
-                )
-            return _job(updated)
+        return _job(updated)
+
+    @staticmethod
+    def _forward_llm_cancellation(
+        tx: Tx, row: Mapping[str, Any], *, why: str, instant: datetime
+    ) -> list[dict[str, Any]]:
+        """A0 §5.4, extracted so both entry points (``cancel`` / ``cancel_in``)
+        forward identically: an amendment-driven cancel requests the gateway
+        cancel too — appended in the caller's transaction, posted by the outbox
+        consumer after commit."""
+        llm_ops = tx.fetchall(
+            # A0-D fix1 AD-3: a pending-submit crash never wrote external_id;
+            # the invocation id is recovered through llm_invocations.operation_id
+            # (written in the same transaction as the operation's begin)
+            "SELECT po.id, COALESCE(po.external_id, li.invocation_id::text) AS invocation_id "
+            "FROM provider_operations po "
+            "LEFT JOIN llm_invocations li ON li.operation_id = po.id "
+            "WHERE po.job_id = %s AND po.operation_kind = 'llm.subscription' "
+            "AND po.state IN ('PENDING_SUBMIT','SUBMITTED','RUNNING','UNKNOWN')",
+            (row["id"],),
+        )
+        forwarded = []
+        for op in llm_ops:
+            if op["invocation_id"] is None:
+                continue
+            tx.execute(
+                "UPDATE llm_invocations SET cancel_requested_at_ms = %s "
+                "WHERE invocation_id = %s AND cancel_requested_at_ms IS NULL",
+                (int(instant.timestamp() * 1000), UUID(op["invocation_id"])),
+            )
+            forwarded.append({"invocation_id": op["invocation_id"], "operation_id": str(op["id"])})
+        return forwarded
 
     # -- reads ------------------------------------------------------------------------
 
