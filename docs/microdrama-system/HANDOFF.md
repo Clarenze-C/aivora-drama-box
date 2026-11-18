@@ -191,7 +191,21 @@ Everything below this section is history. This section is the live state.
     - Report `a3-build-REPORT.md`, marker `A3: ALL PACKAGES DONE`.
     - After it, per the round budget: one Codex review (xhigh), one GLM fix round (BLOCKING
       production findings only), one Codex check (effort high), then the gate.
-    - Progress at 05:50Z: P0 `65b4120` and P1 `1764e19` committed; P2 building.
+    - **DONE 15:00Z at `86f6e2e`** (P0 `65b4120` … P6 `86f6e2e`; report `a3-build-REPORT.md`).
+      - GLM's own runs: v3 integration 293 passed, lanes 11/11, A-T18 6/6, lock-order 30/30,
+        fence 38/38, contract 477, lint clean.
+      - One design-level deviation is flagged for the review: `WorkerDeployment.v3_job_types`
+        (default off).
+      - The untracked stub `microdrama/tests/integration/v3/test_zz_probe.py` in the build tree is
+        safe to delete.
+    - **Round 1 STARTED 15:02Z, two units in parallel:**
+      - `a3-review`: Codex xhigh, brief `codex-review-a3-brief.md`, output `codex-review-a3.md`.
+        Codex's week was at 91% (resets 20 Nov 10:31Z).
+      - `a3-gate`: script `scratchpad/keep/a3-gate.sh`; the pinned checkout `.scratch/a2-gate` is
+        moved to `86f6e2e`. It runs the key node ids, then `make check` + `make pilot`. Receipts are
+        in `.scratch/a2-gate/.scratch/gate/` (the A2 receipts are kept as `a2-7d580fc-*`).
+      - Host load was about 32 on 8 cores (the ICT session plus MT5). If a race test fails, re-run
+        that test alone before treating the failure as real.
   - **Opus spec reviews STARTED (18 Nov ~06:00Z, operator request):**
     - C, E, F and G were drafted, revised and ruled by GLM over the weekend; B's v0.4–v0.6 were
       GLM's too. All were written before the final A1–A3 notes and LOCK-ORDER v1.3.
@@ -223,6 +237,15 @@ Everything below this section is history. This section is the live state.
       the weekly reset: timer `v3-spec-opus-review-bc` fires at 22 Nov 16:30Z and reruns the chain,
       which skips the specs already done. B builds only after A6c, so this costs no critical-path
       time.
+    - **Superseded at 12:24Z (operator):** "Proceed with B and C now", then "Let it run past the
+      pace limit for C".
+      - Unit `v3-spec-opus-review-bc2`, script `scratchpad/keep/opus-review-bc-override.sh`.
+      - B runs under the normal pace rule and retries every 20 minutes (68% used, 7.7%/day left
+        against 8 needed).
+      - C then runs with the override: models.json `opus_min_pct_per_day_left` drops 8 → 0 only
+        until C's job is admitted, then goes back to 8 (with a trap restore on exit). The override
+        covers C only.
+      - The 22 Nov timer stays armed as a fallback.
     - **Operator, 18 Nov:** took every recommended CUT and OPERATOR option. They are recorded in
       `DECISIONS.md` ("Opus spec reviews: scope cuts and decisions"), together with the cross-phase
       follow-ups for B, C and D.
