@@ -1,0 +1,62 @@
+{
+  "$id": "urn:microdrama:contracts:2.17.0:TrackRewoundPayload",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The ``track.rewound`` event payload (A3 §6.1): one backward edge, the fence\nvalues either side of it, and the amendment reference (semantic replay identity\nwith ``(scope, from, to, content_revision)``).",
+  "properties": {
+    "amendment_ref": {
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Amendment Ref",
+      "type": "string"
+    },
+    "content_revision_after": {
+      "minimum": 0,
+      "title": "Content Revision After",
+      "type": "integer"
+    },
+    "content_revision_before": {
+      "minimum": 0,
+      "title": "Content Revision Before",
+      "type": "integer"
+    },
+    "from": {
+      "maxLength": 40,
+      "minLength": 1,
+      "title": "From",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "description": "Unsupported/stale versions are rejected",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "scope": {
+      "enum": [
+        "season",
+        "episode",
+        "extension"
+      ],
+      "title": "Scope",
+      "type": "string"
+    },
+    "to": {
+      "maxLength": 40,
+      "minLength": 1,
+      "title": "To",
+      "type": "string"
+    }
+  },
+  "required": [
+    "scope",
+    "from",
+    "to",
+    "content_revision_before",
+    "content_revision_after",
+    "amendment_ref"
+  ],
+  "title": "TrackRewoundPayload",
+  "type": "object"
+}

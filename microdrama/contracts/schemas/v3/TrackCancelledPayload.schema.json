@@ -1,0 +1,80 @@
+{
+  "$id": "urn:microdrama:contracts:2.17.0:TrackCancelledPayload",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The ``track.cancelled`` event payload (A3 §6): emitted once for the cancelled\nscope and once per episode marked under a season cancellation.",
+  "properties": {
+    "actor_owner_id": {
+      "format": "uuid",
+      "title": "Actor Owner Id",
+      "type": "string"
+    },
+    "episode_id": {
+      "anyOf": [
+        {
+          "format": "uuid",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Episode Id"
+    },
+    "extension_id": {
+      "anyOf": [
+        {
+          "format": "uuid",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Extension Id"
+    },
+    "reason": {
+      "maxLength": 2000,
+      "minLength": 1,
+      "title": "Reason",
+      "type": "string"
+    },
+    "revision": {
+      "minimum": 0,
+      "title": "Revision",
+      "type": "integer"
+    },
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "description": "Unsupported/stale versions are rejected",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "season_id": {
+      "format": "uuid",
+      "title": "Season Id",
+      "type": "string"
+    },
+    "track": {
+      "enum": [
+        "planning",
+        "production",
+        "release"
+      ],
+      "title": "Track",
+      "type": "string"
+    }
+  },
+  "required": [
+    "season_id",
+    "track",
+    "actor_owner_id",
+    "reason",
+    "revision"
+  ],
+  "title": "TrackCancelledPayload",
+  "type": "object"
+}

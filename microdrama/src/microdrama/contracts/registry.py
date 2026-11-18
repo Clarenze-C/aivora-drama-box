@@ -113,6 +113,10 @@ from microdrama.contracts import v3 as v3_contracts  # noqa: E402
 V3_CORE_PAYLOADS: dict[str, type[BaseModel]] = {
     "V3DecisionCommand": v3_contracts.V3DecisionCommand,
     "SeasonRevisionNote": v3_contracts.SeasonRevisionNote,
+    # A3 §2.2
+    "V3ScopedStepInput": v3_contracts.V3ScopedStepInput,
+    "TrackCancelledPayload": v3_contracts.TrackCancelledPayload,
+    "TrackRewoundPayload": v3_contracts.TrackRewoundPayload,
 }
 CORE_PAYLOADS.update(V3_CORE_PAYLOADS)
 ALL_MODELS: dict[str, type[BaseModel]] = {**CORE_PAYLOADS, **SUPPORTING_PAYLOADS}

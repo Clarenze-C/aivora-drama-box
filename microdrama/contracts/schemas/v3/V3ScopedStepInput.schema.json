@@ -1,0 +1,67 @@
+{
+  "$id": "urn:microdrama:contracts:2.17.0:V3ScopedStepInput",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The shared V3 input base (A3 §2.2): every later phase's job input carries\nthe content fence uniformly through this shape. The 0035 ``jobs_v3_fence_input``\nCHECK is its SQL backstop.",
+  "properties": {
+    "episode_id": {
+      "anyOf": [
+        {
+          "format": "uuid",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Episode Id"
+    },
+    "expected_content_revision": {
+      "minimum": 0,
+      "title": "Expected Content Revision",
+      "type": "integer"
+    },
+    "extension_id": {
+      "anyOf": [
+        {
+          "format": "uuid",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Extension Id"
+    },
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "description": "Unsupported/stale versions are rejected",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "season_id": {
+      "format": "uuid",
+      "title": "Season Id",
+      "type": "string"
+    },
+    "track": {
+      "enum": [
+        "planning",
+        "production",
+        "release"
+      ],
+      "title": "Track",
+      "type": "string"
+    }
+  },
+  "required": [
+    "season_id",
+    "track",
+    "expected_content_revision"
+  ],
+  "title": "V3ScopedStepInput",
+  "type": "object"
+}

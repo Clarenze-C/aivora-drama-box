@@ -1,0 +1,10 @@
+{
+  "actor_owner_id": "7378b3ae-4978-557e-8a78-507b476f0ef0",
+  "episode_id": "4bf974d9-e535-5031-8e5b-b1e7d75d88cf",
+  "extension_id": null,
+  "reason": "operator cancellation after the ep-3 table read",
+  "revision": 4,
+  "schema_version": "1.0",
+  "season_id": "8d76997a-d050-5046-8d62-79e1b12ac9e6",
+  "track": "production"
+}

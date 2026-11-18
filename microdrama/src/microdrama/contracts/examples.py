@@ -207,7 +207,10 @@ from microdrama.contracts.v3 import (
     RevisionNoteTarget,
     RevisionTargetKind,
     SeasonRevisionNote,
+    TrackCancelledPayload,
+    TrackRewoundPayload,
     V3DecisionCommand,
+    V3ScopedStepInput,
 )
 
 T0 = datetime(2026, 10, 20, 0, 0, tzinfo=UTC)
@@ -896,10 +899,51 @@ def season_revision_note() -> SeasonRevisionNote:
     )
 
 
+# --- A3 §2.2: the shared V3 step input and the track event payloads -------------------------------
+
+
+def v3_scoped_step_input() -> V3ScopedStepInput:
+    """A scoped episode production step pinned at fence revision 2."""
+    return V3ScopedStepInput(
+        season_id=SEASON_ID,
+        episode_id=EP1_ID,
+        track="production",
+        expected_content_revision=2,
+    )
+
+
+def track_cancelled_payload() -> TrackCancelledPayload:
+    return TrackCancelledPayload(
+        season_id=SEASON_ID,
+        episode_id=EP1_ID,
+        track="production",
+        actor_owner_id=uid("owner"),
+        reason="operator cancellation after the ep-3 table read",
+        revision=4,
+    )
+
+
+def track_rewound_payload() -> TrackRewoundPayload:
+    return TrackRewoundPayload(
+        scope="episode",
+        **{
+            "from": "RENDERING",
+            "to": "DIRECTED",
+            "content_revision_before": 3,
+            "content_revision_after": 4,
+            "amendment_ref": "amendment-2026-11-18-ep1-shot-12",
+        },
+    )
+
+
 V3_VALID_BUILDERS: dict[str, Callable[[], BaseModel]] = {
     "V3DecisionCommand": v3_decision_revise,
     "V3DecisionCommand__approve": v3_decision_approve,
     "SeasonRevisionNote": season_revision_note,
+    # A3 §2.2
+    "V3ScopedStepInput": v3_scoped_step_input,
+    "TrackCancelledPayload": track_cancelled_payload,
+    "TrackRewoundPayload": track_rewound_payload,
 }
 
 
@@ -3265,6 +3309,39 @@ def invalid_cases() -> list[tuple[str, str, str, dict[str, Any]]]:
             "empty_note_key",
             "a note key is never empty",
             _set("note_key", "")(_json(season_revision_note())),
+        )
+    )
+    # --- A3 §2.2 negatives -------------------------------------------------------------------
+    cases.append(
+        (
+            "V3ScopedStepInput",
+            "negative_fence",
+            "the expected content revision is never negative",
+            _set("expected_content_revision", -1)(_json(v3_scoped_step_input())),
+        )
+    )
+    cases.append(
+        (
+            "V3ScopedStepInput",
+            "foreign_track",
+            "the track vocabulary is planning/production/release",
+            _set("track", "sideways")(_json(v3_scoped_step_input())),
+        )
+    )
+    cases.append(
+        (
+            "TrackCancelledPayload",
+            "empty_reason",
+            "a cancellation carries its reason",
+            _set("reason", "")(_json(track_cancelled_payload())),
+        )
+    )
+    cases.append(
+        (
+            "TrackRewoundPayload",
+            "negative_revision_after",
+            "the fence after a rewind is never negative",
+            _set("content_revision_after", -1)(_json(track_rewound_payload())),
         )
     )
     return cases

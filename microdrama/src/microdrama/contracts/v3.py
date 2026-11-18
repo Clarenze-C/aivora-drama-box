@@ -10,6 +10,7 @@ Reject records its explanation in ``reason`` — N1R-7).
 from __future__ import annotations
 
 from enum import StrEnum
+from typing import Literal
 from uuid import UUID
 
 from pydantic import Field, model_validator
@@ -96,5 +97,55 @@ __all__ = [
     "RevisionNoteTarget",
     "RevisionTargetKind",
     "SeasonRevisionNote",
+    "TrackCancelledPayload",
+    "TrackRewoundPayload",
     "V3DecisionCommand",
+    "V3ScopedStepInput",
 ]
+
+
+# --- A3 §2.2: the shared V3 step input and the track event payloads ------------------------------
+
+
+class V3ScopedStepInput(VersionedPayload):
+    """The shared V3 input base (A3 §2.2): every later phase's job input carries
+    the content fence uniformly through this shape. The 0035 ``jobs_v3_fence_input``
+    CHECK is its SQL backstop."""
+
+    season_id: UUID
+    episode_id: UUID | None = None
+    extension_id: UUID | None = None
+    track: Literal["planning", "production", "release"]
+    expected_content_revision: int = Field(ge=0)
+
+
+class TrackCancelledPayload(VersionedPayload):
+    """The ``track.cancelled`` event payload (A3 §6): emitted once for the cancelled
+    scope and once per episode marked under a season cancellation."""
+
+    season_id: UUID
+    episode_id: UUID | None = None
+    extension_id: UUID | None = None
+    track: Literal["planning", "production", "release"]
+    actor_owner_id: UUID
+    reason: str = Field(min_length=1, max_length=2000)
+    revision: int = Field(ge=0)
+
+
+class TrackRewoundPayload(VersionedPayload):
+    """The ``track.rewound`` event payload (A3 §6.1): one backward edge, the fence
+    values either side of it, and the amendment reference (semantic replay identity
+    with ``(scope, from, to, content_revision)``)."""
+
+    model_config = {
+        **VersionedPayload.model_config,
+        "populate_by_name": True,
+        "serialize_by_alias": True,
+    }
+
+    scope: Literal["season", "episode", "extension"]
+    from_state: str = Field(min_length=1, max_length=40, alias="from")
+    to: str = Field(min_length=1, max_length=40)
+    content_revision_before: int = Field(ge=0)
+    content_revision_after: int = Field(ge=0)
+    amendment_ref: str = Field(min_length=1, max_length=200)

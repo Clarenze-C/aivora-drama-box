@@ -28,8 +28,8 @@ def test_every_spec_payload_has_valid_and_invalid_examples() -> None:
     ) - set(V3_VALID_BUILDERS)
     assert {case[0] for case in invalid_cases()} >= set(CORE_PAYLOADS)
     assert (
-        len(CORE_PAYLOADS) == 55
-    )  # A1 §4: +V3DecisionCommand, +SeasonRevisionNote; A2 §6: +SeasonCostsV3
+        len(CORE_PAYLOADS) == 58
+    )  # A1 §4: +V3DecisionCommand, +SeasonRevisionNote; A2 §6: +SeasonCostsV3; A3 §2.2: +V3ScopedStepInput, +TrackCancelledPayload, +TrackRewoundPayload
 
 
 def test_generated_files_validate() -> None:

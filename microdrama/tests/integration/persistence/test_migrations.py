@@ -24,7 +24,7 @@ from microdrama.persistence import (
     register_asset,
     status,
 )
-from microdrama.persistence.db import translate_db_error
+from microdrama.persistence.db import jsonb, translate_db_error
 from microdrama.persistence.migrate import MIGRATIONS_DIR, MigrationError, discover
 from microdrama.testing.seed import seed_episode, seed_season
 from microdrama.testing.services import EphemeralPostgres
@@ -120,6 +120,8 @@ EXPECTED_TABLES = {
     "season_budget_mutex",
     "budget_steps",
     "account_cap_amendments",
+    # A3 (0035)
+    "stale_artifacts",
 }
 
 
@@ -186,6 +188,7 @@ def test_v2_contract_document_migration_and_json_readback(pg_server_dsn: str) ->
         "0032",
         "0033",
         "0034",
+        "0035",
     ]
     with psycopg.connect(dsn) as conn:
         assert conn.execute("SELECT to_regclass('approved_slot_metadata')").fetchone()[0]
@@ -271,6 +274,7 @@ def test_season_story_ledger_migration_preserves_existing_document(pg_server_dsn
         "0032",
         "0033",
         "0034",
+        "0035",
     ]
     ledger = v2_season_story_ledger()
     ledger_body = ledger.model_dump(mode="json")
@@ -344,6 +348,7 @@ def test_pre_0019_backup_restore_recovers_checkpoint(pg_server_dsn: str, tmp_pat
         "0032",
         "0033",
         "0034",
+        "0035",
     ]
     restored_dsn = _fresh_db(pg_server_dsn)
     subprocess.run(
@@ -487,7 +492,7 @@ def test_a_t16_populated_0027_upgrade_to_head(pg_server_dsn: str) -> None:
             jobs_before = tx.fetchall("SELECT * FROM jobs ORDER BY id")
 
         applied = migrate(dsn)
-        assert applied == ["0028", "0029", "0030", "0031", "0032", "0033", "0034"]
+        assert applied == ["0028", "0029", "0030", "0031", "0032", "0033", "0034", "0035"]
 
         with db.transaction(readonly=True) as tx:
             # every existing row compared and unchanged in its pre-existing columns
@@ -648,7 +653,7 @@ def test_a2_0032_upgrade_on_populated_v1(pg_server_dsn: str) -> None:
                 tx.fetchone("SELECT * FROM budget_accounts WHERE id = %s", (account_id,))
             )
 
-        assert migrate(dsn) == ["0032", "0033", "0034"]
+        assert migrate(dsn) == ["0032", "0033", "0034", "0035"]
 
         with db.transaction(readonly=True) as tx:
             account_after = dict(
@@ -831,7 +836,7 @@ def test_a2_0033_mutex_steps_and_step_attribution(pg_server_dsn: str) -> None:
                 (charge_id, account_id, reservation_id, uuid.uuid4(), jsonb({"kind": "ACCRUAL"})),
             )
 
-        assert migrate(dsn) == ["0033", "0034"]
+        assert migrate(dsn) == ["0033", "0034", "0035"]
 
         with db.transaction(readonly=True) as tx:
             assert (
@@ -1031,7 +1036,7 @@ def test_a2_0034_cap_amendments_and_runtime_role(pg_server_dsn: str, runtime_log
                 (account_id, season_id, episode_id),
             )
 
-        assert migrate(dsn) == ["0034"]
+        assert migrate(dsn) == ["0034", "0035"]
 
         with db.transaction(readonly=True) as tx:
             assert all(state == "APPLIED" for _, _, state in status(dsn))
@@ -1130,3 +1135,204 @@ def test_lo_c6_md_apply_cap_amendment_body_matches_registry(db) -> None:
     for (table, ordered), (_, order_required) in zip(parsed, declared, strict=True):
         if order_required:
             assert ordered, f"{table}: v1.3 rank 7b requires the multi-row lock's ORDER BY"
+
+
+# --- A3 (0035): the fence-input CHECK and stale_artifacts (A-T16 A3 part) --------------------------
+
+
+def _v3_job_values(season_id: uuid.UUID, key: str, fence_input: object) -> tuple:
+    """Column values for a direct-SQL track-bearing job row; ``fence_input`` is
+    inserted verbatim as the ``expected_content_revision`` JSON value (a sentinel
+    MISSING drops the key entirely). Fractional/exponent probes bypass the house
+    ``jsonb()`` float guard with psycopg's raw adapter: the DB CHECK, not the
+    Python convention, is what these rows must be refused by."""
+    if fence_input is _MISSING:
+        payload: dict = {"season_id": str(season_id)}
+    else:
+        payload = {"season_id": str(season_id), "expected_content_revision": fence_input}
+    stored = psycopg.types.json.Jsonb(payload) if isinstance(fence_input, float) else jsonb(payload)
+    return (
+        uuid.uuid4(),
+        "v3.test.step",
+        1,
+        "production",
+        f"at16a3:{key}:{uuid.uuid4().hex[:8]}",
+        "a" * 64,
+        stored,
+        season_id,
+        "planning",
+        "at16a3-" + key,
+    )
+
+
+_MISSING = object()
+
+
+class _RawJson:
+    """A pre-serialised JSON text (sent verbatim), for spellings like ``1e2`` the
+    Python float path cannot express."""
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+
+def _insert_v3_job(conn, season_id: uuid.UUID, key: str, fence_input: object) -> None:
+    values = list(_v3_job_values(season_id, key, fence_input))
+    if isinstance(fence_input, _RawJson):
+        values[6] = psycopg.types.json.Jsonb(fence_input.text, dumps=lambda t: t)
+    conn.execute(
+        "INSERT INTO jobs (id, job_type, job_version, queue, semantic_key, input_hash, "
+        "input, status, season_id, track, logical_work_id) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, 'QUEUED', %s, %s, %s)",
+        tuple(values),
+    )
+
+
+def test_a3_0035_fence_input_and_stale_artifacts_upgrade(pg_server_dsn: str) -> None:
+    """A-T16 (A3 part): 0035 applies on a populated V1 database at the 0034 head.
+
+    Every existing row survives compared, applied 0001-0034 checksums are unchanged
+    (the migrator refuses changed applied files, so applying proves them), the fence
+    CHECK is satisfied on every V1 row (track IS NULL), ``stale_artifacts`` lands in
+    EXPECTED_TABLES with its catalog guards (TRUNCATE, integer numbers, append-only),
+    and the N3-1 direct-SQL rejection matrix holds: track-bearing rows are refused for
+    missing, JSON null, string (including digit strings), boolean, fractional, negative
+    and overflowing (> int4) ``expected_content_revision`` values, while every
+    integer-valued JSON spelling is admitted (jsonb normalises ``1e2`` to ``100``).
+    """
+    from microdrama.testing.seed import seed_episode, seed_job, seed_owner, seed_season
+
+    dsn = _fresh_db(pg_server_dsn)
+    assert migrate(dsn, target="0034")[-1] == "0034"
+    with Database(dsn) as db:
+        with db.transaction() as tx:
+            owner = seed_owner(tx)
+            season_id = seed_season(tx, owner_id=owner, state="SEASON_APPROVED")
+            episode_id = seed_episode(tx, season_id, state="AWAITING_FINAL_REVIEW")
+            seed_job(tx, semantic_key="at16a3:v1")
+        with db.transaction(readonly=True) as tx:
+            jobs_before = [dict(r) for r in tx.fetchall("SELECT * FROM jobs ORDER BY id")]
+
+        assert migrate(dsn) == ["0035"]
+
+        with db.transaction(readonly=True) as tx:
+            jobs_after = [dict(r) for r in tx.fetchall("SELECT * FROM jobs ORDER BY id")]
+            assert jobs_after == jobs_before  # the fence CHECK passes trivially (track IS NULL)
+            assert all(state == "APPLIED" for _, _, state in status(dsn))
+
+        with psycopg.connect(dsn) as conn:
+            # --- N3-1: every malformed shape is refused on INSERT -------------------------
+            for key, bad in (
+                ("missing", _MISSING),
+                ("json_null", None),
+                ("string", "7"),
+                ("digit_string", "007"),
+                ("boolean", True),
+                ("fractional", 1.5),
+                ("negative", -1),
+                ("overflow", 2147483648),
+            ):
+                with pytest.raises(psycopg.errors.CheckViolation):
+                    with conn.transaction():
+                        _insert_v3_job(conn, season_id, key, bad)
+            # integer-valued numbers in any JSON spelling are admitted (jsonb
+            # normalises the exponent form to the integer 100 before any guard)
+            exponent_form = _RawJson(
+                '{"season_id": "' + str(season_id) + '", "expected_content_revision": 1e2}'
+            )
+            for key, good in (("plain", 3), ("exponent", exponent_form), ("zero", 0)):
+                with conn.transaction():
+                    _insert_v3_job(conn, season_id, key, good)
+            # a V1 row (track NULL) is untouched by the CHECK whatever its input
+            with conn.transaction():
+                conn.execute(
+                    "INSERT INTO jobs (id, job_type, job_version, queue, semantic_key, "
+                    "input_hash, input, status) VALUES (%s, 'v1.thing', 1, 'production', "
+                    "%s, %s, %s, 'QUEUED')",
+                    (
+                        uuid.uuid4(),
+                        "at16a3:v1-free",
+                        "b" * 64,
+                        jsonb({"anything": "no fence required"}),
+                    ),
+                )
+            # UPDATE of the immutable input is refused (identity trigger)
+            with pytest.raises(psycopg.Error):
+                with conn.transaction():
+                    conn.execute(
+                        "UPDATE jobs SET input = input || '{\"expected_content_revision\": 99}' "
+                        "WHERE track = 'planning' AND semantic_key LIKE 'at16a3:plain:%'"
+                    )
+
+            # --- stale_artifacts: N3-4 CHECK semantics + guards ---------------------------
+            tracked_jobs = [
+                row[0]
+                for row in conn.execute(
+                    "SELECT id FROM jobs WHERE track = 'planning' ORDER BY created_at, id"
+                ).fetchall()
+            ]
+            assert len(tracked_jobs) >= 3
+            job_id, other_job_id = tracked_jobs[0], tracked_jobs[1]
+
+            def insert_stale(job: uuid.UUID, actual: int, reason: str, row_id: uuid.UUID) -> None:
+                with conn.transaction():
+                    conn.execute(
+                        "INSERT INTO stale_artifacts (id, job_id, season_id, episode_id, track, "
+                        "expected_content_revision, actual_content_revision, reason) "
+                        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+                        (row_id, job, season_id, episode_id, "planning", 4, actual, reason),
+                    )
+
+            with pytest.raises(psycopg.errors.CheckViolation):
+                insert_stale(job_id, 3, "stale_content_revision", uuid.uuid4())  # actual < expected
+            with pytest.raises(psycopg.errors.CheckViolation):
+                insert_stale(job_id, 4, "stale_content_revision", uuid.uuid4())  # equal + stale
+            insert_stale(job_id, 4, "cancelled_operation_result", uuid.uuid4())  # N3-4's equal case
+            insert_stale(other_job_id, 9, "stale_content_revision", uuid.uuid4())  # strict proof
+            with pytest.raises(psycopg.errors.CheckViolation):
+                insert_stale(job_id, 9, "no-such-reason", uuid.uuid4())  # reason vocabulary
+
+            # append-only: UPDATE and DELETE refused
+            evidence = conn.execute("SELECT id FROM stale_artifacts LIMIT 1").fetchone()[0]
+            with pytest.raises(psycopg.Error):
+                with conn.transaction():
+                    conn.execute(
+                        "UPDATE stale_artifacts SET reason = 'stale_content_revision' "
+                        "WHERE id = %s",
+                        (evidence,),
+                    )
+            with pytest.raises(psycopg.Error):
+                with conn.transaction():
+                    conn.execute("DELETE FROM stale_artifacts WHERE id = %s", (evidence,))
+            # statement TRUNCATE refused
+            with pytest.raises(psycopg.Error), conn.transaction():
+                conn.execute("TRUNCATE stale_artifacts")
+            # integer-numbers guard: a fractional number inside the jsonb evidence
+            # (raw adapter — the house jsonb() helper refuses floats at the door,
+            # the DB trigger is the backstop being probed here)
+            with pytest.raises(psycopg.errors.CheckViolation):
+                with conn.transaction():
+                    conn.execute(
+                        "INSERT INTO stale_artifacts (id, job_id, season_id, track, "
+                        "expected_content_revision, actual_content_revision, reason, "
+                        "artifact_refs) VALUES (%s, %s, %s, %s, 1, 2, "
+                        "'stale_content_revision', %s)",
+                        (
+                            uuid.uuid4(),
+                            job_id,
+                            season_id,
+                            "planning",
+                            psycopg.types.json.Jsonb([{"kind": "image", "id": "x", "sha256": 1.5}]),
+                        ),
+                    )
+            # one evidence row per (job, operation): a replay must not duplicate
+            with pytest.raises(psycopg.errors.UniqueViolation):
+                with conn.transaction():
+                    conn.execute(
+                        "INSERT INTO stale_artifacts (id, job_id, season_id, track, "
+                        "expected_content_revision, actual_content_revision, reason) "
+                        "VALUES (%s, %s, %s, %s, 4, 4, 'cancelled_operation_result')",
+                        (uuid.uuid4(), job_id, season_id, "planning"),
+                    )
+
+    assert EXPECTED_TABLES <= _tables(dsn)

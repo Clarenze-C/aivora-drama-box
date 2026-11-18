@@ -5,6 +5,18 @@
     "model": "SeasonRevisionNote",
     "reason": "a note key is never empty"
   },
+  "examples/v3/invalid/TrackCancelledPayload__empty_reason.json": {
+    "expect": "invalid",
+    "json_schema_rejects": true,
+    "model": "TrackCancelledPayload",
+    "reason": "a cancellation carries its reason"
+  },
+  "examples/v3/invalid/TrackRewoundPayload__negative_revision_after.json": {
+    "expect": "invalid",
+    "json_schema_rejects": true,
+    "model": "TrackRewoundPayload",
+    "reason": "the fence after a rewind is never negative"
+  },
   "examples/v3/invalid/V3DecisionCommand__v3_episode_gate_without_episode.json": {
     "expect": "invalid",
     "json_schema_rejects": true,
@@ -35,10 +47,32 @@
     "model": "V3DecisionCommand",
     "reason": "season-gate decisions carry notes, never feedback"
   },
+  "examples/v3/invalid/V3ScopedStepInput__foreign_track.json": {
+    "expect": "invalid",
+    "json_schema_rejects": true,
+    "model": "V3ScopedStepInput",
+    "reason": "the track vocabulary is planning/production/release"
+  },
+  "examples/v3/invalid/V3ScopedStepInput__negative_fence.json": {
+    "expect": "invalid",
+    "json_schema_rejects": true,
+    "model": "V3ScopedStepInput",
+    "reason": "the expected content revision is never negative"
+  },
   "examples/v3/valid/SeasonRevisionNote.json": {
     "canonical_sha256": "f9f7dfa4f37001bd914b10d2e7394bb0e0f54b4248adaec888ce681af9f9622f",
     "expect": "valid",
     "model": "SeasonRevisionNote"
+  },
+  "examples/v3/valid/TrackCancelledPayload.json": {
+    "canonical_sha256": "05857524d922f38daf55218cf65f02da432310bdb8ce91fdb1646836aaf9a10e",
+    "expect": "valid",
+    "model": "TrackCancelledPayload"
+  },
+  "examples/v3/valid/TrackRewoundPayload.json": {
+    "canonical_sha256": "8c3a979ab10ed6b3164f02909bda59145275c7d14d0bf258837979b8062eadec",
+    "expect": "valid",
+    "model": "TrackRewoundPayload"
   },
   "examples/v3/valid/V3DecisionCommand.json": {
     "canonical_sha256": "c85f66113c0fc9663698924d5f43c9192ac1e054fbe1d5f44bc60e4e21e0aac0",
@@ -49,5 +83,10 @@
     "canonical_sha256": "f24915738d896d34937e841aa3b2b9d1e28cd5ebf6b849afa1656731ebc2aa08",
     "expect": "valid",
     "model": "V3DecisionCommand"
+  },
+  "examples/v3/valid/V3ScopedStepInput.json": {
+    "canonical_sha256": "4d30555d9b2cc4ba86493509c4f7d9daa8b4b386f4ed30117b78f7fdf5b733b8",
+    "expect": "valid",
+    "model": "V3ScopedStepInput"
   }
 }
