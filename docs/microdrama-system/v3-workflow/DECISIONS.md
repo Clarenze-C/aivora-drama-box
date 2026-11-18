@@ -267,3 +267,55 @@ shot).
 - **Operator: "1. Yes" (build a run-readiness package now; spec tonight) and "2. Approved"** (the one short live-capture
   pod's cost is counted **inside the $8 benchmark envelope**; total new exposure stays ≤ $8).
 - This is not the sign-off of the paid run: that remains a separate explicit approval of the concrete authorization.
+
+## Opus spec reviews: scope cuts and decisions (operator, 18 Nov)
+
+The operator took every recommended option in `opus-review-phase-F.md`, `opus-review-phase-E.md`
+and `opus-review-phase-G.md`. Each phase's v0.5 job applies these rulings together with that
+review's BLOCKING and SHOULD findings.
+
+**Phase F**
+- **OF-14 (a):** no `release` lane.
+  - Submit, poll, reconcile and `deliver_captions` run on `publication`.
+  - `teaser_cut` and `rebuild_dated` run on `production`.
+- **OF-15 (a):** corrective posts are deferred until after the first pilot. That covers F-7, §8.3
+  and carriers 9001+. The operator corrects a published CTA by hand. SPEC-v3 §15 records the
+  deferral.
+- **OF-16 (a):** the season-extension flow moves to post-pilot package F11, which owns V3-AT-31.
+  The carry-forward rule and F8's amendment fences (V3-AT-30) stay in F.
+- **OF-17 (a):** keep `rebind_release_slot`, with OF-8's trigger mechanism.
+
+**Phase E**
+- **OE-5 (a):** the end card burned into the video is date-free: `NEXT_EPISODE`,
+  `CONFIRMED_CONTINUATION` or `FINALE_FOLLOW`.
+  - Air times live only in F's metadata CTA.
+  - The calendar→CTA edge and the calendar fence on E jobs are dropped.
+  - **This deviates from SPEC-v3 §4.7 ("next air time").** The E v0.5 job amends §4.7's
+    end-card wording to match.
+- **OE-11 (a):** the pilot uses only the season's SFX library.
+  - Dropped: `edit_v3.sfx_fill`, E-T9 and E6's money critique.
+  - An uncovered SFX need is recorded as `unfilled` proposal metadata.
+  - That makes OE-8's `sfx_fill` half moot. OE-8's "`edit` owns no budget category" half still
+    applies.
+  - A card covers `sfx_fill` after pilot P1.
+- **OE-12 (a):** overlapping utterances merge into one caption cue, and ED6 is dropped.
+- **OE-13 (a):** the recap binding stays as specified for the pilot. Revisit it with P1
+  throughput data.
+- **OE-9:** the SHOULD fix applies. The optional pre-approval cut is not taken.
+
+**Phase G**
+- **OG-9 (b):** drop the omitted-intent seed. A restored deployment boots with every provider
+  switch off, and the operator re-enables them after recording the reconcile in `RestoreProofV3`.
+- **OG-10 (b):** the nightly proof restores and verifies only. It starts no worker, scheduler or
+  sender.
+- **OG-11 (b):** `LiveClaimV3` and `record_live_claim` are deferred to the O-G9 extension or the
+  first production LAUNCH.
+- **OG-14 (a):** the calibration is the reduced cast's initial batch, bounded by
+  `approve_setup_budget`.
+- **OG-15 (a):** G closes when AT-17 passes. SPEC-v3 §16.3's throughput row is recorded
+  UNMEASURED, and a Mission Control card reads it from the first two production weeks.
+
+**Cross-phase follow-ups** for the B and C reviews (22 Nov) and the D spec:
+- **OF-3:** B's numbering refuses 9000 and above. C, D and E work selection excludes carriers.
+- **OE-2:** D owns RENDERING→EDITING (ED7).
+- **OG-3:** C's O-C4 provisional-price exception (GD5), built in C3.

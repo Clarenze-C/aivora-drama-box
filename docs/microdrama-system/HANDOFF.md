@@ -223,8 +223,17 @@ Everything below this section is history. This section is the live state.
       the weekly reset: timer `v3-spec-opus-review-bc` fires at 22 Nov 16:30Z and reruns the chain,
       which skips the specs already done. B builds only after A6c, so this costs no critical-path
       time.
-    - The CUT and OPERATOR items are with the operator. The F, E and G fix jobs are queued once
-      they decide.
+    - **Operator, 18 Nov:** took every recommended CUT and OPERATOR option. They are recorded in
+      `DECISIONS.md` ("Opus spec reviews: scope cuts and decisions"), together with the cross-phase
+      follow-ups for B, C and D.
+    - **Queued fix jobs (GLM, docs only, no commits):**
+      - One template, `opus-review-apply-brief.md`, rendered as `phase-{f,e,g}-v05-brief.md`.
+      - F runs first (unit `f-spec-v05-after-a3`), then E and G (unit `spec-fixes-eg-after-f`).
+      - Neither starts until A3 is done.
+      - Each writes `phase-<p>-v05-REPORT.md`, marker `PHASE <P> v0.5: DONE`.
+      - The orchestrator commits on accept.
+    - **Cards to file:** `sfx_fill` after P1 (OE-11); G's throughput row from the first two
+      production weeks (OG-15).
     - **Next:**
       1. **Done 23:00Z: Opus verified V1-LOCKFIX and the residuals at `3b5cb33`: 61 passed.**
          - The set: the K1/K1b/K2/K3 races, the tracer units, `test_lock_order.py`, A2R-15's six
