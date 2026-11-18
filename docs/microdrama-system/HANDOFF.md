@@ -184,11 +184,30 @@ Everything below this section is history. This section is the live state.
       P0–P6, and D-7's render-admission forecast gate in P6.
     - Unit `a3-build`, script `scratchpad/keep/a3-build-loop.sh`, effort xhigh. It resumes across
       z.ai windows and stops after 10 runs.
-    - The unit runs with `MemoryMax=4G` and `OOMScoreAdjust=500`. Host memory was tight (2 GB
-      free with the ICT shadow run), so the OOM killer picks the A3 build before ICT.
+    - The unit runs with `MemoryMax=4G` only, because host memory was tight (2 GB free with the ICT
+      shadow run). The first two launches also set `OOMScoreAdjust=500`. That made every headless
+      claude exit within seconds with no transcript (memory note
+      `oomscoreadjust-breaks-headless-claude`). Relaunched without it at ~04:00Z; running.
     - Report `a3-build-REPORT.md`, marker `A3: ALL PACKAGES DONE`.
     - After it, per the round budget: one Codex review (xhigh), one GLM fix round (BLOCKING
       production findings only), one Codex check (effort high), then the gate.
+    - Progress at 05:50Z: P0 `65b4120` and P1 `1764e19` committed; P2 building.
+  - **Opus spec reviews STARTED (18 Nov ~06:00Z, operator request):**
+    - C, E, F and G were drafted, revised and ruled by GLM over the weekend; B's v0.4–v0.6 were
+      GLM's too. All were written before the final A1–A3 notes and LOCK-ORDER v1.3.
+    - Brief `v3-workflow/opus-spec-review-brief.md` (one template). Each review runs as a separate
+      headless `ai-route plan` job (Opus, effort high, $8 cap), one at a time, in the order
+      F, B, C, E, G.
+    - Unit `v3-spec-opus-review`, script `scratchpad/keep/opus-spec-review-chain.sh`. It retries
+      every 20 minutes if Opus is off pace or its 5h window is spent.
+    - Outputs: `opus-review-phase-<P>.md`, marker `OPUS REVIEW <P>: DONE`. Findings are BLOCKING,
+      SHOULD, CUT (scope cuts for the operator) or OPERATOR, each with exact fix text.
+    - **F:** v0.4 already applied the round-2 rulings, so this review is F's round-3 check and
+      replaces the Codex r3.
+    - **Queued:** F v0.5 (GLM applies the BLOCKING and SHOULD findings; brief
+      `phase-f-v05-brief.md`). Unit `f-spec-v05-after-a3` starts it once A3 is done and the F
+      review is in. It does not commit; the orchestrator commits on accept.
+    - Fix jobs for B, C, E and G get queued once their findings land, before each phase builds.
     - **Next:**
       1. **Done 23:00Z: Opus verified V1-LOCKFIX and the residuals at `3b5cb33`: 61 passed.**
          - The set: the K1/K1b/K2/K3 races, the tracer units, `test_lock_order.py`, A2R-15's six
