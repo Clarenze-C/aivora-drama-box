@@ -447,6 +447,64 @@ def test_at8_lease_lost_stops_without_finish_and_finish_is_refused_after(db, wor
         world.jobs.finish(job_id, worker_id="at8-leaselost", outcome=Succeeded(result={}))
 
 
+def test_at8_ownership_loss_inside_the_handler_fences_the_guarded_write(db, world) -> None:
+    """A3R-2: after the name-lock connection dies mid-handler, the handler-facing
+    guarded mutation (``lease_guard``) and ``heartbeat`` refuse BEFORE the write:
+    the ownership validator is checked inside them, not only around runtime
+    claims/finish/defer — an unexpired incarnation lease alone never authorises
+    the zombie process to write, and the loss is never converted to a Failed."""
+    from microdrama.core.jobs import Succeeded
+    from microdrama.workers.name_lock import WorkerOwnershipLost
+    from microdrama.workers.runtime import QueueSlots, WorkerDeployment
+
+    class _LostNameLock:
+        def __init__(self) -> None:
+            self.lost = False
+
+        def check(self) -> None:
+            if self.lost:
+                raise WorkerOwnershipLost("name lock connection lost (test)")
+
+    lock = _LostNameLock()
+    events: list[str] = []
+
+    def handler(context):  # noqa: ANN001
+        lock.lost = True  # the dedicated connection died while the handler ran
+        events.append("handler")
+        try:
+            world.jobs.heartbeat(context.job.id, worker_id=context.worker_id, lease_ms=300_000)
+            events.append("heartbeat-done")
+        except WorkerOwnershipLost:
+            events.append("heartbeat-refused")
+            raise
+        try:
+            with db.transaction() as tx:
+                world.jobs.lease_guard(tx, context.job.id, worker_id=context.worker_id)
+            events.append("write-done")
+        except WorkerOwnershipLost:
+            events.append("write-refused")
+            raise
+        return Succeeded(result={})
+
+    runtime = world.runtime_for(
+        WorkerDeployment(
+            name="at8-ownguard",
+            slots=(QueueSlots(QueueName.PRODUCTION, 1),),
+            handlers={"at8.signal": handler},
+        ),
+        incarnation="inc-a3r2",
+        name_lock=lock,
+    )
+    job_id = _signal_job(db, world, note="ownguard")
+    with pytest.raises(WorkerOwnershipLost):
+        runtime.run_cycle()
+    assert "heartbeat-done" not in events  # the heartbeat refused before extending
+    assert "write-done" not in events  # the guarded write never ran
+    row = _job(db, job_id)
+    assert row["status"] == JobStatus.RUNNING.value  # no finish, never a Failed
+    assert row["outcome"] is None
+
+
 # --- D-7: the render dispatch gate (forecast_gate_blockers at first dispatch) ------------------
 
 

@@ -66,7 +66,7 @@ from microdrama.core.jobs import (
 )
 from microdrama.core.v3_tracks import ScopeCancelled, StaleContentRevision
 from microdrama.persistence.db import Database, Tx
-from microdrama.workers.name_lock import lease_identity
+from microdrama.workers.name_lock import WorkerOwnershipLost, lease_identity
 
 # Job types whose paid GPU work makes episodes mutually exclusive initially.
 GPU_EXCLUSIVE_TYPES: frozenset[str] = frozenset({"render.shot"})
@@ -204,6 +204,11 @@ class WorkerRuntime:
         self._deployment = deployment
         self._lease_identity = lease_identity(deployment.name, incarnation)
         self._name_lock = name_lock
+        if name_lock is not None:
+            # A3R-2: propagate the ownership validator into every handler-facing
+            # guarded mutation (``lease_guard``) and ``heartbeat`` — the runtime's
+            # own boundary checks cannot fence a write made inside the handler.
+            jobs.bind_ownership_validator(self._check_ownership)
 
     # --- ownership (A3 §5.1, N3R3-3) ----------------------------------------------------
 
@@ -341,6 +346,12 @@ class WorkerRuntime:
                     "LEASE_LOST",
                     "no finish; left for reconciliation",
                 )
+            except WorkerOwnershipLost:
+                # A3R-2: the ownership check inside a handler-facing guarded
+                # mutation or heartbeat fired — stop IMMEDIATELY, never a Failed
+                # attempt, never a finish; the process exits non-zero at the run
+                # loop rather than run unowned (A3 §5.1's N3R3-3 discipline).
+                raise
             except (StaleContentRevision, ScopeCancelled) as error:
                 # A3 §3.2: an admission seam (enqueue/claim pre-checks shrank the
                 # window; the submit/collect seam closed it) rejected this dispatch —

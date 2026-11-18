@@ -16,7 +16,7 @@ Invariants:
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
@@ -370,6 +370,24 @@ class JobService:
         self._db = db
         self._clock = clock
         self._ids = ids
+        # A3 §5.1 (A3R-2): the worker runtime's name-ownership check, injected by
+        # ``bind_ownership_validator`` — checked inside every handler-facing
+        # guarded mutation and heartbeat BEFORE the write, so a process that lost
+        # its name (dedicated lock connection dead, a same-name replacement
+        # running) cannot act on its own still-unexpired incarnation lease.
+        self._ownership_validator: Callable[[], None] | None = None
+
+    def bind_ownership_validator(self, validator: Callable[[], None]) -> None:
+        """Register the runtime's name-ownership check (A3R-2). Binding a second,
+        DIFFERENT validator is refused: a shared service must never validate one
+        process's writes against another process's name lock."""
+        if self._ownership_validator is not None and self._ownership_validator != validator:
+            raise Conflict("an ownership validator is already bound to this job service")
+        self._ownership_validator = validator
+
+    def _check_ownership(self) -> None:
+        if self._ownership_validator is not None:
+            self._ownership_validator()
 
     # -- internals --------------------------------------------------------------------
 
@@ -963,10 +981,15 @@ class JobService:
         lease_ms: int,
         now: datetime | None = None,
     ) -> Job:
-        """Extend a live lease. An expired lease cannot be revived."""
+        """Extend a live lease. An expired lease cannot be revived.
+
+        A3R-2: a bound ownership validator is checked BEFORE the write — a
+        process that lost its worker name never extends a lease, even one its
+        unexpired incarnation still matches."""
         worker = _worker(worker_id)
         lease = _lease_ms(lease_ms)
         instant = self._now(now)
+        self._check_ownership()
         with self._db.transaction() as tx:
             row = self._lock(tx, job_id)
             if not self._holds_lease(row, worker, instant):
@@ -1008,7 +1031,14 @@ class JobService:
         ``begin``, so an ambiguous external submission is always visible to recovery. It must wrap
         ``record_result`` too: an operation may only be settled by the worker that still holds the
         lease that authorised it, so a zombie worker cannot report results after expiry.
+
+        A3R-2: a bound ownership validator runs BEFORE the lock and the write —
+        after the runtime's dedicated name-lock connection died, an unexpired
+        incarnation lease alone never authorises the old process's guarded
+        mutations; the incarnation comparison itself stays here, under the row
+        lock.
         """
+        self._check_ownership()
         worker = _worker(worker_id)
         instant = self._now(now)
         row = tx.fetchone(
