@@ -22,6 +22,7 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from dataclasses import replace as dataclass_replace
 from datetime import datetime, timedelta
@@ -672,6 +673,7 @@ class LlmStep:
         gateway_unavailable_retry_ms: int = GATEWAY_UNAVAILABLE_RETRY_MS,
         max_transport_failures: int = MAX_TRANSPORT_FAILURES,
         gate: bool = True,
+        admission: Callable[[Any, JobContext], None] | None = None,
     ) -> None:
         self._jobs = jobs
         self._db = db
@@ -683,6 +685,13 @@ class LlmStep:
         self._gateway_unavailable_retry_ms = gateway_unavailable_retry_ms
         self._max_transport_failures = max_transport_failures
         self._gate = gate
+        # A3 §3.2 (the admission seam): an injected callable invoked at the TOP of
+        # _begin_under_lease's and _rearm_under_lease's own transactions, before
+        # _guarded — the V3 composition passes the fence (fence SHARE #2/3 incl.
+        # ancestor → lease_guard job SHARE → begin/rearm). Stale →
+        # StaleContentRevision before any provider call; cancelled scope →
+        # ScopeCancelled; V1 compositions pass None and keep A0R-1 unchanged.
+        self._admission = admission
 
     # -- public entry ----------------------------------------------------------------------
 
@@ -781,6 +790,8 @@ class LlmStep:
     def _begin_under_lease(self, ctx: JobContext, call: FrozenLlmCall):
         now = self._clock.now()
         with self._db.transaction() as tx:
+            if self._admission is not None:
+                self._admission(tx, ctx)
             self._guarded(ctx, tx)
             op = provider_ops.begin(
                 tx,
@@ -800,6 +811,8 @@ class LlmStep:
     def _rearm_under_lease(self, ctx: JobContext, op, call: FrozenLlmCall):
         now = self._clock.now()
         with self._db.transaction() as tx:
+            if self._admission is not None:
+                self._admission(tx, ctx)
             self._guarded(ctx, tx)
             return provider_ops.resubmit_allowed(
                 tx,

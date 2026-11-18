@@ -188,6 +188,17 @@ def _summary(rows: list[dict[str, Any]]) -> str:
     return ", ".join(f"{row['id']}={row['state']}" for row in rows)
 
 
+def _require_reservation(operation_kind: str, reservation_id: UUID | None) -> None:
+    """Every metered provider operation needs a budget reservation (A3 factors
+    this guard so the V1 begin and the V3 begin share one enforcement point)."""
+    if reservation_id is None and operation_kind not in UNMETERED_OPERATION_KINDS:
+        raise SchemaInvalid(
+            "every provider operation needs a budget reservation; "
+            f"{operation_kind} is not a registered unmetered kind",
+            operation_kind=operation_kind,
+        )
+
+
 def begin(
     tx: Tx,
     *,
@@ -230,12 +241,7 @@ def begin(
             raise SchemaInvalid(f"{name} must be a non-empty string of at most 500 characters")
     if not isinstance(request_hash, str) or len(request_hash) != 64:
         raise SchemaInvalid("request_hash must be a 64-character SHA-256 hex digest")
-    if reservation_id is None and operation_kind not in UNMETERED_OPERATION_KINDS:
-        raise SchemaInvalid(
-            "every provider operation needs a budget reservation; "
-            f"{operation_kind} is not a registered unmetered kind",
-            operation_kind=operation_kind,
-        )
+    _require_reservation(operation_kind, reservation_id)
     deadline = _aware(deadline_at, "deadline_at")
     instant = _aware(now, "now")
     if reservation_id is not None:
@@ -475,12 +481,196 @@ def resubmit_allowed(
     return _operation(updated)
 
 
+def _validate_reservation_linked(tx: Tx, reservation_id: UUID, job_id: UUID) -> None:
+    """The reservation-eligibility rule every begin shares: the reservation must
+    exist, be ACTIVE, and not be bound to a different job (one job's hold never
+    pays for another job's operation; unbound NULL stays allowed)."""
+    reservation = tx.fetchone(
+        "SELECT state, job_id FROM reservations WHERE id = %s FOR SHARE", (reservation_id,)
+    )
+    if reservation is None:
+        raise NotFound(f"reservation {reservation_id} not found")
+    if reservation["state"] != "ACTIVE":
+        raise Conflict(
+            "reservation is not ACTIVE",
+            reservation_id=str(reservation_id),
+            state=reservation["state"],
+        )
+    if reservation["job_id"] is not None and reservation["job_id"] != job_id:
+        raise Conflict(
+            "reservation is bound to a different job",
+            reservation_id=str(reservation_id),
+            reservation_job_id=str(reservation["job_id"]),
+            job_id=str(job_id),
+        )
+
+
+def begin_v3(
+    tx: Tx,
+    *,
+    provider: str,
+    operation_kind: str,
+    client_token: str,
+    request_hash: str,
+    deadline_at: datetime,
+    job_id: UUID,
+    now: datetime,
+    reservation_id: UUID | None = None,
+    episode_id: UUID | None = None,
+) -> ProviderOperation:
+    """The V3 paid begin (A3 §3.2/§7, N3R3-2): #6 serialization/operation locks
+    BEFORE #7 reservation locks — ``lock_linked`` (6a) and the operation INSERT
+    (6c) come first, and the reservation FOR SHARE + eligibility validation (7b)
+    lands after them, validated atomically before the admission commits (a
+    refusal raises and rolls the INSERT back whole). V1 ``begin`` keeps its
+    pre-existing shape (#7 reservation SHARE → #6 advisories, the W1 waiver)
+    byte-identical for V1 callers; no V3 path takes the #7→#6 order."""
+    if job_id is None:
+        raise SchemaInvalid("provider operations must be linked to the job that owns them")
+    for name, value in (
+        ("provider", provider),
+        ("operation_kind", operation_kind),
+        ("client_token", client_token),
+    ):
+        if not isinstance(value, str) or not value or len(value) > 500:
+            raise SchemaInvalid(f"{name} must be a non-empty string of at most 500 characters")
+    if not isinstance(request_hash, str) or len(request_hash) != 64:
+        raise SchemaInvalid("request_hash must be a 64-character SHA-256 hex digest")
+    _require_reservation(operation_kind, reservation_id)
+    deadline = _aware(deadline_at, "deadline_at")
+    instant = _aware(now, "now")
+
+    lock_linked(tx, job_id, reservation_id)  # 6a plan first (N3R3-2)
+    existing = tx.fetchone(
+        "SELECT * FROM provider_operations WHERE provider = %s AND client_token = %s",
+        (provider, client_token),
+    )
+    if existing is not None:  # a replay: no new external call, whatever else is in flight
+        return _same_request(existing, operation_kind, request_hash)
+
+    operation_id = uuid.uuid4()
+    blocking = _linked_in_flight(
+        tx, job_id=job_id, reservation_id=reservation_id, exclude=operation_id
+    )
+    if blocking:
+        raise Conflict(
+            "a provider operation on this job or reservation is still in flight; "
+            "reconcile it before starting another",
+            operations=[{"id": str(row["id"]), "state": row["state"]} for row in blocking],
+            summary=_summary(blocking),
+        )
+    not_found = tx.fetchall(
+        "SELECT id, state FROM provider_operations WHERE job_id = %s "
+        "AND state IN ('NOT_FOUND', 'REFUSED_PRELAUNCH') ORDER BY created_at, id",
+        (job_id,),
+    )
+    if not_found:
+        raise Conflict(
+            "this job has a NOT_FOUND or REFUSED_PRELAUNCH provider operation; resubmit it "
+            "with resubmit_allowed (same client token) instead of starting a new one",
+            operations=[{"id": str(row["id"]), "state": row["state"]} for row in not_found],
+            summary=_summary(not_found),
+        )
+    inserted = tx.fetchone(
+        "INSERT INTO provider_operations (id, provider, operation_kind, client_token, request_hash, "
+        "job_id, reservation_id, state, attempt, deadline_at, episode_id, created_at, updated_at) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, 'PENDING_SUBMIT', 1, %s, %s, %s, %s) "
+        "ON CONFLICT (provider, client_token) DO NOTHING RETURNING *",
+        (
+            operation_id,
+            provider,
+            operation_kind,
+            client_token,
+            request_hash,
+            job_id,
+            reservation_id,
+            deadline,
+            episode_id,
+            instant,
+            instant,
+        ),
+    )
+    if inserted is None:  # pragma: no cover - the advisory lock makes this unreachable
+        existing = tx.fetchone(
+            "SELECT * FROM provider_operations WHERE provider = %s AND client_token = %s",
+            (provider, client_token),
+        )
+        if existing is None:
+            raise Conflict("provider operation changed during begin; retry")
+        return _same_request(existing, operation_kind, request_hash)
+    # 7b, after 6a/6c (N3R3-2): the reservation lock + eligibility, inside the
+    # same transaction — an ineligible reservation refuses and rolls the INSERT
+    # back with it.
+    if reservation_id is not None:
+        _validate_reservation_linked(tx, reservation_id, job_id)
+    _emit(tx, inserted, instant, None, _S.PENDING_SUBMIT.value)
+    return _operation(inserted)
+
+
+def resubmit_allowed_v3(
+    tx: Tx,
+    operation_id: UUID,
+    *,
+    now: datetime,
+    deadline_at: datetime | None = None,
+) -> ProviderOperation:
+    """The V3 paid rearm (A3 §3.2/§7, N3R3-2 + N3R4-2): NOT_FOUND only —
+    REFUSED_PRELAUNCH rearm stays exclusively ``llm.subscription``'s, and that
+    kind re-arms through the unmetered ``resubmit_allowed`` path. ``resubmit``
+    does not inherit ``begin``'s reservation SHARE/validation chain, so this path
+    establishes its OWN #6→#7 order (6a advisories → operation UPDATE → 7b
+    reservation lock + eligibility before the rearm commits)."""
+    instant = _aware(now, "now")
+    peek = tx.fetchone(
+        "SELECT job_id, reservation_id FROM provider_operations WHERE id = %s", (operation_id,)
+    )
+    if peek is None:
+        raise NotFound(f"provider operation {operation_id} not found")
+    lock_linked(tx, peek["job_id"], peek["reservation_id"])  # 6a plan first (N3R3-2)
+    row = _lock(tx, operation_id)
+    current = ProviderOperationState(row["state"])
+    if current is not ProviderOperationState.NOT_FOUND:
+        raise InvalidTransition(
+            f"only a NOT_FOUND operation may be re-armed on the V3 paid path; "
+            f"this one is {current.value}",
+            state=current.value,
+        )
+    blocking = _linked_in_flight(
+        tx, job_id=row["job_id"], reservation_id=row["reservation_id"], exclude=operation_id
+    )
+    if blocking:
+        raise Conflict(
+            "another provider operation on this job or reservation is in flight; "
+            "reconcile it before resubmitting",
+            operations=[{"id": str(op["id"]), "state": op["state"]} for op in blocking],
+            summary=_summary(blocking),
+        )
+    changes: dict[str, Any] = {
+        "state": ProviderOperationState.PENDING_SUBMIT.value,
+        "attempt": row["attempt"] + 1,
+    }
+    if deadline_at is not None:
+        changes["deadline_at"] = _aware(deadline_at, "deadline_at")
+    updated = update_with_revision(
+        tx, "provider_operations", operation_id, row["revision"], changes, now=instant
+    )
+    # 7b, after the operation UPDATE: the reservation lock + eligibility, inside
+    # the same transaction (an ineligible reservation refuses and rolls the
+    # rearm back with it).
+    if row["reservation_id"] is not None:
+        _validate_reservation_linked(tx, row["reservation_id"], row["job_id"])
+    _emit(tx, updated, instant, current.value, ProviderOperationState.PENDING_SUBMIT.value)
+    return _operation(updated)
+
+
 __all__ = [
     "ALLOWED_MOVES",
     "begin",
+    "begin_v3",
     "load",
     "lock_linked",
     "needs_reconcile",
     "record_result",
     "resubmit_allowed",
+    "resubmit_allowed_v3",
 ]

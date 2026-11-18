@@ -63,6 +63,7 @@ from microdrama.core.jobs import (
     Succeeded,
     WaitExternal,
 )
+from microdrama.core.v3_tracks import ScopeCancelled, StaleContentRevision
 from microdrama.persistence.db import Database
 
 # Job types whose paid GPU work makes episodes mutually exclusive initially.
@@ -287,6 +288,23 @@ class WorkerRuntime:
                     "LEASE_LOST",
                     "no finish; left for reconciliation",
                 )
+            except (StaleContentRevision, ScopeCancelled) as error:
+                # A3 §3.2: an admission seam (enqueue/claim pre-checks shrank the
+                # window; the submit/collect seam closed it) rejected this dispatch —
+                # the job finishes CANCELLED with the fence's own error code, never
+                # a generic Failed.
+                self._jobs.finish_admission_cancelled(
+                    job.id,
+                    worker_id=self._deployment.name,
+                    error_code=(
+                        "STALE_CONTENT"
+                        if isinstance(error, StaleContentRevision)
+                        else "SCOPE_CANCELLED"
+                    ),
+                    reason=error.code.lower(),
+                    now=now,
+                )
+                return RunReport(job.queue, job.id, job.job_type, "CANCELLED", error.code)
             except MicrodramaError as error:
                 outcome = Failed(error_code=error.code, detail=error.message)
             except Exception as error:  # a handler bug fails the attempt, never the worker

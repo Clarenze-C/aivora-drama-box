@@ -17,16 +17,20 @@ proven no-create never do.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 from uuid import UUID
 
 from microdrama.contracts.enums import GateType
 from microdrama.contracts.errors import (
+    Conflict,
     GateNotReady,
     InvalidTransition,
     NotAvailable,
     NotFound,
+    SchemaInvalid,
     StaleRevision,
 )
 from microdrama.contracts.season import CostPolicy
@@ -104,6 +108,273 @@ _UNAVAILABLE = {
     "rewind_for_amendment": "the amendment coordinator ships with A3/A4",
     "create_extension": "extension planning ships with phase B",
 }
+
+
+# --- the revision fence (A3 §3.1; module functions — JobService calls these) --------------------
+
+
+class StaleContentRevision(Conflict):
+    """The fence row moved past the job's expected revision (A3 §3.1, N3-8: 409)."""
+
+    code = "STALE_CONTENT_REVISION"
+
+
+class ScopeCancelled(Conflict):
+    """The scope (or an ancestor) is cancelled (A3 §3.1, N3-4: 409 — cancellation,
+    not staleness; a cancelled scope refuses admission at ANY revision)."""
+
+    code = "SCOPE_CANCELLED"
+
+
+@dataclass(frozen=True)
+class FenceScope:
+    """The resolved work scope of one V3 job (extension > episode > season)."""
+
+    season_id: UUID
+    episode_id: UUID | None = None
+    extension_id: UUID | None = None
+    track: str = ""
+
+
+def _scope_field(row: Any, name: str) -> Any:
+    if isinstance(row, Mapping):
+        return row.get(name)
+    return getattr(row, name, None)
+
+
+def _as_uuid(value: Any) -> UUID | None:
+    if value is None or value == "":
+        return None
+    return value if isinstance(value, UUID) else UUID(str(value))
+
+
+def resolve_fence_scope(job_row: Any) -> FenceScope | None:
+    """None for V1 rows (track IS NULL). Extension > episode > season resolution,
+    exactly the COALESCE order of A1's track_waits fence column (§3.3)."""
+    track = _scope_field(job_row, "track")
+    if track is None:
+        return None
+    season_id = _as_uuid(_scope_field(job_row, "season_id"))
+    if season_id is None:
+        raise SchemaInvalid("a tracked job names its season")
+    return FenceScope(
+        season_id=season_id,
+        episode_id=_as_uuid(_scope_field(job_row, "episode_id")),
+        extension_id=_as_uuid(_scope_field(job_row, "extension_id")),
+        track=str(track),
+    )
+
+
+def expected_revision_of(job_row: Any) -> int:
+    """The job input's ``expected_content_revision`` — a well-formed non-negative
+    int (the 0035 CHECK is the write-boundary backstop; this is the read-side
+    validation every fence entry point shares)."""
+    payload = _scope_field(job_row, "input")
+    raw = payload.get("expected_content_revision") if isinstance(payload, Mapping) else None
+    if not isinstance(raw, int) or isinstance(raw, bool) or raw < 0:
+        raise SchemaInvalid(
+            "a tracked job's payload carries its expected_content_revision fence "
+            "(a non-negative integer)"
+        )
+    return raw
+
+
+def _lock_fence_rows(tx: Tx, scope: FenceScope) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Lock the ancestor chain in the §6 order — #2 ``season_tracks`` SHARE first,
+    then the resolved fence row (#3 ``episode_tracks``, or #2 ``season_extensions``)
+    SHARE — ancestry-constrained (LOCK-ORDER §2/§3: a scope that mismatches its
+    season locks nothing and is refused). Returns (season_track, fence_row)."""
+    season = tx.fetchone(
+        "SELECT * FROM season_tracks WHERE season_id = %s FOR SHARE", (scope.season_id,)
+    )
+    if season is None:
+        raise GateNotReady("the season has no workflow track yet")
+    if scope.extension_id is not None:
+        row = tx.fetchone(
+            "SELECT se.* FROM season_extensions se "
+            "WHERE se.id = %s AND se.season_id = %s FOR SHARE OF se",
+            (scope.extension_id, scope.season_id),
+        )
+        if row is None:
+            raise NotFound(f"extension {scope.extension_id} not found in this season")
+    elif scope.episode_id is not None:
+        row = tx.fetchone(
+            "SELECT et.* FROM episode_tracks et JOIN episodes e ON e.id = et.episode_id "
+            "WHERE et.episode_id = %s AND e.season_id = %s FOR SHARE OF et",
+            (scope.episode_id, scope.season_id),
+        )
+        if row is None:
+            raise NotFound(f"episode {scope.episode_id} has no track in this season")
+    else:
+        row = season
+    return dict(season), dict(row)
+
+
+def _classify_locked(
+    season: Mapping[str, Any], fence_row: Mapping[str, Any], expected: int
+) -> tuple[str, int]:
+    """'cancelled' (cancelled_at on the scope or any ancestor — INDEPENDENTLY of
+    revision equality, N3-4), 'stale' (actual > expected) or 'current' (equal)."""
+    actual = int(fence_row["content_revision"])
+    # an extension's terminal marker is closed_at (§6.1: a closed extension is
+    # never re-opened); the tracks carry cancelled_at.
+    row_terminal = fence_row.get("cancelled_at", fence_row.get("closed_at"))
+    if season["cancelled_at"] is not None or row_terminal is not None:
+        return "cancelled", actual
+    if actual > expected:
+        return "stale", actual
+    if actual == expected:
+        return "current", actual
+    raise Conflict(
+        "the fence value is from the future: the job expects a content revision the "
+        "scope has never reached (corruption); refuse",
+        expected=expected,
+        actual=actual,
+    )
+
+
+def fence(tx: Tx, scope: FenceScope, *, expected: int) -> int:
+    """The A3 §3.1 admission fence: lock the ancestor chain (#2/#3 SHARE, held
+    through the caller's canonical mutation — the SHARE blocks an amendment's FOR
+    UPDATE bump until the mutation's transaction commits) and reject a cancelled
+    scope or ancestor with ``ScopeCancelled`` INDEPENDENTLY of revision equality
+    (N3-4). Returns the current revision when current == expected; raises
+    ``StaleContentRevision`` when actual > expected (the caller takes the quarantine
+    path) and ``Conflict`` when actual < expected (a fence value from the future:
+    corruption, refuse)."""
+    season, row = _lock_fence_rows(tx, scope)
+    classification, actual = _classify_locked(season, row, expected)
+    if classification == "cancelled":
+        raise ScopeCancelled(
+            "the work scope (or an ancestor) is cancelled; admission refused",
+            season_id=str(scope.season_id),
+        )
+    if classification == "stale":
+        raise StaleContentRevision(
+            f"the scope is at content revision {actual}; the job expected {expected}",
+            expected=expected,
+            actual=actual,
+        )
+    return actual
+
+
+def fence_classify(tx: Tx, scope: FenceScope, *, expected: int) -> str:
+    """N3R2-2: the recovery arm of the same ordered lock take. Locks the identical
+    ancestor chain in the identical §6 order and CLASSIFIES instead of raising —
+    'current', 'stale' or 'cancelled' — because recovery must settle exactly the
+    stale/cancelled conditions ``fence()`` rejects. Authority inspection only,
+    separated from admission rejection: the classification commits evidence and
+    accounting; only current execution may install content."""
+    season, row = _lock_fence_rows(tx, scope)
+    classification, _actual = _classify_locked(season, row, expected)
+    return classification
+
+
+def scope_cancelled(tx: Tx, scope: FenceScope) -> bool:
+    """Plain unlocked read of the same cancelled_at chain — admission checks only,
+    never a guarantee (§7)."""
+    season = tx.fetchone(
+        "SELECT cancelled_at FROM season_tracks WHERE season_id = %s", (scope.season_id,)
+    )
+    if season is not None and season["cancelled_at"] is not None:
+        return True
+    if scope.extension_id is not None:
+        row = tx.fetchone(
+            "SELECT closed_at AS cancelled_at FROM season_extensions WHERE id = %s",
+            (scope.extension_id,),
+        )
+    elif scope.episode_id is not None:
+        row = tx.fetchone(
+            "SELECT cancelled_at FROM episode_tracks WHERE episode_id = %s", (scope.episode_id,)
+        )
+    else:
+        row = None
+    return row is not None and row["cancelled_at"] is not None
+
+
+def current_revision(tx: Tx, scope: FenceScope) -> int:
+    """Plain unlocked read of the resolved fence row's content_revision — admission
+    checks only, never a guarantee (§7)."""
+    if scope.extension_id is not None:
+        value = tx.fetchval(
+            "SELECT content_revision FROM season_extensions WHERE id = %s",
+            (scope.extension_id,),
+        )
+    elif scope.episode_id is not None:
+        value = tx.fetchval(
+            "SELECT content_revision FROM episode_tracks WHERE episode_id = %s",
+            (scope.episode_id,),
+        )
+    else:
+        value = tx.fetchval(
+            "SELECT content_revision FROM season_tracks WHERE season_id = %s",
+            (scope.season_id,),
+        )
+    if value is None:
+        raise GateNotReady("the scope has no workflow track yet")
+    return int(value)
+
+
+def record_stale(
+    tx: Tx,
+    *,
+    job_row: Any,
+    operation_id: UUID | None,
+    artifact_refs: list[dict[str, Any]],
+    receipt_refs: list[dict[str, Any]],
+    expected: int,
+    actual: int,
+    reason: str,
+    now: datetime,
+) -> UUID:
+    """Append the ``stale_artifacts`` row; idempotent on (job_id, operation_id).
+    ``reason`` is 'stale_content_revision' (actual > expected) or
+    'cancelled_operation_result' (the cancellation path, actual >= expected — §4.1)."""
+    if reason not in ("stale_content_revision", "cancelled_operation_result"):
+        raise SchemaInvalid("reason must be stale_content_revision or cancelled_operation_result")
+    job_id = _as_uuid(_scope_field(job_row, "id"))
+    if job_id is None:
+        raise SchemaInvalid("record_stale needs the job row")
+    existing = tx.fetchone(
+        "SELECT id FROM stale_artifacts WHERE job_id = %s AND operation_id IS NOT DISTINCT FROM %s",
+        (job_id, operation_id),
+    )
+    if existing is not None:
+        return existing["id"]
+    # Two concurrent recovery callers both holding the fence SHARE locks can race
+    # here; the (job_id, operation_id) unique index is the backstop — the loser's
+    # INSERT aborts its whole transaction (no partial evidence, and settlement
+    # runs after commit only), and its next pass replays idempotently onto the
+    # surviving row.
+    return insert_row(
+        tx,
+        "stale_artifacts",
+        {
+            "id": uuid.uuid4(),
+            "job_id": job_id,
+            "operation_id": operation_id,
+            "season_id": _as_uuid(_scope_field(job_row, "season_id")),
+            "episode_id": _as_uuid(_scope_field(job_row, "episode_id")),
+            "extension_id": _as_uuid(_scope_field(job_row, "extension_id")),
+            "track": str(_scope_field(job_row, "track") or ""),
+            "artifact_refs": artifact_refs,
+            "receipt_refs": receipt_refs,
+            "expected_content_revision": expected,
+            "actual_content_revision": actual,
+            "reason": reason,
+            "created_at": now,
+        },
+        returning="id",
+    )["id"]
+
+
+def job_admission(tx: Tx, job_row: Any) -> None:
+    """The standard V3 admission callable (§3.2): resolve the scope, take the
+    ordered fence locks, reject stale/cancelled. V1 rows (no track) pass through."""
+    scope = resolve_fence_scope(job_row)
+    if scope is None:
+        return
+    fence(tx, scope, expected=expected_revision_of(job_row))
 
 
 # --- lease resolution (§8, N1R-9) --------------------------------------------------------------
@@ -1110,13 +1381,24 @@ __all__ = [
     "AVAILABLE_PRODUCTION_EDGES",
     "AVAILABLE_SEASON_RELEASE_EDGES",
     "EPISODE_RELEASE_STATES",
+    "FenceScope",
     "PLANNING_EDGES",
     "PLANNING_GATE_EDGES",
     "PLANNING_STATES",
     "PRODUCTION_STATES",
     "SEASON_RELEASE_STATES",
+    "ScopeCancelled",
+    "StaleContentRevision",
     "TrackService",
+    "current_revision",
     "dismiss_alert",
+    "expected_revision_of",
+    "fence",
+    "fence_classify",
+    "job_admission",
+    "record_stale",
+    "resolve_fence_scope",
+    "scope_cancelled",
     "season_live_lease_count",
     "scope_leases_resolved",
     "track_waits",

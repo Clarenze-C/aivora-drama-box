@@ -584,6 +584,33 @@ class JobService:
                 raise SchemaInvalid(
                     "a tracked job's payload carries its expected_content_revision fence"
                 )
+            # A3 §3.2 (the front door): the admission fence BEFORE the INSERT,
+            # SHARE held through it inside this caller-owned transaction. Every
+            # continuation reaches the fence through this one seam, because every
+            # enqueue does. A cancelled scope or ancestor refuses here too (N3-4)
+            # — a concurrent enqueue after a cancellation sweep cannot pass on
+            # revision equality.
+            from microdrama.core.v3_tracks import FenceScope, fence
+
+            fence_expected = payload.model_dump(mode="json")["expected_content_revision"]
+            if (
+                not isinstance(fence_expected, int)
+                or isinstance(fence_expected, bool)
+                or fence_expected < 0
+            ):
+                raise SchemaInvalid(
+                    "a tracked job's expected_content_revision fence is a non-negative integer"
+                )
+            fence(
+                tx,
+                FenceScope(
+                    season_id=season_id,
+                    episode_id=episode_id,
+                    extension_id=extension_id,
+                    track=track,
+                ),
+                expected=fence_expected,
+            )
         job_id = self._ids.new_id()
 
         inserted = tx.fetchone(
@@ -713,6 +740,68 @@ class JobService:
             event={"attempted": attempted},
         )
 
+    def _refuse_stale_admission(self, tx: Tx, row: Mapping[str, Any], *, now: datetime) -> bool:
+        """A3 §3.2, the claim admission arm — plain reads, never a lock (OQ-2: the
+        claim already holds the job row FOR UPDATE, so a track lock there would
+        order #5 before #2/3, the inversion the spec's lock table forbids;
+        correctness is anchored at the mutation fence). A cancelled-scope or stale
+        QUEUED candidate is finished ``CANCELLED`` and the next candidate is
+        considered — the handler never runs. WAITING_EXTERNAL candidates lease
+        normally: polling is observation, its result is fenced at collection."""
+        from microdrama.core.v3_tracks import (
+            current_revision,
+            expected_revision_of,
+            resolve_fence_scope,
+            scope_cancelled,
+        )
+
+        try:
+            scope = resolve_fence_scope(row)
+            if scope is None:
+                return False
+            expected = expected_revision_of(row)
+        except SchemaInvalid:
+            return (
+                False  # a malformed fence cannot happen past 0035; the mutation fence still guards
+            )
+        if scope_cancelled(tx, scope):
+            self._move(
+                tx,
+                row,
+                JobStatus.CANCELLED,
+                now=now,
+                changes={
+                    "error_code": "SCOPE_CANCELLED",
+                    "outcome": {"kind": "CANCELLED", "reason": "scope_cancelled"},
+                },
+                event={"reason": "scope_cancelled"},
+            )
+            return True
+        actual = current_revision(tx, scope)
+        if actual > expected:
+            self._move(
+                tx,
+                row,
+                JobStatus.CANCELLED,
+                now=now,
+                changes={
+                    "error_code": "STALE_CONTENT",
+                    "outcome": {
+                        "kind": "CANCELLED",
+                        "reason": "stale_content_revision",
+                        "expected": expected,
+                        "actual": actual,
+                    },
+                },
+                event={
+                    "reason": "stale_content_revision",
+                    "expected": expected,
+                    "actual": actual,
+                },
+            )
+            return True
+        return False
+
     def claim(
         self,
         queue: QueueName | str,
@@ -758,6 +847,8 @@ class JobService:
                     ops = _linked_ops(tx, row["id"], in_flight_only=True)
                     if ops:
                         self._quarantine(tx, row, ops=ops, now=instant, attempted="claim")
+                        continue
+                    if self._refuse_stale_admission(tx, row, now=instant):
                         continue
                 break
             _check_transition(JobStatus(row["status"]), JobStatus.RUNNING)
@@ -1120,15 +1211,41 @@ class JobService:
         proof = _text(evidence, "evidence")
         instant = self._now(now)
         with self._db.transaction() as tx:
-            row = self._lock(tx, job_id)
-            # A1 §7: the reconciliation resolver is a V1 execution path; a V3 job
-            # is never resumed or failed through it (the _w05 resolution path).
-            require_job_workflow(
-                tx,
-                season_id=row["season_id"],
-                episode_id=row["episode_id"],
-                expected="v1",
+            # A3 §3.2 (the reconciliation row): for V3 rows the ordered scope lock
+            # is `fence_classify` SHARE, taken BEFORE the job lock (track before
+            # job, §7) under the audited principal — a stale job is
+            # reconciliation's NORMAL input, so the entry lock classifies instead
+            # of rejecting it before the resolution could record anything
+            # (N3R3-1). V1 rows (track IS NULL) keep A1's refusal path exactly.
+            from microdrama.core.v3_tracks import (
+                current_revision,
+                expected_revision_of,
+                fence_classify,
+                record_stale,
+                resolve_fence_scope,
             )
+
+            peek = tx.fetchone(
+                "SELECT track, season_id, episode_id, extension_id, input FROM jobs WHERE id = %s",
+                (job_id,),
+            )
+            if peek is None:
+                raise NotFound(f"job {job_id} not found")
+            scope = resolve_fence_scope(peek)
+            classification: str | None = None
+            if scope is not None:
+                classification = fence_classify(tx, scope, expected=expected_revision_of(peek))
+            row = self._lock(tx, job_id)
+            if scope is None:
+                # A1 §7: the reconciliation resolver is a V1 execution path; a
+                # job without a work scope is never resumed or failed through
+                # the V3 arm (the _w05 resolution path).
+                require_job_workflow(
+                    tx,
+                    season_id=row["season_id"],
+                    episode_id=row["episode_id"],
+                    expected="v1",
+                )
             if row["status"] != JobStatus.NEEDS_RECONCILIATION.value:
                 raise InvalidTransition(
                     f"job is {row['status']}, not NEEDS_RECONCILIATION",
@@ -1140,6 +1257,20 @@ class JobService:
                 "evidence": proof,
                 "actor_kind": actor.kind.value,
             }
+            quarantined = scope is not None and classification != "current"
+            if resolution == "RESUME" and quarantined:
+                # N3-3: a resumed stale handler could only re-hit the fence at its
+                # first mutation — admission in disguise. A stale job's work
+                # continues, when justified, through a replacement job enqueued at
+                # the current revision (A1 replaces_job_id), which passes its own
+                # admission fence.
+                raise InvalidTransition(
+                    "RESUME is not offered to a stale or cancelled-scope job; resolve "
+                    "its operations observation-only (SUCCEEDED records quarantine "
+                    "evidence, FAILED closes them) or enqueue a replacement at the "
+                    "current revision",
+                    status=row["status"],
+                )
             if resolution == "RESUME":
                 worker = _worker(worker_id)
                 lease = _lease_ms(lease_ms)
@@ -1176,20 +1307,56 @@ class JobService:
                         "cannot resolve as SUCCEEDED: linked provider operations are not all "
                         f"recorded successes ({_ops_summary(not_recorded)})",
                     )
+                if quarantined:
+                    # A3 §3.2/OQ-3: a stale (or cancelled-scope) job's recorded
+                    # successes are certified as evidence — quarantine and
+                    # accounting commit WITHOUT installation (the existing
+                    # NEEDS_RECONCILIATION→SUCCEEDED transition is legal), so the
+                    # replacement work continues from a clean authority.
+                    expected = expected_revision_of(row)
+                    actual = current_revision(tx, scope)
+                    reason = (
+                        "stale_content_revision"
+                        if classification == "stale"
+                        else "cancelled_operation_result"
+                    )
+                    for op in ops:
+                        last = op["last_result"] or {}
+                        outputs = last.get("outputs") or [] if isinstance(last, Mapping) else []
+                        record_stale(
+                            tx,
+                            job_row=row,
+                            operation_id=op["id"],
+                            artifact_refs=[
+                                {
+                                    "kind": "provider_output",
+                                    "id": str(out.get("name") or op["id"]),
+                                    "object_key": out.get("provider_ref"),
+                                    "sha256": out.get("sha256"),
+                                }
+                                for out in outputs
+                                if isinstance(out, Mapping)
+                            ],
+                            receipt_refs=[],
+                            expected=expected,
+                            actual=actual,
+                            reason=reason,
+                            now=instant,
+                        )
+                outcome = {
+                    "kind": "SUCCEEDED",
+                    "reconciled": True,
+                    "evidence": proof,
+                    "operations": [str(op["id"]) for op in ops],
+                }
+                if quarantined:
+                    outcome["quarantined"] = True
                 updated = self._move(
                     tx,
                     row,
                     JobStatus.SUCCEEDED,
                     now=instant,
-                    changes={
-                        "error_code": None,
-                        "outcome": {
-                            "kind": "SUCCEEDED",
-                            "reconciled": True,
-                            "evidence": proof,
-                            "operations": [str(op["id"]) for op in ops],
-                        },
-                    },
+                    changes={"error_code": None, "outcome": outcome},
                     event=event,
                 )
             else:
@@ -1210,6 +1377,41 @@ class JobService:
                     },
                     event=event,
                 )
+            return _job(updated)
+
+    def finish_admission_cancelled(
+        self,
+        job_id: UUID,
+        *,
+        worker_id: str,
+        error_code: str,
+        reason: str,
+        now: datetime | None = None,
+    ) -> Job:
+        """A3 §3.2: finish a leased job CANCELLED with the fence's own error code
+        (``STALE_CONTENT`` / ``SCOPE_CANCELLED``) — never a generic Failed. The
+        fence rejection was already proven under the seam's own ordered locks; this
+        only records the control-flow consequence on the job row (job lock only,
+        no track lock)."""
+        worker = _worker(worker_id)
+        code = _text(error_code, "error_code", limit=200)
+        why = _text(reason, "reason")
+        instant = self._now(now)
+        with self._db.transaction() as tx:
+            row = self._lock(tx, job_id)
+            if not self._holds_lease(row, worker, instant):
+                raise Conflict("lease lost", job_id=str(job_id), status=row["status"])
+            updated = self._move(
+                tx,
+                row,
+                JobStatus.CANCELLED,
+                now=instant,
+                changes={
+                    "error_code": code,
+                    "outcome": {"kind": "CANCELLED", "reason": why},
+                },
+                event={"reason": why, "error_code": code},
+            )
             return _job(updated)
 
     def cancel(self, job_id: UUID, *, reason: str, now: datetime | None = None) -> Job:

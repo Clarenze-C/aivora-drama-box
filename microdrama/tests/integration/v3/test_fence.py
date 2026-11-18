@@ -1,0 +1,859 @@
+"""A-T12a (A3): the revision fence — scopes, admission, quarantine, the collector.
+
+The two-connection amendment races live in ``test_lock_order.py`` (§7's competing
+tests); this file proves the fence's own behaviours: the §3.3 scope resolution, the
+enqueue front door (N3-4), the claim admission arm (OQ-2's plain reads), the
+fenced-mutation rejection of a pre-cancelled scope, stale-result quarantine with
+money accounted normally (§3.4), the one-transaction collector (N3-6), the
+recovery arm without a worker lease (N3-3), the paid submit admission seam
+(N3R3-2) and the V3 reconciliation arm (N3R3-1).
+"""
+
+from __future__ import annotations
+
+import uuid
+from uuid import UUID
+
+import pytest
+
+from microdrama.contracts.cost import ProviderOperationResult
+from microdrama.contracts.enums import (
+    JobStatus,
+    Provenance,
+    ProviderOperationState,
+    QueueName,
+)
+from microdrama.contracts.errors import Conflict, InvalidTransition, SchemaInvalid
+from microdrama.contracts.hashing import canonical_hash
+from microdrama.contracts.jobs import JOB_SPECS_BY_TYPE, JobSpec
+from microdrama.contracts.principals import Principal, PrincipalKind
+from microdrama.contracts.v3 import V3ScopedStepInput
+from microdrama.core import provider_ops
+from microdrama.core.jobs import (
+    LlmLeaseLost,
+    NeedsReconciliation,
+    WaitExternal,
+)
+from microdrama.core.provider_ops import begin_v3, resubmit_allowed_v3
+from microdrama.core.v3_collect import collect_paid_result, paid_submit_admission
+from microdrama.core.v3_tracks import (
+    FenceScope,
+    ScopeCancelled,
+    StaleContentRevision,
+    fence,
+    fence_classify,
+)
+from microdrama.persistence.db import Database, insert_row, jsonb
+from microdrama.testing.seed import season_scope
+
+pytestmark = pytest.mark.db
+
+_TEST_TYPE = "v3.fence.step"
+
+
+@pytest.fixture(autouse=True)
+def _test_job_spec():
+    """A test-registered V3 job type (V3 job types are distinct and registered
+    per phase; A3's tests register their own)."""
+    spec = JobSpec(
+        _TEST_TYPE,
+        QueueName.PRODUCTION,
+        "v3fence",
+        V3ScopedStepInput,
+        True,
+        description="A3 fence test step",
+    )
+    JOB_SPECS_BY_TYPE[_TEST_TYPE] = spec
+    yield spec
+    JOB_SPECS_BY_TYPE.pop(_TEST_TYPE, None)
+
+
+@pytest.fixture
+def world(db: Database, offline_settings, tmp_path):
+    from microdrama.pipeline.world import build_pipeline_world
+
+    return build_pipeline_world(offline_settings, db)
+
+
+_OWNER_SEQ = iter(range(30_000))
+
+
+def _seed_scope(db: Database, world, *, with_episode: bool = True) -> dict:
+    n = next(_OWNER_SEQ)
+    principal = world.human_owner(f"v3-fence-{n}", "pw-fence-01-ab")
+    with db.transaction() as tx:
+        season_id = uuid.uuid4()
+        episode_id = uuid.uuid4() if with_episode else None
+        insert_row(
+            tx,
+            "seasons",
+            {
+                "id": season_id,
+                "state": "PROPOSED",
+                "title_th": "v3",
+                "title_en": "v3",
+                "approved_scope_hash": canonical_hash(season_scope()),
+                "workflow_version": "v3",
+            },
+        )
+        insert_row(
+            tx,
+            "season_tracks",
+            {
+                "id": uuid.uuid4(),
+                "season_id": season_id,
+                "planning_state": "PLANNED",
+                "release_state": "NOT_SCHEDULED",
+            },
+        )
+        if episode_id is not None:
+            insert_row(
+                tx,
+                "episodes",
+                {
+                    "id": episode_id,
+                    "season_id": season_id,
+                    "episode_number": 1,
+                    "state": "PLANNED",
+                    "approved_scope_hash": canonical_hash(season_scope()),
+                },
+            )
+            insert_row(
+                tx,
+                "episode_tracks",
+                {
+                    "id": uuid.uuid4(),
+                    "episode_id": episode_id,
+                    "production_state": "PLANNED",
+                    "release_state": "UNSCHEDULED",
+                },
+            )
+    return {"season_id": season_id, "episode_id": episode_id, "principal": principal}
+
+
+def _seed_extension(db: Database, season_id: UUID) -> UUID:
+    with db.transaction() as tx:
+        extension_id = uuid.uuid4()
+        insert_row(
+            tx,
+            "season_extensions",
+            {
+                "id": extension_id,
+                "season_id": season_id,
+                "episode_start": 5,
+                "episode_end": 8,
+                "planning_state": "PLANNED",
+                "revision": 0,
+                "content_revision": 0,
+            },
+        )
+        return extension_id
+
+
+def _scope_of(
+    scope: dict, *, shape: str = "episode", extension_id: UUID | None = None
+) -> FenceScope:
+    return FenceScope(
+        season_id=scope["season_id"],
+        episode_id=scope["episode_id"] if shape == "episode" else None,
+        extension_id=extension_id,
+        track="planning",
+    )
+
+
+def _payload(scope: dict, *, revision: int = 0, extension_id: UUID | None = None):
+    return V3ScopedStepInput(
+        season_id=scope["season_id"],
+        episode_id=scope["episode_id"] if extension_id is None else None,
+        extension_id=extension_id,
+        track="planning" if scope["episode_id"] is None or extension_id else "production",
+        expected_content_revision=revision,
+    )
+
+
+def _enqueue(
+    db: Database,
+    world,
+    scope: dict,
+    *,
+    revision: int = 0,
+    key: str | None = None,
+    extension_id: UUID | None = None,
+):
+    payload = _payload(scope, revision=revision, extension_id=extension_id)
+    key = key or f"fence:{uuid.uuid4().hex[:10]}"
+    with db.transaction() as tx:
+        return world.jobs.enqueue(
+            tx,
+            job_type=_TEST_TYPE,
+            semantic_key=key,
+            payload=payload,
+            season_id=scope["season_id"],
+            episode_id=payload.episode_id,
+            extension_id=extension_id,
+            track=payload.track,
+            logical_work_id=key,
+        )
+
+
+def _bump(db: Database, table: str, where_col: str, where_val: UUID, *, amount: int = 1) -> None:
+    with db.transaction() as tx:
+        tx.execute(
+            f"UPDATE {table} SET content_revision = content_revision + %s "  # noqa: S608
+            f"WHERE {where_col} = %s",
+            (amount, where_val),
+        )
+
+
+def _cancel_scope(db: Database, scope: dict, *, season: bool = True, episode: bool = False) -> None:
+    with db.transaction() as tx:
+        if season:
+            tx.execute(
+                "UPDATE season_tracks SET cancelled_at = now() WHERE season_id = %s",
+                (scope["season_id"],),
+            )
+        if episode and scope["episode_id"] is not None:
+            tx.execute(
+                "UPDATE episode_tracks SET cancelled_at = now() WHERE episode_id = %s",
+                (scope["episode_id"],),
+            )
+
+
+def _begin_op(db: Database, world, job_id: UUID, *, state=ProviderOperationState.SUBMITTED) -> UUID:
+    token = f"fence-op:{job_id}"
+    with db.transaction() as tx:
+        op = provider_ops.begin(
+            tx,
+            provider="llm-gateway",
+            operation_kind="llm.subscription",
+            client_token=token,
+            request_hash="a" * 64,
+            job_id=job_id,
+            deadline_at=world.fakes.clock.now(),
+            now=world.fakes.clock.now(),
+        )
+        if state is not ProviderOperationState.PENDING_SUBMIT:
+            provider_ops.record_result(
+                tx,
+                op.operation_id,
+                ProviderOperationResult(
+                    operation_id=op.operation_id,
+                    state=state,
+                    external_id=str(job_id),
+                    provenance=Provenance.LIVE_PROVIDER,
+                ),
+                now=world.fakes.clock.now(),
+            )
+        return op.operation_id
+
+
+def _result(operation_id: UUID, state=ProviderOperationState.SUCCEEDED) -> ProviderOperationResult:
+    return ProviderOperationResult(
+        operation_id=operation_id,
+        state=state,
+        provenance=Provenance.LIVE_PROVIDER,
+    )
+
+
+def _principal() -> Principal:
+    return Principal(principal_id="svc:fence-reconciler", kind=PrincipalKind.SCHEDULER)
+
+
+# --- §3.1: the helper itself ----------------------------------------------------------------------
+
+
+def test_fence_admits_current_rejects_stale_and_cancelled(db, world) -> None:
+    scope = _seed_scope(db, world)
+    with db.transaction() as tx:
+        assert fence(tx, _scope_of(scope), expected=0) == 0
+    _bump(db, "episode_tracks", "episode_id", scope["episode_id"])
+    with db.transaction() as tx, pytest.raises(StaleContentRevision):
+        fence(tx, _scope_of(scope), expected=0)
+    # N3-4: cancellation refuses INDEPENDENTLY of revision equality — the track is
+    # at the expected revision, but cancelled_at is set.
+    _cancel_scope(db, scope, season=False, episode=True)
+    with db.transaction() as tx, pytest.raises(ScopeCancelled):
+        fence(tx, _scope_of(scope), expected=1)
+    # an ancestor cancellation refuses a season-scope job at the right revision
+    season_only = _seed_scope(db, world, with_episode=False)
+    _cancel_scope(db, season_only, season=True)
+    with db.transaction() as tx, pytest.raises(ScopeCancelled):
+        fence(tx, _scope_of(season_only, shape="season"), expected=0)
+    # a fence value from the future is corruption: refuse, never classify
+    fresh = _seed_scope(db, world, with_episode=False)
+    with db.transaction() as tx, pytest.raises(Conflict):
+        fence(tx, _scope_of(fresh, shape="season"), expected=99)
+
+
+def test_fence_classify_classifies_instead_of_raising(db, world) -> None:
+    scope = _seed_scope(db, world)
+    with db.transaction() as tx:
+        assert fence_classify(tx, _scope_of(scope), expected=0) == "current"
+    _bump(db, "episode_tracks", "episode_id", scope["episode_id"])
+    with db.transaction() as tx:
+        assert fence_classify(tx, _scope_of(scope), expected=0) == "stale"
+    _cancel_scope(db, scope, season=False, episode=True)
+    with db.transaction() as tx:
+        assert fence_classify(tx, _scope_of(scope), expected=1) == "cancelled"
+
+
+# --- §3.3: scope resolution ----------------------------------------------------------------------
+
+
+def test_season_bump_alone_does_not_stale_episode_work(db, world) -> None:
+    """§3.3: an episode job fences on the EPISODE track; the season lock is the
+    cancellation-check ancestor only. A season-scope bump leaves episode work
+    current by design."""
+    scope = _seed_scope(db, world)
+    _bump(db, "season_tracks", "season_id", scope["season_id"])
+    with db.transaction() as tx:
+        assert fence_classify(tx, _scope_of(scope), expected=0) == "current"
+    _bump(db, "episode_tracks", "episode_id", scope["episode_id"])
+    with db.transaction() as tx:
+        assert fence_classify(tx, _scope_of(scope), expected=0) == "stale"
+
+
+def test_extension_scope_fences_on_the_extension_row(db, world) -> None:
+    scope = _seed_scope(db, world, with_episode=False)
+    extension_id = _seed_extension(db, scope["season_id"])
+    ext_scope = _scope_of(scope, shape="extension", extension_id=extension_id)
+    with db.transaction() as tx:
+        assert fence_classify(tx, ext_scope, expected=0) == "current"
+    _bump(db, "season_tracks", "season_id", scope["season_id"])
+    with db.transaction() as tx:
+        # the ancestor moved, the extension fence did not: extension work stays current
+        assert fence_classify(tx, ext_scope, expected=0) == "current"
+    _bump(db, "season_extensions", "id", extension_id)
+    with db.transaction() as tx:
+        assert fence_classify(tx, ext_scope, expected=0) == "stale"
+
+
+# --- §3.2 enqueue: the front door ----------------------------------------------------------------
+
+
+def test_enqueue_refuses_stale_and_cancelled_before_any_write(db, world) -> None:
+    scope = _seed_scope(db, world)
+    _bump(db, "episode_tracks", "episode_id", scope["episode_id"])
+    with pytest.raises(StaleContentRevision), db.transaction() as tx:
+        world.jobs.enqueue(
+            tx,
+            job_type=_TEST_TYPE,
+            semantic_key="fence:stale",
+            payload=_payload(scope, revision=0),
+            season_id=scope["season_id"],
+            episode_id=scope["episode_id"],
+            track="production",
+            logical_work_id="fence:stale",
+        )
+    with db.transaction(readonly=True) as tx:
+        assert tx.fetchval("SELECT count(*) FROM jobs WHERE semantic_key = 'fence:stale'") == 0
+    # N3-4: enqueue after a committed cancellation sweep cannot pass on revision
+    # equality — no job row exists.
+    _cancel_scope(db, scope, season=True)
+    with pytest.raises(ScopeCancelled), db.transaction() as tx:
+        world.jobs.enqueue(
+            tx,
+            job_type=_TEST_TYPE,
+            semantic_key="fence:cancelled",
+            payload=_payload(scope, revision=1),
+            season_id=scope["season_id"],
+            episode_id=scope["episode_id"],
+            track="production",
+            logical_work_id="fence:cancelled",
+        )
+    with db.transaction(readonly=True) as tx:
+        assert tx.fetchval("SELECT count(*) FROM jobs WHERE semantic_key = 'fence:cancelled'") == 0
+
+
+def test_enqueue_admits_current_and_replays(db, world) -> None:
+    scope = _seed_scope(db, world)
+    first = _enqueue(db, world, scope, key="fence:current", revision=0)
+    assert first.created
+    replay = _enqueue(db, world, scope, key="fence:current", revision=0)
+    assert not replay.created and replay.job_id == first.job_id
+
+
+def test_enqueue_requires_a_wellformed_fence_value(db, world) -> None:
+    scope = _seed_scope(db, world)
+    payload = _payload(scope, revision=0).model_copy(update={"expected_content_revision": -1})
+    with pytest.raises(SchemaInvalid), db.transaction() as tx:
+        world.jobs.enqueue(
+            tx,
+            job_type=_TEST_TYPE,
+            semantic_key="fence:malformed",
+            payload=payload,
+            season_id=scope["season_id"],
+            episode_id=scope["episode_id"],
+            track="production",
+            logical_work_id="fence:malformed",
+        )
+
+
+# --- §3.2 claim: the admission arm ---------------------------------------------------------------
+
+
+def test_claim_admission_finishes_stale_candidates_without_running_the_handler(db, world) -> None:
+    scope = _seed_scope(db, world)
+    enqueued = _enqueue(db, world, scope, key="fence:claim-stale", revision=0)
+    _bump(db, "episode_tracks", "episode_id", scope["episode_id"])
+    claimed = world.jobs.claim("production", worker_id="w-fence", lease_ms=60_000)
+    assert claimed is None or claimed.id != enqueued.job_id
+    job = world.jobs.get(enqueued.job_id)
+    assert job.status is JobStatus.CANCELLED
+    assert job.error_code == "STALE_CONTENT"
+    assert job.outcome["reason"] == "stale_content_revision"
+    assert job.outcome["expected"] == 0 and job.outcome["actual"] == 1
+
+
+def test_claim_admission_refuses_cancelled_scope_candidates(db, world) -> None:
+    scope = _seed_scope(db, world)
+    enqueued = _enqueue(db, world, scope, key="fence:claim-cancelled", revision=0)
+    _cancel_scope(db, scope, season=True)
+    claimed = world.jobs.claim("production", worker_id="w-fence", lease_ms=60_000)
+    assert claimed is None or claimed.id != enqueued.job_id
+    job = world.jobs.get(enqueued.job_id)
+    assert job.status is JobStatus.CANCELLED
+    assert job.error_code == "SCOPE_CANCELLED"
+
+
+def test_claim_leases_current_and_waiting_external_normally(db, world) -> None:
+    scope = _seed_scope(db, world)
+    enqueued = _enqueue(db, world, scope, key="fence:claim-ok", revision=0)
+    claimed = world.jobs.claim("production", worker_id="w-fence", lease_ms=60_000)
+    assert claimed is not None and claimed.id == enqueued.job_id
+    world.jobs.finish(
+        claimed.id,
+        worker_id="w-fence",
+        outcome=WaitExternal(external_id="ext-1", poll_after_ms=0),
+    )
+    # a WAITING_EXTERNAL poll leases normally even while its scope moved: polling
+    # is observation; the result is fenced at collection (§3.2).
+    _bump(db, "episode_tracks", "episode_id", scope["episode_id"])
+    poll = world.jobs.claim("production", worker_id="w-fence", lease_ms=60_000)
+    assert poll is not None and poll.id == enqueued.job_id
+
+
+def test_first_fenced_mutation_after_premature_admission_raises_scope_cancelled(db, world) -> None:
+    """N3-4 admission-first: a job admitted before the sweep commits leases and
+    may run — but its first fenced mutation raises ScopeCancelled, never a write."""
+    scope = _seed_scope(db, world)
+    _enqueue(db, world, scope, key="fence:pre-cancel", revision=0)
+    claimed = world.jobs.claim("production", worker_id="w-fence", lease_ms=60_000)
+    assert claimed is not None
+    # the sweep commits while the handler runs
+    _cancel_scope(db, scope, season=True)
+    with pytest.raises(ScopeCancelled), db.transaction() as tx:
+        fence(tx, _scope_of(scope), expected=0)
+    # never a write: no provider operation was begun for the handler
+    with db.transaction(readonly=True) as tx:
+        assert (
+            tx.fetchval("SELECT count(*) FROM provider_operations WHERE job_id = %s", (claimed.id,))
+            == 0
+        )
+
+
+# --- §3.4 + N3-6: the collector -------------------------------------------------------------------
+
+
+class _FakeAsset:
+    def __init__(self, key: str) -> None:
+        self.asset_id = uuid.uuid4()
+        self.object_key = f"v3/{key}.bin"
+        self.sha256 = "c" * 64
+
+
+def _collect(
+    db,
+    world,
+    job_id,
+    operation_id,
+    *,
+    worker_id: str | None = "w-fence",
+    settle_calls: list | None = None,
+    accept_calls: list | None = None,
+    persist_raises: bool = False,
+    prepared_count: int = 1,
+):
+    def persist(tx, item):
+        if persist_raises:
+            raise RuntimeError("injected mid-transaction failure")
+        return _FakeAsset(f"out-{item}")
+
+    def accept(tx, job_row, assets):
+        if accept_calls is not None:
+            accept_calls.append([str(a.asset_id) for a in assets])
+        tx.execute(
+            "INSERT INTO jobs (id, job_type, queue, semantic_key, input_hash, input, status) "
+            "VALUES (%s, 'v3.fence.accepted', 'production', %s, %s, %s, 'QUEUED') "
+            "ON CONFLICT DO NOTHING",
+            (uuid.uuid4(), f"accepted:{job_id}", "d" * 64, jsonb({"mark": str(job_row["id"])})),
+        )
+
+    def settle():
+        if settle_calls is not None:
+            settle_calls.append(operation_id)
+
+    return collect_paid_result(
+        world.db,
+        jobs=world.jobs,
+        job_id=job_id,
+        operation_id=operation_id,
+        result=_result(operation_id),
+        now=world.fakes.clock.now(),
+        prepared=list(range(prepared_count)),
+        persist=persist,
+        accept=accept,
+        settle=settle,
+        worker_id=worker_id,
+        receipt_refs=[],
+    )
+
+
+def _seed_collectable_job(db, world, scope: dict, *, with_op: bool = True):
+    enqueued = _enqueue(db, world, scope, key=f"fence:collect:{uuid.uuid4().hex[:6]}")
+    claimed = world.jobs.claim("production", worker_id="w-fence", lease_ms=300_000)
+    assert claimed is not None and claimed.id == enqueued.job_id
+    operation_id = _begin_op(db, world, enqueued.job_id) if with_op else None
+    return enqueued.job_id, operation_id, claimed
+
+
+def test_stale_result_quarantined_money_normal_no_installation(db, world) -> None:
+    scope = _seed_scope(db, world)
+    job_id, operation_id, _claimed = _seed_collectable_job(db, world, scope)
+    # the amendment lands while the operation ran: the fence moved
+    _bump(db, "episode_tracks", "episode_id", scope["episode_id"])
+    settle_calls: list = []
+    accept_calls: list = []
+    collected = _collect(
+        db, world, job_id, operation_id, settle_calls=settle_calls, accept_calls=accept_calls
+    )
+    assert collected.classification == "stale"
+    assert collected.installed is False
+    assert accept_calls == []  # never installed
+    assert settle_calls == [operation_id]  # money accounted normally (§3.4)
+    with db.transaction(readonly=True) as tx:
+        evidence = tx.fetchone("SELECT * FROM stale_artifacts WHERE job_id = %s", (job_id,))
+        assert evidence is not None
+        assert evidence["reason"] == "stale_content_revision"
+        assert evidence["expected_content_revision"] == 0
+        assert evidence["actual_content_revision"] == 1
+        assert evidence["artifact_refs"] and evidence["artifact_refs"][0]["sha256"] == "c" * 64
+        # no continuation is enqueued from quarantined work
+        assert (
+            tx.fetchval(
+                "SELECT count(*) FROM jobs WHERE semantic_key = %s", (f"accepted:{job_id}",)
+            )
+            == 0
+        )
+
+
+def test_current_result_with_live_lease_installs(db, world) -> None:
+    scope = _seed_scope(db, world)
+    job_id, operation_id, _claimed = _seed_collectable_job(db, world, scope)
+    accept_calls: list = []
+    settle_calls: list = []
+    collected = _collect(
+        db, world, job_id, operation_id, accept_calls=accept_calls, settle_calls=settle_calls
+    )
+    assert collected.classification == "current"
+    assert collected.installed is True
+    assert len(accept_calls) == 1
+    assert settle_calls == [operation_id]
+    with db.transaction(readonly=True) as tx:
+        assert tx.fetchval("SELECT count(*) FROM stale_artifacts WHERE job_id = %s", (job_id,)) == 0
+
+
+def test_collector_rolls_back_whole_on_injected_midtransaction_failure(db, world) -> None:
+    scope = _seed_scope(db, world)
+    job_id, operation_id, _claimed = _seed_collectable_job(db, world, scope)
+    with pytest.raises(RuntimeError):
+        _collect(db, world, job_id, operation_id, persist_raises=True)
+    with db.transaction(readonly=True) as tx:
+        # N3-6: registration, result, quarantine and acceptance are ONE transaction
+        assert (
+            tx.fetchval("SELECT state FROM provider_operations WHERE id = %s", (operation_id,))
+            == "SUBMITTED"
+        )
+        assert tx.fetchval("SELECT count(*) FROM stale_artifacts WHERE job_id = %s", (job_id,)) == 0
+        assert (
+            tx.fetchval(
+                "SELECT count(*) FROM jobs WHERE semantic_key = %s", (f"accepted:{job_id}",)
+            )
+            == 0
+        )
+
+
+def test_crash_between_result_and_settlement_rederives_settlement_once(db, world) -> None:
+    scope = _seed_scope(db, world)
+    job_id, operation_id, _claimed = _seed_collectable_job(db, world, scope)
+    # first pass: the result transaction commits; the worker dies BEFORE settle
+    # (settle_calls=None models the crash — nothing after the commit ran)
+    first = _collect(db, world, job_id, operation_id)
+    assert first.operation_state == "SUCCEEDED"
+    settle_calls: list = []
+    accept_calls: list = []
+    # the next pass re-collects (terminal replay) and settlement re-derives once
+    second = _collect(
+        db, world, job_id, operation_id, settle_calls=settle_calls, accept_calls=accept_calls
+    )
+    assert second.operation_state == "SUCCEEDED"
+    assert second.installed is False  # a replay never re-installs
+    assert accept_calls == []
+    assert settle_calls == [operation_id]
+    with db.transaction(readonly=True) as tx:
+        assert tx.fetchval("SELECT count(*) FROM stale_artifacts WHERE job_id = %s", (job_id,)) == 0
+
+
+def test_recovery_collection_needs_no_lease_and_quarantines(db, world) -> None:
+    """The recovery arm of the same collector: no worker lease required (§3.2),
+    classification through fence_classify, quarantine committed without
+    installation — settle still runs (money normal)."""
+    scope = _seed_scope(db, world)
+    job_id, operation_id, _claimed = _seed_collectable_job(db, world, scope)
+    _bump(db, "episode_tracks", "episode_id", scope["episode_id"])
+    settle_calls: list = []
+    accept_calls: list = []
+    collected = _collect(
+        db,
+        world,
+        job_id,
+        operation_id,
+        worker_id=None,
+        settle_calls=settle_calls,
+        accept_calls=accept_calls,
+    )
+    assert collected.classification == "stale"
+    assert collected.installed is False
+    assert accept_calls == []
+    assert settle_calls == [operation_id]
+
+
+def test_current_collection_with_lost_lease_stops_without_finishing(db, world) -> None:
+    scope = _seed_scope(db, world)
+    job_id, operation_id, _claimed = _seed_collectable_job(db, world, scope)
+    # the lease is revoked (a cancellation won the race) before collection
+    world.jobs.cancel(job_id, reason="won the race")
+    with pytest.raises(LlmLeaseLost):
+        _collect(db, world, job_id, operation_id, worker_id="w-fence")
+    # stop-without-finish: the operation stays as it was, nothing collected
+    with db.transaction(readonly=True) as tx:
+        assert (
+            tx.fetchval("SELECT state FROM provider_operations WHERE id = %s", (operation_id,))
+            == "SUBMITTED"
+        )
+
+
+# --- §3.2: the paid submit admission seam (N3R3-2) ------------------------------------------------
+
+
+def _seed_paid_scaffold(db: Database, scope: dict) -> UUID:
+    """An EPISODE budget account + ACTIVE reservation for paid-path tests."""
+    with db.transaction() as tx:
+        account_id = uuid.uuid4()
+        insert_row(
+            tx,
+            "budget_accounts",
+            {
+                "id": account_id,
+                "scope_kind": "EPISODE",
+                "season_id": scope["season_id"],
+                "episode_id": scope["episode_id"],
+                "cap_micro_usd": 10_000_000,
+            },
+        )
+        # 0033: a V3 reservation names a budgeted step of its account kind
+        tx.execute(
+            "INSERT INTO budget_steps (season_id, step_key, cap_micro_usd) "
+            "VALUES (%s, 'step_06', 10000000) ON CONFLICT (season_id, step_key) DO NOTHING",
+            (scope["season_id"],),
+        )
+        reservation_id = uuid.uuid4()
+        insert_row(
+            tx,
+            "reservations",
+            {
+                "id": reservation_id,
+                "account_id": account_id,
+                "request_id": uuid.uuid4(),
+                "semantic_key": f"fence-res:{reservation_id}",
+                "request_hash": "b" * 64,
+                "category": "GPU_GENERATION",
+                "queue": "production",
+                "step_key": "step_06",
+                "provider": "runpod",
+                "operation_kind": "render.comfy",
+                "price": {"unit_micro_usd": 1, "units": "gpu.second", "schema_version": "1.0"},
+                "ceilings": {"timeout_ms": 60000, "max_units": 10, "schema_version": "1.0"},
+                "reserved_micro_usd": 1_000_000,
+                "state": "ACTIVE",
+                "expires_at": tx.fetchval("SELECT now() + interval '1 hour'"),
+            },
+        )
+        return reservation_id
+
+
+def test_paid_submit_admission_orders_fence_then_lease_then_v3_begin(db, world) -> None:
+    scope = _seed_scope(db, world)
+    reservation_id = _seed_paid_scaffold(db, scope)
+    job_id, _op, _claimed = _seed_collectable_job(db, world, scope, with_op=False)
+    now = world.fakes.clock.now()
+    with db.transaction() as tx:
+        paid_submit_admission(
+            tx, job_row=world.jobs.get(job_id), worker_id="w-fence", jobs=world.jobs, now=now
+        )
+        op = begin_v3(
+            tx,
+            provider="runpod",
+            operation_kind="render.comfy",
+            client_token=f"paid:{job_id}",
+            request_hash="e" * 64,
+            job_id=job_id,
+            deadline_at=now,
+            now=now,
+            reservation_id=reservation_id,
+        )
+        assert op.state is ProviderOperationState.PENDING_SUBMIT
+    # stale scope: the seam refuses BEFORE any begin — no provider call, no money
+    other_scope = _seed_scope(db, world)
+    other_job, _op2, _c2 = _seed_collectable_job(db, world, other_scope, with_op=False)
+    _bump(db, "episode_tracks", "episode_id", other_scope["episode_id"])
+    with pytest.raises(StaleContentRevision), db.transaction() as tx:
+        paid_submit_admission(
+            tx, job_row=world.jobs.get(other_job), worker_id="w-fence", jobs=world.jobs, now=now
+        )
+    with db.transaction(readonly=True) as tx:
+        assert (
+            tx.fetchval("SELECT count(*) FROM provider_operations WHERE job_id = %s", (other_job,))
+            == 0
+        )
+
+
+def test_begin_v3_refuses_an_inactive_reservation_atomically(db, world) -> None:
+    scope = _seed_scope(db, world)
+    reservation_id = _seed_paid_scaffold(db, scope)
+    job_id, _op, _claimed = _seed_collectable_job(db, world, scope, with_op=False)
+    with db.transaction() as tx:
+        tx.execute(
+            "UPDATE reservations SET state = 'RELEASED', closed_at = now(), "
+            "closed_reason = 'test release' WHERE id = %s",
+            (reservation_id,),
+        )
+    now = world.fakes.clock.now()
+    with pytest.raises(Conflict), db.transaction() as tx:
+        paid_submit_admission(
+            tx, job_row=world.jobs.get(job_id), worker_id="w-fence", jobs=world.jobs, now=now
+        )
+        begin_v3(
+            tx,
+            provider="runpod",
+            operation_kind="render.comfy",
+            client_token=f"paid2:{job_id}",
+            request_hash="e" * 64,
+            job_id=job_id,
+            deadline_at=now,
+            now=now,
+            reservation_id=reservation_id,
+        )
+    with db.transaction(readonly=True) as tx:
+        # the eligibility refusal rolled the INSERT back whole (N3R3-2)
+        assert (
+            tx.fetchval(
+                "SELECT count(*) FROM provider_operations WHERE client_token = %s",
+                (f"paid2:{job_id}",),
+            )
+            == 0
+        )
+
+
+def test_resubmit_allowed_v3_rearms_not_found_with_own_eligibility(db, world) -> None:
+    scope = _seed_scope(db, world)
+    reservation_id = _seed_paid_scaffold(db, scope)
+    job_id, _op, _claimed = _seed_collectable_job(db, world, scope, with_op=False)
+    now = world.fakes.clock.now()
+    with db.transaction() as tx:
+        op = begin_v3(
+            tx,
+            provider="runpod",
+            operation_kind="render.comfy",
+            client_token=f"rearm:{job_id}",
+            request_hash="f" * 64,
+            job_id=job_id,
+            deadline_at=now,
+            now=now,
+            reservation_id=reservation_id,
+        )
+        provider_ops.record_result(
+            tx,
+            op.operation_id,
+            ProviderOperationResult(
+                operation_id=op.operation_id,
+                state=ProviderOperationState.NOT_FOUND,
+                error_code="PROVIDER_NO_RECORD",
+                provenance=Provenance.LIVE_PROVIDER,
+            ),
+            now=now,
+        )
+    with db.transaction() as tx:
+        rearmed = resubmit_allowed_v3(tx, op.operation_id, now=now, deadline_at=now)
+        assert rearmed.state is ProviderOperationState.PENDING_SUBMIT
+        assert rearmed.attempt == 2
+    # an ineligible reservation refuses the rearm and rolls it back
+    with db.transaction() as tx:
+        tx.execute(
+            "UPDATE reservations SET state = 'RELEASED', closed_at = now(), "
+            "closed_reason = 'test release' WHERE id = %s",
+            (reservation_id,),
+        )
+    with pytest.raises(Conflict), db.transaction() as tx:
+        resubmit_allowed_v3(tx, op.operation_id, now=now, deadline_at=now)
+    with db.transaction(readonly=True) as tx:
+        assert (
+            tx.fetchval("SELECT state FROM provider_operations WHERE id = %s", (op.operation_id,))
+            == "PENDING_SUBMIT"
+        )
+
+
+# --- §3.2: the V3 reconciliation arm (N3R3-1) -------------------------------------------------------
+
+
+def _quarantined_reconciliation_job(db, world, scope: dict) -> tuple[UUID, UUID]:
+    job_id, operation_id, _claimed = _seed_collectable_job(db, world, scope)
+    now = world.fakes.clock.now()
+    with db.transaction() as tx:
+        provider_ops.record_result(tx, operation_id, _result(operation_id), now=now)
+    world.jobs.finish(
+        job_id, worker_id="w-fence", outcome=NeedsReconciliation(detail="test quarantine")
+    )
+    return job_id, operation_id
+
+
+def test_stale_needs_reconciliation_resolves_quarantined_and_refuses_resume(db, world) -> None:
+    scope = _seed_scope(db, world)
+    job_id, _operation_id = _quarantined_reconciliation_job(db, world, scope)
+    _bump(db, "episode_tracks", "episode_id", scope["episode_id"])
+    with pytest.raises(InvalidTransition):
+        world.jobs.resolve_reconciliation(
+            job_id, actor=_principal(), resolution="RESUME", evidence="stale resume refused"
+        )
+    resolved = world.jobs.resolve_reconciliation(
+        job_id, actor=_principal(), resolution="SUCCEEDED", evidence="recorded success"
+    )
+    assert resolved.status is JobStatus.SUCCEEDED
+    assert resolved.outcome["quarantined"] is True
+    with db.transaction(readonly=True) as tx:
+        assert tx.fetchval("SELECT count(*) FROM stale_artifacts WHERE job_id = %s", (job_id,)) == 1
+
+
+def test_current_needs_reconciliation_resumes_like_v1(db, world) -> None:
+    scope = _seed_scope(db, world)
+    job_id, _operation_id = _quarantined_reconciliation_job(db, world, scope)
+    resumed = world.jobs.resolve_reconciliation(
+        job_id,
+        actor=_principal(),
+        resolution="RESUME",
+        evidence="resume",
+        worker_id="w-resume",
+        lease_ms=60_000,
+    )
+    assert resumed.status is JobStatus.RUNNING
+    assert resumed.lease_owner == "w-resume"
