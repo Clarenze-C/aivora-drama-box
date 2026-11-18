@@ -50,7 +50,10 @@ redesign phase A.
 
 ## Packages (commit each one; never amend)
 
-- **P0: `A4-design-note.md`** (≤ 400 lines), committed before any code. It contains:
+- **P0: `/root/AIVORA/drama-box/docs/microdrama-system/v3-workflow/A4-design-note.md`**
+  (≤ 400 lines), written before any code. It lives in the **main checkout** beside the other
+  notes, like this report. **Do not commit it there.** The orchestrator commits docs in the main
+  checkout. Your commits are code, in the worktree only. The note contains:
   - **Migration plan:** A4 starts at **0036**. Name each migration and its tables, CHECKs and
     append-only triggers.
   - **`effective_approval(tx, gate, scope)` contract:** it returns the latest non-superseded

@@ -4,6 +4,77 @@
 
 Everything below this section is history. This section is the live state.
 
+### RESUME HERE: 18 Nov 18:20Z (Opus session 7cfbea7c ends; the next session drives with ai-chain)
+
+**Running as systemd units.** They survive the session. Scripts are in
+`/tmp/claude-0/-root-AIVORA/7cfbea7c-a093-43f5-8f49-a3e822a6adb3/scratchpad/keep/`, with a durable
+copy in `.scratch/orchestrator-scripts/`.
+
+| Unit | What it does | Ends with |
+|---|---|---|
+| `a3r6-ruling-a4` | 1. The A3R-6 ruled fix (Flash, `a3r6-ruling-brief.md`; Ruling A: gate the NOT_FOUND rearm, withdraw the PENDING_SUBMIT test).<br>2. Launches `a3-gate2` (the full gate at the A3 ship head).<br>3. Runs **ai-chain `dramabox-a4`** in the foreground (`v3-workflow/chains/a4.toml`, priority file `{"first":["sfw","drama-box"]}` per the operator's Drama Box override). | Log lines `[a3r6]` / `[a4-chain] ai-chain exit=N`. 0 = SHIP, 3 = STOP FOR OPERATOR, 4 = verify failed. |
+| `a3-gate2` (starts later) | `make check` + `make pilot` at the A3 ship head in `.scratch/a2-gate` | Receipts in `.scratch/a2-gate/.scratch/gate/` (`overall.exit`, `a3-keyids.log`; previous runs kept as `prev-<sha>-*`) |
+| `v3-spec-opus-review-bc2` | Opus reviews of B (normal pace rule), then C (operator-approved pace override, C only; models.json goes 8 → 0 → 8 with a trap restore) | `opus-review-phase-{B,C}.md`, marker `OPUS REVIEW <P>: DONE` |
+
+Check progress with these commands (no model calls):
+
+```bash
+python3 ~/.claude/scripts/ai_chain.py status dramabox-a4
+journalctl -u a3r6-ruling-a4 -o cat --no-pager | grep -E '^\['
+journalctl -u v3-spec-opus-review-bc2 -o cat --no-pager | grep -E '^\[opus-review\]' | tail -3
+cat /root/AIVORA/drama-box/.scratch/a2-gate/.scratch/gate/overall.exit
+```
+
+**A3 state.**
+- Build `86f6e2e`, gate green at it: 3,260 unit, 477 contract, 671 integration, pilot OK.
+- Codex review: FIX-REQUIRED, 6 BLOCKING.
+- Fix round 1 `dde40b2`: Codex check closed A3R-1..A3R-5; A3R-6 regressed.
+- The Small follow-up stopped for a ruling. Opus ruled A (report §3: PENDING_SUBMIT can never
+  reach dispatch), and the ruled fix is now running.
+- When `[a3r6] A3 ship head <sha>` appears:
+  - read `a3r6-fix-REPORT.md`;
+  - read `a3-gate2`'s `overall.exit`;
+  - commit the A3 docs (`a3r6-*`) in the main checkout.
+
+  **A3 is then shipped.** No further Codex round: the A3R-6 follow-up is test-gated.
+
+**A4 via ai-chain.**
+- The build brief is `a4-build-brief.md`. GLM writes `A4-design-note.md` and `a4-build-REPORT.md`
+  in the main checkout and does not commit them. Migrations start at 0036.
+- Verify: the done marker, `make lint`, `tests/integration/v3` + `tests/contract`.
+- Scope: `^microdrama/.*`.
+- **The review is held until 20 Nov 10:40Z** (`review_not_before`), because Codex's week was at 99%
+  and resets 20 Nov 10:31Z.
+- Results land in `v3-workflow/chains/a4/` (`REPORT.md`, with card candidates). On exit 3, bring
+  the open BLOCKING findings to the operator. Safety path, so not ship-and-card.
+- After SHIP, commit the A4 note and report, then run the gate (`a3-gate-sha.sh <sha>` in
+  `.scratch/a2-gate`).
+
+**Next session, in order:**
+1. **A3 accept** (above).
+2. **B/C Opus reviews land** (B needs Opus back on pace: about 19 Nov 07:00Z if no Opus is used
+   before then). Then:
+   - bring their CUT/OPERATOR items to the operator;
+   - record the rulings in `DECISIONS.md`;
+   - render `phase-{b,c}-v05-brief.md` from `opus-review-apply-brief.md`, bumping from B v0.6 and
+     C v0.4.1, and folding in OF-3's ≥9000/carrier exclusion and C3's GD5;
+   - run the GLM doc jobs (like `spec-fixes-eg-after-f.sh`) and commit on accept.
+3. **LOCK-ORDER v1.4** (Opus): merge E §10.1, F §7.6, G's leaf rows and A4's proposed rows.
+4. **While A4 waits for Codex** (from about 19 Nov 01:00Z to 20 Nov 10:40Z), consider writing the
+   A5 brief and chain TOML. A5 is the UI shell, with its note written with the diff. It could build
+   on top of A4 without waiting for A4's review. That pipelining is a judgment call: the spec says
+   one package at a time, but it wastes about 30 h of idle GLM time.
+5. **Then A5 → A6a → A6b → A6c**, one chain TOML each.
+   - A6b's note is already critiqued (`A6b-design-note.md`).
+   - The A6a brief must register G's `track.wait_started` scope variant and
+     `ops.llm_route_paused`/`resumed`.
+6. **Cards:** #409–#427 are filed. A4's card candidates come from `chains/a4/REPORT.md`.
+
+**Housekeeping done this session:**
+- The A3 probe stub was deleted.
+- `microdrama/.venv` was added to `.git/info/exclude`, so the worktree is clean for ai-chain
+  preflight.
+
 ### Update, 16 Nov 17:15Z (Opus session 7cfbea7c): v3 resumed, two parked items routed
 
 - **Routing rulings (Opus):**
