@@ -174,7 +174,9 @@ def _supersede(db: Database, scope: dict, approval_id: uuid.UUID) -> uuid.UUID:
                 "trigger_kind": "OPERATOR",
                 "reason": "a4 reader test",
                 "changed_roots": jsonb([{"kind": "character", "id": str(uuid.uuid4())}]),
-                "closure": jsonb({"invalidated": [], "affected_scopes": [], "superseded_approvals": []}),
+                "closure": jsonb(
+                    {"invalidated": [], "affected_scopes": [], "superseded_approvals": []}
+                ),
                 "cost_estimate": jsonb({"units": {}, "estimated_micro_usd": 0}),
                 "impact_sha256": "d" * 64,
                 "scope_revision": 1,
@@ -311,9 +313,7 @@ def test_effective_approval_v1_reads_today_answer(db: Database) -> None:
     assert row is not None and row["id"] == first
     with db.transaction(readonly=True) as tx:
         assert (
-            v3_amendments.effective_approval(
-                tx, gate=GateType.CAST_LOCK, season_id=season_id
-            )
+            v3_amendments.effective_approval(tx, gate=GateType.CAST_LOCK, season_id=season_id)
             is None  # a V1 scope has no such gate authority
         )
 
@@ -329,17 +329,13 @@ def test_v3_require_gate_approval_refuses_superseded(db: Database) -> None:
     approval = _decide_story_lock(db, scope)
     with db.transaction() as tx:
         assert (
-            v3_require_gate_approval(
-                tx, gate=GateType.STORY_LOCK, season_id=scope["season_id"]
-            )
+            v3_require_gate_approval(tx, gate=GateType.STORY_LOCK, season_id=scope["season_id"])
             == approval
         )
     _supersede(db, scope, approval)
     with pytest.raises(GateNotReady):
         with db.transaction() as tx:
-            v3_require_gate_approval(
-                tx, gate=GateType.STORY_LOCK, season_id=scope["season_id"]
-            )
+            v3_require_gate_approval(tx, gate=GateType.STORY_LOCK, season_id=scope["season_id"])
 
 
 # --- the monkeypatch wiring proof: every authority reader consults the predicate ------------------
@@ -474,7 +470,9 @@ def test_memberships_reader_consults_the_predicate(db: Database, monkeypatch) ->
     monkeypatch.setattr(v3_amendments, "approval_is_effective", lambda tx, aid: False)
     with pytest.raises(PolicyDenied):
         with db.transaction(readonly=True) as tx:
-            MembershipCatalogService._require_final_approval(tx, fix["episode_id"], fix["approval_id"])
+            MembershipCatalogService._require_final_approval(
+                tx, fix["episode_id"], fix["approval_id"]
+            )
 
 
 def test_publishing_manifest_reader_consults_the_predicate(db: Database, monkeypatch) -> None:
@@ -505,9 +503,7 @@ def test_publishing_manifest_reader_consults_the_predicate(db: Database, monkeyp
     }
     with pytest.raises(Conflict):
         with db.transaction(readonly=True) as tx:
-            pub_metadata.approved_live_binding(
-                tx, post=post, approval_event_id=fix["approval_id"]
-            )
+            pub_metadata.approved_live_binding(tx, post=post, approval_event_id=fix["approval_id"])
 
 
 def test_qa_repairs_reader_consults_the_predicate(db, world, monkeypatch) -> None:
@@ -574,8 +570,7 @@ def test_qualification_reader_consults_the_predicate(db: Database, monkeypatch) 
     with db.transaction() as tx:
         # the APPROVED package first (0007's release guard), then the release state
         tx.execute(
-            "UPDATE release_packages SET status = 'APPROVED', approval_event_id = %s "
-            "WHERE id = %s",
+            "UPDATE release_packages SET status = 'APPROVED', approval_event_id = %s WHERE id = %s",
             (fix["approval_id"], fix["package_id"]),
         )
         tx.execute(
