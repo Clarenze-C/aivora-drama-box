@@ -1730,11 +1730,13 @@ class TrackService:
         before_fence = int(row["content_revision"])
         # The closure's content bumps (§6.1): exactly the scopes A4 marked. A
         # mark is {"kind": "season"|"episode"|"extension", "id": <scope id>} —
-        # the rewound scope's own mark bumps its row here; every other mark
-        # bumps that scope's track row, display revision with it (every changed
-        # scope's display revision advances exactly once, §6.1). The season row
-        # is the #2 ancestor already held FOR UPDATE; extensions lock #2b,
-        # episodes #3, id order.
+        # marks carry the NATURAL scope identity (season_id / episode_id /
+        # extension_id), never the track-row UUID, so the own-mark comparison
+        # uses that identity too (A3R-1). The rewound scope's own mark bumps its
+        # row here; every other mark bumps that scope's track row, display
+        # revision with it (every changed scope's display revision advances
+        # exactly once, §6.1). The season row is the #2 ancestor already held
+        # FOR UPDATE; extensions lock #2b, episodes #3, id order.
         marks: list[tuple[str, UUID]] = []
         for bump in content_bumps or []:
             kind = str(
@@ -1753,8 +1755,15 @@ class TrackService:
 
                 raise SchemaInvalid("a content bump marks one scope kind and id")
             marks.append((kind, UUID(str(target))))
+        own_scope_id: UUID = (
+            extension_id
+            if scope_kind == "extension"
+            else episode_id
+            if scope_kind == "episode"
+            else season_id
+        )
         own_bump = any(
-            kind == scope_kind and str(target) == str(row["id"]) for kind, target in marks
+            kind == scope_kind and str(target) == str(own_scope_id) for kind, target in marks
         )
         after_fence = before_fence + (1 if own_bump else 0)
         if own_bump:
@@ -1782,7 +1791,7 @@ class TrackService:
             (
                 (kind, target)
                 for kind, target in marks
-                if not (kind == scope_kind and str(target) == str(row["id"]))
+                if not (kind == scope_kind and str(target) == str(own_scope_id))
             ),
             key=lambda mark: (
                 0 if mark[0] == "season" else 1 if mark[0] == "extension" else 2,
@@ -1795,8 +1804,6 @@ class TrackService:
             if kind == "season":
                 if str(target) != str(season_id):
                     raise InvalidTransition("a season bump marks the rewound season")
-                if scope_kind == "season":
-                    continue  # the rewound season's own mark already bumped it
                 tx.execute(
                     "UPDATE season_tracks SET content_revision = content_revision + 1, "
                     "revision = revision + 1, updated_at = %s WHERE season_id = %s",

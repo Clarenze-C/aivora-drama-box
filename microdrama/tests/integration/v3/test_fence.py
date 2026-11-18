@@ -1554,6 +1554,80 @@ def test_rewind_bumps_marked_scopes_and_fences_their_work(db, world) -> None:
     assert replay["replayed"] is True
 
 
+def test_rewind_own_season_mark_bumps_and_fences_the_season_scope(db, world) -> None:
+    """A3R-1: a mark on the rewound scope's own natural identity (``season_id``
+    for a season-scope rewind) bumps the season's content_revision exactly once,
+    advances the display revision exactly once and fences the scope's work — the
+    mark is compared with the scope identity, never with the track-row UUID."""
+    scope = _seed_scope(db, world)
+    plan_scope = {**scope, "episode_id": None}
+    plan_job = _enqueue(db, world, plan_scope, key=f"rw-own-s:{uuid.uuid4().hex[:6]}")
+    result = _rewind(
+        db,
+        world,
+        plan_scope,
+        to="BIBLE",
+        ref="amend-own-season",
+        bumps=[{"kind": "season", "id": scope["season_id"]}],
+    )
+    assert result["content_revision_bumped"] is True
+    # the own mark fenced the season scope's work: its job no longer passes the fence
+    assert world.jobs.get(plan_job.job_id).status is JobStatus.CANCELLED
+    with db.transaction(readonly=True) as tx:
+        track = tx.fetchone(
+            "SELECT content_revision, revision FROM season_tracks WHERE season_id = %s",
+            (scope["season_id"],),
+        )
+        # content bumped exactly once; the display revision advanced exactly once
+        assert track["content_revision"] == 1
+        assert track["revision"] == 1
+        rewound = tx.fetchone(
+            "SELECT payload FROM domain_events WHERE event_type = 'track.rewound' "
+            "AND aggregate_id = %s",
+            (scope["season_id"],),
+        )
+        assert rewound["payload"]["content_revision_before"] == 0
+        assert rewound["payload"]["content_revision_after"] == 1
+
+
+def test_rewind_own_episode_mark_bumps_once_and_reports_the_fence(db, world) -> None:
+    """A3R-1 (episode arm): the own-episode mark bumps the episode fence exactly
+    once, advances the episode's display revision EXACTLY once (not twice) and
+    the rewind's fence metadata follows the mark."""
+    scope = _seed_scope(db, world)
+    prod_job = _enqueue(db, world, scope, key=f"rw-own-e:{uuid.uuid4().hex[:6]}")
+    with db.transaction() as tx:
+        tx.execute(
+            "UPDATE episode_tracks SET production_state = 'DIRECTED' WHERE episode_id = %s",
+            (scope["episode_id"],),
+        )
+    result = _rewind(
+        db,
+        world,
+        scope,
+        to="PLANNED",
+        ref="amend-own-episode",
+        episode_id=scope["episode_id"],
+        bumps=[{"kind": "episode", "episode_id": scope["episode_id"]}],
+    )
+    assert result["content_revision_bumped"] is True
+    assert world.jobs.get(prod_job.job_id).status is JobStatus.CANCELLED
+    with db.transaction(readonly=True) as tx:
+        track = tx.fetchone(
+            "SELECT content_revision, revision FROM episode_tracks WHERE episode_id = %s",
+            (scope["episode_id"],),
+        )
+        assert track["content_revision"] == 1
+        assert track["revision"] == 1  # the display revision advanced exactly once
+        rewound = tx.fetchone(
+            "SELECT payload FROM domain_events WHERE event_type = 'track.rewound' "
+            "AND aggregate_id = %s",
+            (scope["episode_id"],),
+        )
+        assert rewound["payload"]["content_revision_before"] == 0
+        assert rewound["payload"]["content_revision_after"] == 1
+
+
 def test_rewind_refuses_noncoordinator_callers(db, world) -> None:
     scope = _seed_scope(db, world)
     # even the season's own owner is a non-coordinator caller (OQ-4)
