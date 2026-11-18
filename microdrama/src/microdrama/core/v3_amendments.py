@@ -844,15 +844,15 @@ class V3AmendmentService:
         # legal ReleaseState edge: RELEASE_APPROVED/SCHEDULED → CANCELLED, the same
         # edge cancel_slot takes; published and in-flight posts are untouched) and,
         # when the rewind did not already sweep, the §6.1 cancellation sweep per
-        # marked scope (queued continuations carry the work-scope columns)
-        invalidated_posts: list[UUID] = []
-        for post in posts:
-            tx.execute(
-                "UPDATE platform_posts SET state = 'CANCELLED', blocker = %s, "
-                "revision = revision + 1, updated_at = %s WHERE id = %s",
-                (f"amendment {amendment_id}", now, post["id"]),
-            )
-            invalidated_posts.append(post["id"])
+        # marked scope (queued continuations carry the work-scope columns). The
+        # posts write itself lives in publishing (its owning module — the core
+        # boundary keeps every posts ``state`` edge there); deferred import:
+        # publishing.metadata imports this module.
+        from microdrama.publishing.service import invalidate_amendment_submissions
+
+        invalidated_posts: list[UUID] = invalidate_amendment_submissions(
+            tx, [post["id"] for post in posts], amendment_id=amendment_id, now=now
+        )
         if command.rewind_to is None:
             for mark in sorted(
                 marks,

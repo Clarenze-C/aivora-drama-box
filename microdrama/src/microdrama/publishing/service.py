@@ -122,6 +122,29 @@ def _supports_schedule(record: Any) -> bool:
     return record.support(CapabilityOperation.SCHEDULE) in SUPPORTED
 
 
+def invalidate_amendment_submissions(
+    tx: Tx, post_ids: list[UUID], *, amendment_id: UUID, now: datetime
+) -> list[UUID]:
+    """A4 §5 step 10 — the amendment apply's queued-submission invalidation:
+    RELEASE_APPROVED/SCHEDULED → CANCELLED with ``blocker = 'amendment {id}'``,
+    the same legal ``ReleaseState`` edge ``cancel_slot`` takes (states.py). The
+    caller (the amendment apply) selected and locked exactly these rows under
+    its §7 predicate — pre-first-submission posts of superseded approvals — so
+    published and in-flight media never reaches this write. The posts state
+    write lives here, beside the other posts edges, so core never writes it
+    (the core boundary: episode/season/posts ``state`` is written by its owning
+    module only)."""
+    invalidated: list[UUID] = []
+    for post_id in sorted(post_ids):
+        tx.execute(
+            "UPDATE platform_posts SET state = 'CANCELLED', blocker = %s, "
+            "revision = revision + 1, updated_at = %s WHERE id = %s",
+            (f"amendment {amendment_id}", now, post_id),
+        )
+        invalidated.append(post_id)
+    return invalidated
+
+
 class PublishingService:
     """Slot lifecycle over registered platform adapters (T021–T024 register theirs)."""
 
