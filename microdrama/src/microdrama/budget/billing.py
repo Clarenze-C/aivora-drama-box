@@ -292,7 +292,8 @@ class BillingRepository:
 
         A2 (LOCK-ORDER §8.2, C1 fix): the transaction plans EVERY billing advisory
         key it may need — 451045 (the query), 451046 (each bucket identity),
-        451047 (each allocation) — as one sorted block before its first 6c row or
+        451047 (each allocation), 451050 (each ingested Pod's guard; A2 fix1b,
+        the A2R-1 residual) — as one sorted block before its first 6c row or
         rank-7 lock, and pre-locks every involved season's budget mutex (7a,
         season_id order); the bucket loop reuses the plan (re-entrant
         acquisitions) and never takes a new 6b key below a held rank-7 lock.
@@ -302,6 +303,19 @@ class BillingRepository:
         """
         plan: list[tuple[int, str]] = [(451045, str(query.query_id))]
         plan.extend((451046, bucket.bucket_identity_sha256) for bucket in buckets)
+        # A2 fix1b (the A2R-1 residual): the per-Pod guard verify_invoice_period
+        # holds across its whole period decision — the same (451050,
+        # "{provider_account_ref}:{pod_id}") key, LAST in the family's sort
+        # order. Taking it in THIS plan (same sorted block, no separate lock
+        # call) means an ingester can never add a Pod's bucket between the
+        # verification's final revalidation and its evidence insert: bucket
+        # membership for the Pod serializes against the decision either way.
+        plan.extend(
+            (451050, f"{ref}:{pod_id}")
+            for ref, pod_id in sorted(
+                {(bucket.provider_account_ref, bucket.pod_id) for bucket in buckets}
+            )
+        )
         planned: dict[Any, list[RunpodBillingAllocation]] = {}
         for bucket in buckets:
             bucket_allocations = [

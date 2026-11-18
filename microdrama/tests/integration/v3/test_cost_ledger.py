@@ -700,6 +700,42 @@ def test_provider_totals_follow_apply_receipt_semantics(world, db: Database) -> 
     assert (panel().accrued_micro_usd, panel().settled_micro_usd) == (0, 650_000)
 
 
+def test_unreserved_credit_is_recorded_but_never_provider_spend(world, db: Database) -> None:
+    """A2FIX1-M1: one unreserved CREDIT 100k. ``Ledger.apply_receipt`` records a
+    credit as credits only — it returns before any spend move — so the provider
+    panel must report accrued 0 / settled 0 for it. The pre-fix provider query
+    counted every unreserved charge (``OR c.reservation_id IS NULL``), so the
+    credit showed as settled 100k."""
+    principal = _principal(world)
+    season_id, episodes = _locked_season(world, principal)
+    from microdrama.budget.reports import season_costs_v3
+
+    world.budget.record_usage(
+        _receipt("a2m1-credit", ReceiptKind.CREDIT, 100_000, episodes[0], reservation=None)
+    )
+
+    view = season_costs_v3(db, season_id)
+    entry = {(p.provider, p.step_key): p for p in view.providers}[("fake-runpod", "step_05")]
+    assert (entry.accrued_micro_usd, entry.settled_micro_usd) == (0, 0)
+    # the receipt itself is recorded — charge row and account credits stay
+    # visible exactly where the API already reports them; only the provider
+    # SPEND aggregation excludes it
+    with db.transaction(readonly=True) as tx:
+        charge = tx.fetchone(
+            "SELECT kind, amount_micro_usd, reservation_id FROM charges "
+            "WHERE provider_receipt_id = %s",
+            ("a2m1-credit",),
+        )
+        credits = tx.fetchval(
+            "SELECT credits_micro_usd FROM budget_accounts "
+            "WHERE scope_kind = 'EPISODE' AND episode_id = %s",
+            (episodes[0],),
+        )
+    assert charge is not None and charge["kind"] == "CREDIT"
+    assert charge["reservation_id"] is None and charge["amount_micro_usd"] == 100_000
+    assert credits == 100_000
+
+
 def test_all_unknown_estimates_report_none_never_zero(world, db: Database) -> None:
     """A2R-9: an all-unknown estimate set reports ``estimated_micro_usd=None``
     — §6's unknowns stay unknown, never a COALESCEd 0."""

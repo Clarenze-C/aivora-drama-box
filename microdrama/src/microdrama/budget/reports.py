@@ -367,7 +367,11 @@ def season_costs_v3(db: Database, season_id: UUID) -> SeasonCostsV3:
         # ADJUSTMENT against a still-open reservation is accrued exposure a
         # later SETTLEMENT replaces (counted in neither column once replaced);
         # an ADJUSTMENT after the close is additive settled money; an
-        # unreserved receipt settles in full the moment it posts.
+        # unreserved receipt settles in full the moment it posts. A CREDIT is
+        # none of these — apply_receipt records it as credits only and never
+        # moves spend (A2FIX1-M1) — so it is excluded from both columns,
+        # including the unreserved branch; it stays visible as the account's
+        # credits balance, where the API already reports it.
         providers = [
             ProviderCostsPanel(
                 provider=row["provider"],
@@ -381,12 +385,13 @@ def season_costs_v3(db: Database, season_id: UUID) -> SeasonCostsV3:
                 "('ACCRUAL','ADJUSTMENT') AND r.id IS NOT NULL "
                 "AND r.state NOT IN ('SETTLED','RELEASED') "
                 "AND COALESCE(r.settled_micro_usd, 0) = 0), 0)::bigint AS accrued, "
-                "COALESCE(SUM(c.amount_micro_usd) FILTER (WHERE c.kind = 'SETTLEMENT' "
+                "COALESCE(SUM(c.amount_micro_usd) FILTER (WHERE c.kind <> 'CREDIT' "
+                "AND (c.kind = 'SETTLEMENT' "
                 "OR c.reservation_id IS NULL "
                 "OR (c.kind = 'ADJUSTMENT' AND r.id IS NOT NULL "
                 "AND r.state IN ('SETTLED','RELEASED') AND c.created_at > COALESCE("
                 "(SELECT MAX(s.created_at) FROM charges s WHERE s.reservation_id = r.id "
-                "AND s.kind = 'SETTLEMENT'), r.closed_at))), 0)::bigint AS settled "
+                "AND s.kind = 'SETTLEMENT'), r.closed_at)))), 0)::bigint AS settled "
                 "FROM charges c LEFT JOIN reservations r ON r.id = c.reservation_id "
                 "JOIN budget_accounts a ON a.id = c.account_id "
                 "WHERE a.season_id = %s GROUP BY 1, 2 ORDER BY 1, 2",

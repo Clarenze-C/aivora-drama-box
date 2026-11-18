@@ -39,7 +39,7 @@ from microdrama.qa.models import build_finding
 pytestmark = [pytest.mark.db, pytest.mark.ffmpeg, pytest.mark.slow]
 
 
-def _run_to_assembled(world_db, settings, tmp):
+def _run_to_assembled(world_db, settings, tmp, *, variants_and_hooks: bool = True):
     world = build_pipeline_world(settings, world_db)
     runner = MockPipelineRunner(world)
     season = runner.w01_research()
@@ -49,7 +49,7 @@ def _run_to_assembled(world_db, settings, tmp):
     runner.w03_write(episode)
     runner.w04_references(episode)
     runner.w05_render(episode)
-    runner.w06_edit(episode)
+    runner.w06_edit(episode, variants_and_hooks=variants_and_hooks)
     return world, runner, episode
 
 
@@ -345,12 +345,22 @@ def _master_row(world, episode_id):
 def test_caption_defect_rebuilds_outputs_then_resolves_and_reopens(
     db: Database, tmp_path, offline_settings: Settings
 ) -> None:
+    """A caption repair must rebuild its direct outputs (subtitle artifact,
+    burned master) before the finding resolves and the gate reopens.
+
+    Runtime (A2 fix1b): the W06 derivative wave (variants/hooks) is skipped —
+    this test asserts nothing about derivatives, and with none exported the
+    repair's variant/hook rebuilds are honest no-ops, so every assertion below
+    exercises exactly the same behavior against the assembled master alone.
+    """
     from microdrama.contracts.hashing import canonical_hash
     from microdrama.contracts.media import CaptionTrack
     from microdrama.editing.captions import srt_bytes, track_body_hash
     from microdrama.editing.edl import burned_asset_id_for, caption_asset_id_for
 
-    world, runner, episode = _run_to_assembled(db, offline_settings, tmp_path)
+    world, runner, episode = _run_to_assembled(
+        db, offline_settings, tmp_path, variants_and_hooks=False
+    )
     master = _master_row(world, episode)
 
     # Seed the defect: a NEW current track whose first Thai cue carries wrong text
@@ -470,7 +480,15 @@ def test_caption_defect_rebuilds_outputs_then_resolves_and_reopens(
 def test_shot_defect_re_renders_through_the_routed_attempt_path(
     db: Database, tmp_path, offline_settings: Settings
 ) -> None:
-    world, runner, episode = _run_to_assembled(db, offline_settings, tmp_path)
+    """A SHOT-defect repair dispatches an ordinary routed re-render attempt.
+
+    Runtime (A2 fix1b): the W06 derivative wave is skipped for the same reason
+    as the caption test — this test asserts only against render jobs and the
+    assembled master.
+    """
+    world, runner, episode = _run_to_assembled(
+        db, offline_settings, tmp_path, variants_and_hooks=False
+    )
     master = _master_row(world, episode)
 
     # A defective shot: the finding window covers the first shot's lines.

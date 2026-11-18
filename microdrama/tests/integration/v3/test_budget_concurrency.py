@@ -1560,6 +1560,148 @@ def test_invoice_verification_revalidates_its_plan_snapshot(world, db: Database)
     _assert_budget_invariants(db, season_id)
 
 
+def test_ingestion_waits_on_the_per_pod_guard_through_the_revalidation_window(
+    world, db: Database
+) -> None:
+    """A2 fix1b (the A2R-1 residual): the revalidation closes the window BEFORE
+    its re-read; the residual window is BETWEEN that final revalidation and the
+    evidence insert. The verification parks exactly there — blocked on a table
+    lock held across ``runpod_billing_period_evidence``, holding its full plan
+    including the per-Pod guard — while an ingester adds the missing middle
+    bucket of the SAME Pod. The ingester must queue on that guard (the §10
+    blocked-chain observation): only then is the persisted decision serialized
+    against the bucket set it was decided on. At the pre-fix base the ingester
+    never takes the guard, commits inside the window, and the verification
+    persists a false MISMATCHED (bucket sum 500k against the 600k invoice while
+    the stored sum is already 600k)."""
+    from datetime import UTC, datetime
+    from hashlib import sha256
+
+    from microdrama.budget.billing import BillingRepository
+
+    principal = _principal(world)
+    _paid_billing(world)
+    season_id, _episodes = _locked_season(world, principal, count=2)
+    t0 = datetime(2026, 11, 2, tzinfo=UTC)
+    hour = timedelta(hours=1)
+    pod = "pod-a2fix1b"
+    aged = t0 + 3 * hour + timedelta(minutes=90)
+    repository = BillingRepository(world.db, budget_service=world.budget)
+    # first (200k) + last (300k) under one covering 3h query: stored sum 500k,
+    # the middle bucket (100k) is missing — the invoice says 600k
+    shared_query = uuid.uuid4()
+    first_id, last_id = uuid.uuid4(), uuid.uuid4()
+    query_f, bucket_f = _bucket_observation(
+        pod_id=pod,
+        start=t0,
+        end=t0 + hour,
+        gpu=200_000,
+        query_id=shared_query,
+        observation_id=first_id,
+        observed_at=aged,
+    )
+    _, bucket_l = _bucket_observation(
+        pod_id=pod,
+        start=t0 + 2 * hour,
+        end=t0 + 3 * hour,
+        gpu=300_000,
+        query_id=shared_query,
+        observation_id=last_id,
+        observed_at=aged,
+    )
+    covering = type(query_f).model_validate(
+        query_f.model_dump(mode="python")
+        | {
+            "requested_window_start": t0,
+            "requested_window_end": t0 + 3 * hour,
+            "provider_resolved_window_start": t0,
+            "provider_resolved_window_end": t0 + 3 * hour,
+            "bucket_observation_ids": [first_id, last_id],
+        }
+    )
+
+    def under_covering(bucket):
+        return type(bucket).model_validate(
+            bucket.model_dump(mode="python")
+            | {
+                "provider_resolved_window_start": t0,
+                "provider_resolved_window_end": t0 + 3 * hour,
+            }
+        )
+
+    repository.ingest(covering, [under_covering(bucket_f), under_covering(bucket_l)])
+    # the ingester's delivery: the missing middle bucket under its own query
+    query_m, bucket_m = _bucket_observation(
+        pod_id=pod, start=t0 + hour, end=t0 + 2 * hour, gpu=100_000
+    )
+
+    def verify():
+        return repository.verify_invoice_period(
+            provider_account_ref="acct:runpod-t10",
+            pod_id=pod,
+            period_start=t0,
+            period_end=t0 + 3 * hour,
+            amount_micro_usd=600_000,
+            currency="USD",
+            evidence_sha256=sha256(b"a2fix1b-pod-guard").hexdigest(),
+            source="INVOICE",
+            observed_at=aged,
+        )
+
+    results: dict[str, Any] = {}
+
+    def wrap(name, job):
+        def run():
+            try:
+                results[name] = job()
+            except BaseException as exc:  # noqa: BLE001 - recorded and asserted below
+                results[name] = exc
+
+        return run
+
+    verify_thread = threading.Thread(target=wrap("verify", verify))
+    ingest_thread = threading.Thread(
+        target=wrap("ingest", lambda: repository.ingest(query_m, [bucket_m]))
+    )
+    with db.transaction() as tx:
+        # park the verification BETWEEN its final revalidation and its evidence
+        # insert: the exclusive-mode table lock blocks exactly that INSERT (the
+        # only conflicting statement the MISMATCHED path issues after the plan)
+        tx.execute("LOCK TABLE runpod_billing_period_evidence IN SHARE ROW EXCLUSIVE MODE")
+        verify_thread.start()
+        assert _wait_for_blocked(db, at_least=1), f"the verification never parked: {results}"
+        # the verification now holds its whole plan — including (451050, pod) —
+        # past the revalidation; land the middle bucket in that window
+        ingest_thread.start()
+        chain_seen = _wait_for_blocked_chain(db, timeout=3.0)
+    verify_thread.join(timeout=60)
+    ingest_thread.join(timeout=60)
+    assert not verify_thread.is_alive() and not ingest_thread.is_alive(), results
+    errors = {k: v for k, v in results.items() if isinstance(v, BaseException)}
+    _assert_no_deadlock(errors)
+    assert errors == {}, errors
+    with db.transaction(readonly=True) as tx:
+        stored_sum = tx.fetchval(
+            "SELECT COALESCE(SUM(total_amount_micro_usd), 0) FROM runpod_billing_buckets "
+            "WHERE provider_account_ref = %s AND pod_id = %s",
+            ("acct:runpod-t10", pod),
+        )
+    evidence = results["verify"]
+    assert chain_seen, (
+        "the ingester never queued on the per-Pod guard and committed inside "
+        "verification's revalidation→evidence window: the verification then "
+        f"persisted {evidence.outcome} with bucket sum "
+        f"{evidence.bucket_sum_micro_usd} against the 600000 invoice while the "
+        f"stored sum had already become {stored_sum} — the false MISMATCHED of "
+        "the A2R-1 residual"
+    )
+    # serialized on the OLD set (the middle bucket could not commit first); the
+    # middle bucket lands strictly after the evidence commit
+    assert (evidence.outcome, evidence.bucket_sum_micro_usd) == ("MISMATCHED", 500_000), evidence
+    assert stored_sum == 600_000, stored_sum
+    _assert_budget_invariants(db, season_id)
+
+
 # --- A2 fix round 1: complete step attribution on every posting path (A2R-2) -------------------------
 
 

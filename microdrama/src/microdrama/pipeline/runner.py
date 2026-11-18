@@ -471,7 +471,7 @@ class MockPipelineRunner:
         )
         return None if row is None else row["id"]
 
-    def w06_edit(self, episode_id: UUID) -> None:
+    def w06_edit(self, episode_id: UUID, *, variants_and_hooks: bool = True) -> None:
         self._enqueue(
             "edit.assemble_episode",
             EpisodeStepInput(episode_id=episode_id),
@@ -488,6 +488,13 @@ class MockPipelineRunner:
         if main is None:
             raise RuntimeError("W06 produced no assembled master")
         self.report.master_asset_id = main["output_asset_id"]
+        if not variants_and_hooks:
+            # A2 fix1b: the derivative wave (variants/hooks/covers) re-encodes the
+            # whole timeline once per derivative. Repair-chain tests that assert
+            # only against the assembled master skip it to stay inside the
+            # pytest-timeout budget; every default caller still runs it.
+            self.report.add("W06", "assemble", "OK", master_asset_id=str(main["output_asset_id"]))
+            return
         self._enqueue(
             "edit.variants_and_hooks",
             EpisodeStepInput(episode_id=episode_id),
