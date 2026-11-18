@@ -49,8 +49,17 @@ Everything below this section is history. This section is the live state.
       not after, so the emitted terminal shows the true barrier state.
     - Residual, accepted: if the annotation write itself fails (disk full), the dead marker stays
       reclaimable. This is the same class as a mid-run kill, which is out of scope per spec.
-  - **Operator decision:** merge `worktree-a0r1-airoute` @ `61c2b2e` into live `/root/.claude`, or ask
-    for a Codex round 4 first. Until the merge, A0-D's gateway can only run against the mock.
+  - **MERGED into live `/root/.claude` main as `5bb89b2` (operator, 18 Nov ~00:35Z; not pushed).**
+    - The merge was clean apart from one file. The live tree's uncommitted `models.json` change (the
+      `build-luna` role) was set aside as a patch, re-applied after the merge, and left
+      uncommitted as before. The patch is `scratchpad/keep/models-live-uncommitted.patch`.
+    - `ai-route --list` works.
+    - A0-R1 suite on live main: **134 passed, 1 failed.** The failure,
+      `test_regression_r1d.py::test_pure_helpers_and_list_unchanged`, comes from the uncommitted
+      `build-luna` role: it adds a line to `--list` that the pristine-main snapshot lacks.
+      - If the operator commits `build-luna`, refresh that snapshot fixture in the same commit.
+    - The older script tests pass when run directly: `test_guards`, `test_goldfish`, and
+      `test_observability` (ALL PASS on a re-run). They are not pytest-collectable.
 - **Worktrees cleaned 16 Nov (operator OK):** 21 removed with `git worktree remove` (about 1.1 GB freed).
   Kept: `a0d-gateway`, `t031-fix3-worktree`, `t031-native-worktree`. Gate receipts, HEADs and the
   deliberate uncommitted diffs (`t031-r4v-prod7060`, `/tmp/t031-luna-redcheck`) are archived in
@@ -153,11 +162,39 @@ Everything below this section is history. This section is the live state.
       - The operator approved the Codex check's two leftovers as **a Small fix with no Codex**:
         `v3-workflow/a2-fix1b-brief.md`. It also cuts the slow caption test, which took 277 s
         against its 300 s timeout even on the pre-A2 base.
-      - Queued behind SFW in unit `a2-fix1b-queued`. Unit `v1-lockfix-queued` is now a no-op: its
-        marker exists, so it exits when SFW clears.
+      - **Fix1b ALL DONE at `7d580fc` (01:29Z)**, report `a2-fix1b-REPORT.md`:
+        - Ingestion now takes the per-Pod guard 451050 in its single sorted plan. Red: the false
+          `MISMATCHED`.
+        - `CREDIT` is excluded from provider settled spend. Red: `(0, 100000)`.
+        - Caption test: 301.7 s → 81.4 s with the timeout untouched. The cause was the ffmpeg
+          derivative wave, and the repair tests now skip it through a mock-runner flag.
+        - Card candidates GLM noted:
+          - an OPEN/skip bucket insert is still outside verification's window;
+          - `test_reserve_races_amendment_raise_between_two_reserves` flakes under CPU
+            contention.
+      - **A2 FINAL GATE PASSED at `7d580fc` (18 Nov ~03:00Z).** Receipts are in
+        `.scratch/a2-gate/.scratch/gate/` (the baseline is `check-825bf0f.log`).
+        - fix1b's node ids: 3 passed (caption 75 s).
+        - `make check` passed: unit 3260, contract 473, integration 607, and the line "make check:
+          all offline checks passed".
+        - `make pilot` passed (mock, settled 303000 µUSD, fake providers).
+        - **A2 is complete.**
+  - **A3 build STARTED (18 Nov ~03:40Z):**
+    - Brief `v3-workflow/a3-build-brief.md`: note v1.3 (Codex R5 APPROVE), base `7d580fc`, packages
+      P0–P6, and D-7's render-admission forecast gate in P6.
+    - Unit `a3-build`, script `scratchpad/keep/a3-build-loop.sh`, effort xhigh. It resumes across
+      z.ai windows and stops after 10 runs.
+    - The unit runs with `MemoryMax=4G` and `OOMScoreAdjust=500`. Host memory was tight (2 GB
+      free with the ICT shadow run), so the OOM killer picks the A3 build before ICT.
+    - Report `a3-build-REPORT.md`, marker `A3: ALL PACKAGES DONE`.
+    - After it, per the round budget: one Codex review (xhigh), one GLM fix round (BLOCKING
+      production findings only), one Codex check (effort high), then the gate.
     - **Next:**
-      1. Opus verifies V1-LOCKFIX and the residuals at `3b5cb33`
-         (`scratchpad/keep/v1-lockfix-verify.log`), and later fix1b.
+      1. **Done 23:00Z: Opus verified V1-LOCKFIX and the residuals at `3b5cb33`: 61 passed.**
+         - The set: the K1/K1b/K2/K3 races, the tracer units, `test_lock_order.py`, A2R-15's six
+           tests, and the `bc1d1c9` and HC2 (`868840c`) oracles.
+         - Caption test: 276.8 s at `3b5cb33`, the same as pre-A2, so its slowness is not from A2.
+         - Opus verifies fix1b when it lands.
       2. A fresh full gate on the final HEAD.
   - **After the A2 build:**
     1. Opus rules on the `pending-ruling` items and the W2 table, and re-runs the red/green lines.
