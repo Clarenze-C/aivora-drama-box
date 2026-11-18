@@ -32,6 +32,7 @@ from microdrama.core.http import (
 )
 from microdrama.core.idempotency import IdempotencyService
 from microdrama.core.jobs import JobService
+from microdrama.core.v3_amendments import build_v3_amendment_service
 from microdrama.core.v3_gates import build_v3_decision_service
 from microdrama.core.v3_tracks import TrackService
 from microdrama.persistence.db import Database
@@ -39,7 +40,7 @@ from microdrama.persistence.object_store import FilesystemObjectStore
 from microdrama.review import IntakeService, ReviewService, not_configured_release_conditions
 from microdrama.review import build_router as build_review_router
 from microdrama.review.gate_conditions import ReleaseConditionsFn
-from microdrama.review.v3_api import build_v3_router
+from microdrama.review.v3_api import build_v3_amendment_router, build_v3_router
 
 from .app import AppComponents
 
@@ -64,6 +65,7 @@ class Services:
     # OQ-5 — every V3 gate answers NOT_AVAILABLE until its phase ships).
     v3_decision: Any = None
     v3_tracks: TrackService | None = None
+    v3_amendments: Any = None
 
 
 def build_services(
@@ -105,7 +107,8 @@ def build_services(
             approval_hooks=approval_hooks,
             identity_lock_hook=identity_lock_hook,
         )
-    return Services(
+    v3_tracks_service = TrackService(db, clock=clock, ids=ids)
+    services = Services(
         settings=settings,
         db=db,
         clock=clock,
@@ -120,8 +123,19 @@ def build_services(
         # A1: the V3 decision surface — the normal composition (zero production
         # handlers, OQ-5) whose wiring-time boundary rejects test injection.
         v3_decision=build_v3_decision_service(db, clock=clock, ids=ids, idempotency=idempotency),
-        v3_tracks=TrackService(db, clock=clock, ids=ids),
+        v3_tracks=v3_tracks_service,
+        # A4: the composed coordinator (zero providers — NOT_AVAILABLE until F)
+        # rides the composed TrackService.
+        v3_amendments=build_v3_amendment_service(
+            db,
+            clock=clock,
+            ids=ids,
+            idempotency=idempotency,
+            tracks=v3_tracks_service,
+            jobs=jobs,
+        ),
     )
+    return services
 
 
 def owner_or_operator_dependency(auth: AuthService) -> Dependency:
@@ -189,6 +203,13 @@ def build_routers(services: Services, *, cookie_secure: bool = True) -> list[API
         routers.append(
             build_v3_router(
                 services.v3_decision,
+                human_session=human_session_dependency(auth),
+            )
+        )
+    if services.v3_amendments is not None:
+        routers.append(
+            build_v3_amendment_router(
+                services.v3_amendments,
                 human_session=human_session_dependency(auth),
             )
         )

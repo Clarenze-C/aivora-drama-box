@@ -22,7 +22,11 @@ from pydantic import ValidationError
 from microdrama.contracts.enums import GateType
 from microdrama.contracts.errors import SchemaInvalid
 from microdrama.contracts.principals import Principal
-from microdrama.contracts.v3 import V3DecisionCommand
+from microdrama.contracts.v3 import (
+    V3AmendmentConfirmCommand,
+    V3AmendmentPlanRequest,
+    V3DecisionCommand,
+)
 from microdrama.core.http import Dependency
 
 _DECISION_FORM = """<!doctype html>
@@ -174,4 +178,40 @@ def build_v3_router(
     return router
 
 
-__all__ = ["build_v3_router"]
+def build_v3_amendment_router(
+    service: Any,
+    *,
+    human_session: Dependency,
+) -> APIRouter:
+    """The A4 amendment command surface (JSON only — A5 owns the screens): the
+    plan/impact computation and Confirm. Both are human-session routes on the same
+    machinery as the decision routes; Confirm is an unsafe method, so CSRF applies
+    through the session dependency exactly as the decision form's does."""
+    router = APIRouter(tags=["v3-amendments"])
+
+    @router.post("/v3/seasons/{season_id}/amendments/impact", response_model=None)
+    def plan(
+        season_id: UUID,
+        request: V3AmendmentPlanRequest,
+        principal: Annotated[Principal, Depends(human_session)],
+    ) -> JSONResponse:
+        if request.season_id != season_id:
+            raise SchemaInvalid("the request must name the route's season")
+        impact = service.plan(principal, season_id, request)
+        return JSONResponse(status_code=200, content=impact.model_dump(mode="json"))
+
+    @router.post("/v3/seasons/{season_id}/amendments/confirm", response_model=None)
+    def confirm(
+        season_id: UUID,
+        command: V3AmendmentConfirmCommand,
+        principal: Annotated[Principal, Depends(human_session)],
+    ) -> JSONResponse:
+        if command.season_id != season_id:
+            raise SchemaInvalid("the command must name the route's season")
+        result = service.confirm(principal, season_id, command)
+        return JSONResponse(status_code=result.status_code, content=result.body)
+
+    return router
+
+
+__all__ = ["build_v3_amendment_router", "build_v3_router"]

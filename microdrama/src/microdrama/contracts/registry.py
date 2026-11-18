@@ -117,6 +117,11 @@ V3_CORE_PAYLOADS: dict[str, type[BaseModel]] = {
     "V3ScopedStepInput": v3_contracts.V3ScopedStepInput,
     "TrackCancelledPayload": v3_contracts.TrackCancelledPayload,
     "TrackRewoundPayload": v3_contracts.TrackRewoundPayload,
+    # A4 §3.5
+    "V3AmendmentPlanRequest": v3_contracts.V3AmendmentPlanRequest,
+    "V3AmendmentConfirmCommand": v3_contracts.V3AmendmentConfirmCommand,
+    "AmendmentImpact": v3_contracts.AmendmentImpact,
+    "AmendmentAppliedPayload": v3_contracts.AmendmentAppliedPayload,
 }
 CORE_PAYLOADS.update(V3_CORE_PAYLOADS)
 ALL_MODELS: dict[str, type[BaseModel]] = {**CORE_PAYLOADS, **SUPPORTING_PAYLOADS}

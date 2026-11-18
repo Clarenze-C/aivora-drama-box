@@ -1,0 +1,32 @@
+{
+  "affected_scopes": [
+    {
+      "id": "fb40e0a9-8723-547c-b6ef-13987b795012",
+      "kind": "season",
+      "schema_version": "1.0"
+    },
+    {
+      "id": "4bf974d9-e535-5031-8e5b-b1e7d75d88cf",
+      "kind": "episode",
+      "schema_version": "1.0"
+    }
+  ],
+  "amendment_id": "32a232bf-2b29-5f6e-8a4c-d224dc42d749",
+  "cancelled_jobs": [
+    "1cc8d22d-60a2-51f8-ba64-4d3361d23fcb"
+  ],
+  "confirmed_by_owner_id": "2f63b303-be84-5761-b0ec-343feaf134c2",
+  "episode_id": null,
+  "extension_id": null,
+  "impact_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "invalidated_posts": [
+    "633bd120-fd00-5b35-8c91-d36aa5b79908"
+  ],
+  "rewind_to": null,
+  "schema_version": "1.0",
+  "scope": "season",
+  "season_id": "fb40e0a9-8723-547c-b6ef-13987b795012",
+  "superseded_approvals": [
+    "4768289e-174b-572f-ac2f-e3b3ed6013f5"
+  ]
+}

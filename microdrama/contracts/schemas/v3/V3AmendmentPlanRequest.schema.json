@@ -1,0 +1,138 @@
+{
+  "$defs": {
+    "AmendmentRoot": {
+      "additionalProperties": false,
+      "description": "One changed root, typed like a revision-note target (§3.1).",
+      "properties": {
+        "id": {
+          "format": "uuid",
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/RevisionTargetKind"
+        }
+      },
+      "required": [
+        "kind",
+        "id"
+      ],
+      "title": "AmendmentRoot",
+      "type": "object"
+    },
+    "AmendmentTriggerKind": {
+      "enum": [
+        "OPERATOR",
+        "GATE_REVISION"
+      ],
+      "title": "AmendmentTriggerKind",
+      "type": "string"
+    },
+    "RevisionTargetKind": {
+      "enum": [
+        "episode",
+        "character",
+        "voice",
+        "reference",
+        "story_unit",
+        "note"
+      ],
+      "title": "RevisionTargetKind",
+      "type": "string"
+    }
+  },
+  "$id": "urn:microdrama:contracts:2.17.0:V3AmendmentPlanRequest",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "changed_roots": {
+      "items": {
+        "$ref": "#/$defs/AmendmentRoot"
+      },
+      "minItems": 1,
+      "title": "Changed Roots",
+      "type": "array"
+    },
+    "episode_id": {
+      "anyOf": [
+        {
+          "format": "uuid",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Episode Id"
+    },
+    "extension_id": {
+      "anyOf": [
+        {
+          "format": "uuid",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Extension Id"
+    },
+    "reason": {
+      "maxLength": 2000,
+      "minLength": 1,
+      "title": "Reason",
+      "type": "string"
+    },
+    "rewind_to": {
+      "anyOf": [
+        {
+          "maxLength": 40,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Rewind To"
+    },
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "description": "Unsupported/stale versions are rejected",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "season_id": {
+      "format": "uuid",
+      "title": "Season Id",
+      "type": "string"
+    },
+    "trigger_kind": {
+      "$ref": "#/$defs/AmendmentTriggerKind",
+      "default": "OPERATOR"
+    },
+    "trigger_ref": {
+      "anyOf": [
+        {
+          "maxLength": 200,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Trigger Ref"
+    }
+  },
+  "required": [
+    "season_id",
+    "changed_roots",
+    "reason"
+  ],
+  "title": "V3AmendmentPlanRequest",
+  "type": "object"
+}

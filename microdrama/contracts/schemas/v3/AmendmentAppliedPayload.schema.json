@@ -1,0 +1,161 @@
+{
+  "$defs": {
+    "AffectedScopeModel": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "format": "uuid",
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "season",
+            "episode",
+            "extension"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": "1.0",
+          "default": "1.0",
+          "description": "Unsupported/stale versions are rejected",
+          "title": "Schema Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "id"
+      ],
+      "title": "AffectedScopeModel",
+      "type": "object"
+    }
+  },
+  "$id": "urn:microdrama:contracts:2.17.0:AmendmentAppliedPayload",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The ``amendment.applied`` event payload (§5 step 4): what changed, what was\nsuperseded, what was fenced — published media is never in this list.",
+  "properties": {
+    "affected_scopes": {
+      "items": {
+        "$ref": "#/$defs/AffectedScopeModel"
+      },
+      "title": "Affected Scopes",
+      "type": "array"
+    },
+    "amendment_id": {
+      "format": "uuid",
+      "title": "Amendment Id",
+      "type": "string"
+    },
+    "cancelled_jobs": {
+      "items": {
+        "format": "uuid",
+        "type": "string"
+      },
+      "title": "Cancelled Jobs",
+      "type": "array"
+    },
+    "confirmed_by_owner_id": {
+      "format": "uuid",
+      "title": "Confirmed By Owner Id",
+      "type": "string"
+    },
+    "episode_id": {
+      "anyOf": [
+        {
+          "format": "uuid",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Episode Id"
+    },
+    "extension_id": {
+      "anyOf": [
+        {
+          "format": "uuid",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Extension Id"
+    },
+    "impact_sha256": {
+      "description": "Lowercase SHA-256 hex",
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Impact Sha256",
+      "type": "string"
+    },
+    "invalidated_posts": {
+      "items": {
+        "format": "uuid",
+        "type": "string"
+      },
+      "title": "Invalidated Posts",
+      "type": "array"
+    },
+    "rewind_to": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Rewind To"
+    },
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "description": "Unsupported/stale versions are rejected",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "scope": {
+      "enum": [
+        "season",
+        "episode",
+        "extension"
+      ],
+      "title": "Scope",
+      "type": "string"
+    },
+    "season_id": {
+      "format": "uuid",
+      "title": "Season Id",
+      "type": "string"
+    },
+    "superseded_approvals": {
+      "items": {
+        "format": "uuid",
+        "type": "string"
+      },
+      "title": "Superseded Approvals",
+      "type": "array"
+    }
+  },
+  "required": [
+    "amendment_id",
+    "season_id",
+    "scope",
+    "impact_sha256",
+    "affected_scopes",
+    "superseded_approvals",
+    "cancelled_jobs",
+    "invalidated_posts",
+    "confirmed_by_owner_id"
+  ],
+  "title": "AmendmentAppliedPayload",
+  "type": "object"
+}

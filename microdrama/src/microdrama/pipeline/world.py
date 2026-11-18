@@ -37,6 +37,7 @@ from microdrama.core.idempotency import IdempotencyService
 from microdrama.core.jobs import JobService
 from microdrama.core.registry.presets import PresetRegistry
 from microdrama.core.registry.rights import RightsRegistry
+from microdrama.core.v3_amendments import build_v3_amendment_service
 from microdrama.core.v3_gates import build_v3_decision_service
 from microdrama.core.v3_tracks import TrackService
 from microdrama.editing import EditingService, build_editing_service
@@ -164,6 +165,7 @@ class PipelineWorld:
     # their own test-registry service beside it.
     v3_decision: object
     v3_tracks: object
+    v3_amendments: object
 
     # --- principals / auth (the real path; no test seeding in runtime code) -------------
 
@@ -584,7 +586,10 @@ def build_pipeline_world(
                     seed_mock_catalog(preset_registry, tx=tx)
                     seed_mock_registries(db, adapters, fake_clock, fake_ids, settings, tx=tx)
 
-    return PipelineWorld(
+    v3_tracks_service = TrackService(
+        db, clock=fake_clock, ids=fake_ids, idempotency=idempotency, budget=budget, jobs=jobs
+    )
+    world = PipelineWorld(
         settings=settings,
         db=db,
         store=store,
@@ -620,15 +625,21 @@ def build_pipeline_world(
         v3_decision=build_v3_decision_service(
             db, clock=fake_clock, ids=fake_ids, idempotency=idempotency
         ),
-        v3_tracks=TrackService(
+        v3_tracks=v3_tracks_service,
+        # A4: the composed amendment coordinator ships with ZERO dependency
+        # providers (the A1 zero-handler pattern) — plan/confirm answer
+        # NOT_AVAILABLE until F's integration registers real loaders; test
+        # worlds build their own with providers.
+        v3_amendments=build_v3_amendment_service(
             db,
             clock=fake_clock,
             ids=fake_ids,
             idempotency=idempotency,
-            budget=budget,
+            tracks=v3_tracks_service,
             jobs=jobs,
         ),
     )
+    return world
 
 
 __all__ = [

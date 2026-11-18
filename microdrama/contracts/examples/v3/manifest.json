@@ -1,4 +1,16 @@
 {
+  "examples/v3/invalid/AmendmentAppliedPayload__bad_impact_hash.json": {
+    "expect": "invalid",
+    "json_schema_rejects": true,
+    "model": "AmendmentAppliedPayload",
+    "reason": "the applied payload repeats the confirmed 64-hex sha256"
+  },
+  "examples/v3/invalid/AmendmentImpact__empty_affected_scopes.json": {
+    "expect": "invalid",
+    "json_schema_rejects": true,
+    "model": "AmendmentImpact",
+    "reason": "a closure always marks at least the amended scope"
+  },
   "examples/v3/invalid/SeasonRevisionNote__empty_note_key.json": {
     "expect": "invalid",
     "json_schema_rejects": true,
@@ -16,6 +28,18 @@
     "json_schema_rejects": true,
     "model": "TrackRewoundPayload",
     "reason": "the fence after a rewind is never negative"
+  },
+  "examples/v3/invalid/V3AmendmentConfirmCommand__short_impact_hash.json": {
+    "expect": "invalid",
+    "json_schema_rejects": true,
+    "model": "V3AmendmentConfirmCommand",
+    "reason": "the confirmed impact hash is the shown 64-hex sha256"
+  },
+  "examples/v3/invalid/V3AmendmentPlanRequest__empty_changed_roots.json": {
+    "expect": "invalid",
+    "json_schema_rejects": true,
+    "model": "V3AmendmentPlanRequest",
+    "reason": "an amendment names at least one changed root"
   },
   "examples/v3/invalid/V3DecisionCommand__v3_episode_gate_without_episode.json": {
     "expect": "invalid",
@@ -59,6 +83,16 @@
     "model": "V3ScopedStepInput",
     "reason": "the expected content revision is never negative"
   },
+  "examples/v3/valid/AmendmentAppliedPayload.json": {
+    "canonical_sha256": "9df3123676b16ba28e50a9c880a525bc35ea8c40d31ac463ef0485cf358e7d75",
+    "expect": "valid",
+    "model": "AmendmentAppliedPayload"
+  },
+  "examples/v3/valid/AmendmentImpact.json": {
+    "canonical_sha256": "670e2849d26505b9c7b646d5e4c18ec06dc6b89810fccc2d77a3ba0ffda59022",
+    "expect": "valid",
+    "model": "AmendmentImpact"
+  },
   "examples/v3/valid/SeasonRevisionNote.json": {
     "canonical_sha256": "f9f7dfa4f37001bd914b10d2e7394bb0e0f54b4248adaec888ce681af9f9622f",
     "expect": "valid",
@@ -73,6 +107,16 @@
     "canonical_sha256": "8c3a979ab10ed6b3164f02909bda59145275c7d14d0bf258837979b8062eadec",
     "expect": "valid",
     "model": "TrackRewoundPayload"
+  },
+  "examples/v3/valid/V3AmendmentConfirmCommand.json": {
+    "canonical_sha256": "2f20d459bc9345646ede143e56daf377236eef6d00881143a13d20196901aa2e",
+    "expect": "valid",
+    "model": "V3AmendmentConfirmCommand"
+  },
+  "examples/v3/valid/V3AmendmentPlanRequest.json": {
+    "canonical_sha256": "d02efdd8bf155190e8fc69908d3d959e5d4ed76b257ec0001d7ab795dacdf70e",
+    "expect": "valid",
+    "model": "V3AmendmentPlanRequest"
   },
   "examples/v3/valid/V3DecisionCommand.json": {
     "canonical_sha256": "c85f66113c0fc9663698924d5f43c9192ac1e054fbe1d5f44bc60e4e21e0aac0",

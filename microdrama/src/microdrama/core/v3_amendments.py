@@ -584,6 +584,333 @@ class V3AmendmentService:
                 lock="NONE",
             )
 
+    # --- confirm: the apply transaction (spec §7.3; A4 note §5) ---------------------------
+
+    def confirm(self, principal: Principal, season_id: UUID, command: Any) -> Any:
+        """Apply one amendment: everything revalidated inside the single apply
+        transaction (§4) — the human session (route + SQL guard), the shown
+        ``impact_sha256`` (recomputed under FOR UPDATE; a stale impact is refused),
+        and the scope's display revision. Any failure rolls back everything."""
+        from microdrama.contracts.v3 import V3AmendmentConfirmCommand
+
+        require_human_owner(principal)
+        if not isinstance(command, V3AmendmentConfirmCommand):
+            raise SchemaInvalid("a V3AmendmentConfirmCommand is required")
+        if command.season_id != season_id:
+            raise SchemaInvalid("the command must name the route's season")
+        if not self._registry:
+            raise NotAvailable(
+                "the amendment coordinator has no dependency providers in this "
+                "composition; phase F registers them"
+            )
+        result = self._idempotency.execute(
+            scope="v3-amendment-confirm",
+            key=command.idempotency_key,
+            principal_id=principal.principal_id,
+            request_hash=canonical_hash(command),
+            action=lambda tx: self._apply(tx, principal=principal, command=command),
+            preflight=lambda tx: require_workflow(tx, season_id=season_id, expected="v3"),
+        )
+        return result
+
+    def _apply(self, tx: Tx, *, principal: Principal, command: Any) -> tuple[int, dict[str, Any]]:
+        import uuid
+
+        from microdrama.contracts.errors import StaleRevision
+        from microdrama.contracts.v3 import (
+            AmendmentAppliedPayload,
+            V3AmendmentConfirmCommand,
+        )
+        from microdrama.core.events import append_event
+        from microdrama.core.v3_tracks import AmendmentCoordinator
+        from microdrama.persistence.db import insert_row
+        from microdrama.persistence.db import jsonb as jsonb_col
+        from microdrama.review.scope import require_season_access
+
+        command: V3AmendmentConfirmCommand = command
+        season_id = command.season_id
+        # owner scope first (N1-6): a foreign scope answers like a missing one
+        require_season_access(tx, principal, season_id)
+
+        scope_kind = (
+            "extension"
+            if command.extension_id is not None
+            else "episode"
+            if command.episode_id is not None
+            else "season"
+        )
+        # §5 step 3: #2a the season track FOR UPDATE (ancestor of every child scope)
+        season = tx.fetchone(
+            "SELECT * FROM season_tracks WHERE season_id = %s FOR UPDATE", (season_id,)
+        )
+        if season is None:
+            raise GateNotReady("the season has no workflow track yet")
+        if season["cancelled_at"] is not None:
+            raise InvalidTransition("a cancelled season cannot be amended")
+        if season["release_state"] in _IMMUTABLE_FROM[("season", "release_state")] and (
+            scope_kind == "season"
+        ):
+            raise NotAvailable(
+                f"season release is {season['release_state']}: published media is immutable"
+            )
+        # §5 step 4: the primary scope row FOR UPDATE (LO-C2-constrained)
+        scope_row = _scope_track_row(
+            tx,
+            season_id=season_id,
+            episode_id=command.episode_id,
+            extension_id=command.extension_id,
+            lock="UPDATE",
+        )
+        if scope_row.get("cancelled_at") is not None:
+            raise InvalidTransition(f"the {scope_kind} scope is cancelled")
+
+        # §5 step 5: the impact recomputed under the FOR UPDATE locks — the shown
+        # hash and the scope's display revision must both match (§4)
+        impact = compute_impact(
+            tx,
+            season_id=season_id,
+            episode_id=command.episode_id,
+            extension_id=command.extension_id,
+            trigger_kind=command.trigger_kind,
+            trigger_ref=command.trigger_ref,
+            changed_roots=command.changed_roots,
+            rewind_to=command.rewind_to,
+            registry=self._registry,
+            unit_prices=self._unit_prices,
+            lock="UPDATE",
+        )
+        if int(impact.scope_revision) != int(command.expected_revision):
+            raise StaleRevision(
+                f"the {scope_kind} scope is at revision {impact.scope_revision}, the "
+                f"confirmed impact was computed at {command.expected_revision}",
+                current_revision=int(impact.scope_revision),
+                expected_revision=int(command.expected_revision),
+            )
+        if impact.impact_sha256 != command.impact_sha256:
+            raise StaleRevision(
+                "the confirmed impact is stale: the scope changed after the impact "
+                "was shown; plan again and confirm the fresh hash",
+                impact_sha256=impact.impact_sha256,
+                confirmed_sha256=command.impact_sha256,
+            )
+
+        marks = [{"kind": s.kind, "id": s.id} for s in impact.closure.affected_scopes]
+        marked_episodes = sorted(
+            s.id for s in impact.closure.affected_scopes if s.kind == "episode"
+        )
+        # §5 step 6: #3 the other marked episodes' tracks FOR UPDATE, id order
+        # (the primary episode row is already held)
+        others = [e for e in marked_episodes if e != command.episode_id]
+        if others:
+            tx.fetchall(
+                "SELECT et.* FROM episode_tracks et JOIN episodes e ON e.id = et.episode_id "
+                "WHERE et.episode_id = ANY(%s) AND e.season_id = %s ORDER BY et.id "
+                "FOR UPDATE OF et",
+                (others, season_id),
+            )
+
+        # §5 step 7: #4 in the rank's table order — seasons KEY SHARE → episodes KEY
+        # SHARE → the superseded approvals KEY SHARE → the queued posts FOR UPDATE
+        tx.fetchone("SELECT id FROM seasons WHERE id = %s FOR KEY SHARE", (season_id,))
+        if marked_episodes:
+            tx.fetchall(
+                "SELECT id FROM episodes WHERE id = ANY(%s) ORDER BY id FOR KEY SHARE",
+                (marked_episodes,),
+            )
+        superseded = [UUID(str(a)) for a in impact.closure.superseded_approvals]
+        if superseded:
+            tx.fetchall(
+                "SELECT id FROM approval_events WHERE id = ANY(%s) ORDER BY id FOR KEY SHARE",
+                (superseded,),
+            )
+        posts = (
+            tx.fetchall(
+                "SELECT p.id FROM platform_posts p JOIN episodes e ON e.id = p.episode_id "
+                "WHERE e.season_id = %s AND p.state IN ('RELEASE_APPROVED','SCHEDULED') "
+                "AND p.submitted_at IS NULL AND p.external_id IS NULL "
+                "AND p.approval_event_id = ANY(%s) ORDER BY p.id FOR UPDATE OF p",
+                (season_id, superseded),
+            )
+            if superseded
+            else []
+        )
+
+        amendment_id = uuid.uuid4()
+        now = self._clock.now()
+        correlation = self._ids.new_id()
+
+        # §5 step 8 (§7.3 step 1): bump content_revision (and the display revision,
+        # §6.1's "every changed scope advances exactly once") on every marked scope
+        cancelled_jobs: list[UUID] = []
+        if command.rewind_to is not None:
+            # the A3 primitive performs the state edge, the closure's bumps and its
+            # own #5 job sweeps (id order); its #2/#2b/#3 acquisitions are held
+            # identities — same-identity re-entrancy, the apply's first #5
+            rewind = self._tracks.rewind_for_amendment(
+                tx,
+                season_id=season_id,
+                to=command.rewind_to,
+                amendment_ref=str(amendment_id),
+                coordinator=AmendmentCoordinator(impact_sha256=command.impact_sha256),
+                episode_id=command.episode_id,
+                extension_id=command.extension_id,
+                expected_revision=int(command.expected_revision),
+                content_bumps=marks,
+                now=now,
+                correlation_id=correlation,
+            )
+            cancelled_jobs = [UUID(j) for j in rewind["cancelled_jobs"]]
+        else:
+            for mark in sorted(
+                marks,
+                key=lambda m: (
+                    0 if m["kind"] == "season" else 1 if m["kind"] == "extension" else 2,
+                    str(m["id"]),
+                ),
+            ):
+                if mark["kind"] == "season":
+                    tx.execute(
+                        "UPDATE season_tracks SET content_revision = content_revision + 1, "
+                        "revision = revision + 1, updated_at = %s WHERE season_id = %s",
+                        (now, season_id),
+                    )
+                elif mark["kind"] == "extension":
+                    tx.execute(
+                        "UPDATE season_extensions SET content_revision = content_revision + 1, "
+                        "revision = revision + 1, updated_at = %s "
+                        "WHERE id = %s AND season_id = %s",
+                        (now, mark["id"], season_id),
+                    )
+                else:
+                    tx.execute(
+                        "UPDATE episode_tracks et SET content_revision = et.content_revision + 1, "
+                        "revision = et.revision + 1, updated_at = %s FROM episodes e "
+                        "WHERE e.id = et.episode_id AND et.episode_id = %s AND e.season_id = %s",
+                        (now, mark["id"], season_id),
+                    )
+
+        # §5 step 9 (§7.3 step 2): the supersessions — the amendments row first
+        # (its guards judge the session, the ownership and the v3 scope), then one
+        # append-only supersession row per invalidated approval
+        with_owner = tx.fetchone(
+            "SELECT owner_id FROM human_sessions WHERE id = %s", (principal.session_id,)
+        )
+        insert_row(
+            tx,
+            "amendments",
+            {
+                "id": amendment_id,
+                "season_id": season_id,
+                "episode_id": command.episode_id,
+                "extension_id": command.extension_id,
+                "trigger_kind": command.trigger_kind.value,
+                "trigger_ref": command.trigger_ref,
+                "reason": command.reason,
+                "changed_roots": jsonb_col(
+                    [r.model_dump(mode="json") for r in command.changed_roots]
+                ),
+                "closure": jsonb_col(
+                    {
+                        "invalidated": [
+                            u.model_dump(mode="json") for u in impact.closure.invalidated
+                        ],
+                        "affected_scopes": [
+                            s.model_dump(mode="json") for s in impact.closure.affected_scopes
+                        ],
+                        "superseded_approvals": [str(a) for a in superseded],
+                    }
+                ),
+                "cost_estimate": jsonb_col(impact.cost_estimate.model_dump(mode="json")),
+                "impact_sha256": command.impact_sha256,
+                "scope_revision": int(command.expected_revision),
+                "scope_content_revision": int(impact.scope_content_revision),
+                "rewind_to": command.rewind_to,
+                "confirmed_by_owner_id": with_owner["owner_id"],
+                "confirmed_session_id": principal.session_id,
+            },
+        )
+        for approval_id in superseded:
+            insert_row(
+                tx,
+                "approval_supersessions",
+                {
+                    "id": uuid.uuid4(),
+                    "approval_event_id": approval_id,
+                    "amendment_id": amendment_id,
+                },
+            )
+
+        # §5 step 10 (§7.3 step 3): fence — the queued-submission invalidation (a
+        # legal ReleaseState edge: RELEASE_APPROVED/SCHEDULED → CANCELLED, the same
+        # edge cancel_slot takes; published and in-flight posts are untouched) and,
+        # when the rewind did not already sweep, the §6.1 cancellation sweep per
+        # marked scope (queued continuations carry the work-scope columns)
+        invalidated_posts: list[UUID] = []
+        for post in posts:
+            tx.execute(
+                "UPDATE platform_posts SET state = 'CANCELLED', blocker = %s, "
+                "revision = revision + 1, updated_at = %s WHERE id = %s",
+                (f"amendment {amendment_id}", now, post["id"]),
+            )
+            invalidated_posts.append(post["id"])
+        if command.rewind_to is None:
+            for mark in sorted(
+                marks,
+                key=lambda m: (
+                    0 if m["kind"] == "season" else 1 if m["kind"] == "extension" else 2,
+                    str(m["id"]),
+                ),
+            ):
+                cancelled_jobs.extend(
+                    self._tracks._sweep_cancellable(
+                        tx,
+                        season_id=season_id,
+                        episode_id=mark["id"] if mark["kind"] == "episode" else None,
+                        extension_id=mark["id"] if mark["kind"] == "extension" else None,
+                        reason=f"amendment {amendment_id}",
+                        now=now,
+                    )
+                )
+
+        # §5 step 11 (§7.3 step 4): the event — published media is never in it
+        append_event(
+            tx,
+            aggregate_type="season",
+            aggregate_id=season_id,
+            event_type="amendment.applied",
+            payload=AmendmentAppliedPayload(
+                amendment_id=amendment_id,
+                season_id=season_id,
+                episode_id=command.episode_id,
+                extension_id=command.extension_id,
+                scope=scope_kind,
+                rewind_to=command.rewind_to,
+                impact_sha256=command.impact_sha256,
+                affected_scopes=impact.closure.affected_scopes,
+                superseded_approvals=superseded,
+                cancelled_jobs=cancelled_jobs,
+                invalidated_posts=invalidated_posts,
+                confirmed_by_owner_id=with_owner["owner_id"],
+            ).model_dump(mode="json"),
+            correlation_id=correlation,
+            occurred_at=now,
+        )
+        return (
+            200,
+            {
+                "amendment_id": str(amendment_id),
+                "scope": scope_kind,
+                "rewind_to": command.rewind_to,
+                "impact_sha256": command.impact_sha256,
+                "affected_scopes": [
+                    s.model_dump(mode="json") for s in impact.closure.affected_scopes
+                ],
+                "superseded_approvals": [str(a) for a in superseded],
+                "cancelled_jobs": [str(j) for j in cancelled_jobs],
+                "invalidated_posts": [str(p) for p in invalidated_posts],
+            },
+        )
+
 
 def build_v3_amendment_service(
     db: Database,

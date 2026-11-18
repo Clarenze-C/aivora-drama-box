@@ -1,0 +1,337 @@
+{
+  "$defs": {
+    "AffectedScopeModel": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "format": "uuid",
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "season",
+            "episode",
+            "extension"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": "1.0",
+          "default": "1.0",
+          "description": "Unsupported/stale versions are rejected",
+          "title": "Schema Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "id"
+      ],
+      "title": "AffectedScopeModel",
+      "type": "object"
+    },
+    "AmendmentClosure": {
+      "additionalProperties": false,
+      "properties": {
+        "affected_scopes": {
+          "items": {
+            "$ref": "#/$defs/AffectedScopeModel"
+          },
+          "minItems": 1,
+          "title": "Affected Scopes",
+          "type": "array"
+        },
+        "invalidated": {
+          "items": {
+            "$ref": "#/$defs/InvalidationUnitModel"
+          },
+          "title": "Invalidated",
+          "type": "array"
+        },
+        "schema_version": {
+          "const": "1.0",
+          "default": "1.0",
+          "description": "Unsupported/stale versions are rejected",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "superseded_approvals": {
+          "items": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "title": "Superseded Approvals",
+          "type": "array"
+        }
+      },
+      "required": [
+        "affected_scopes"
+      ],
+      "title": "AmendmentClosure",
+      "type": "object"
+    },
+    "AmendmentCostEstimate": {
+      "additionalProperties": false,
+      "description": "A deterministic estimate from the closure — recorded for the impact screen;\nno budget row is read or written (A2's cap amendments are a different thing).",
+      "properties": {
+        "affected_scopes": {
+          "minimum": 0,
+          "title": "Affected Scopes",
+          "type": "integer"
+        },
+        "estimated_micro_usd": {
+          "minimum": 0,
+          "title": "Estimated Micro Usd",
+          "type": "integer"
+        },
+        "schema_version": {
+          "const": "1.0",
+          "default": "1.0",
+          "description": "Unsupported/stale versions are rejected",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "superseded_approvals": {
+          "minimum": 0,
+          "title": "Superseded Approvals",
+          "type": "integer"
+        },
+        "unit_price_micro_usd": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "title": "Unit Price Micro Usd",
+          "type": "object"
+        },
+        "units": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "title": "Units",
+          "type": "object"
+        }
+      },
+      "required": [
+        "affected_scopes",
+        "superseded_approvals",
+        "estimated_micro_usd"
+      ],
+      "title": "AmendmentCostEstimate",
+      "type": "object"
+    },
+    "AmendmentRoot": {
+      "additionalProperties": false,
+      "description": "One changed root, typed like a revision-note target (§3.1).",
+      "properties": {
+        "id": {
+          "format": "uuid",
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/RevisionTargetKind"
+        }
+      },
+      "required": [
+        "kind",
+        "id"
+      ],
+      "title": "AmendmentRoot",
+      "type": "object"
+    },
+    "AmendmentTriggerKind": {
+      "enum": [
+        "OPERATOR",
+        "GATE_REVISION"
+      ],
+      "title": "AmendmentTriggerKind",
+      "type": "string"
+    },
+    "InvalidationUnitModel": {
+      "additionalProperties": false,
+      "description": "One invalidated dependent, attributed to its episode (None = season-level).",
+      "properties": {
+        "episode_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Episode Id"
+        },
+        "provider": {
+          "maxLength": 40,
+          "minLength": 1,
+          "title": "Provider",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": "1.0",
+          "default": "1.0",
+          "description": "Unsupported/stale versions are rejected",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "unit_id": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Unit Id",
+          "type": "string"
+        },
+        "unit_kind": {
+          "maxLength": 40,
+          "minLength": 1,
+          "title": "Unit Kind",
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider",
+        "unit_kind",
+        "unit_id"
+      ],
+      "title": "InvalidationUnitModel",
+      "type": "object"
+    },
+    "RevisionTargetKind": {
+      "enum": [
+        "episode",
+        "character",
+        "voice",
+        "reference",
+        "story_unit",
+        "note"
+      ],
+      "title": "RevisionTargetKind",
+      "type": "string"
+    }
+  },
+  "$id": "urn:microdrama:contracts:2.17.0:AmendmentImpact",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The plan response: exactly the fields ``impact_sha256`` covers (§3.4), the\nhash itself, and the scope identities for display.",
+  "properties": {
+    "changed_roots": {
+      "items": {
+        "$ref": "#/$defs/AmendmentRoot"
+      },
+      "title": "Changed Roots",
+      "type": "array"
+    },
+    "closure": {
+      "$ref": "#/$defs/AmendmentClosure"
+    },
+    "cost_estimate": {
+      "$ref": "#/$defs/AmendmentCostEstimate"
+    },
+    "episode_id": {
+      "anyOf": [
+        {
+          "format": "uuid",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Episode Id"
+    },
+    "extension_id": {
+      "anyOf": [
+        {
+          "format": "uuid",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Extension Id"
+    },
+    "impact_sha256": {
+      "description": "Lowercase SHA-256 hex",
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Impact Sha256",
+      "type": "string"
+    },
+    "prior_amendments": {
+      "description": "Optimistic revision",
+      "minimum": 0,
+      "title": "Prior Amendments",
+      "type": "integer"
+    },
+    "rewind_to": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Rewind To"
+    },
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "description": "Unsupported/stale versions are rejected",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "scope_content_revision": {
+      "description": "Optimistic revision",
+      "minimum": 0,
+      "title": "Scope Content Revision",
+      "type": "integer"
+    },
+    "scope_revision": {
+      "description": "Optimistic revision",
+      "minimum": 0,
+      "title": "Scope Revision",
+      "type": "integer"
+    },
+    "season_id": {
+      "format": "uuid",
+      "title": "Season Id",
+      "type": "string"
+    },
+    "trigger_kind": {
+      "$ref": "#/$defs/AmendmentTriggerKind"
+    },
+    "trigger_ref": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Trigger Ref"
+    }
+  },
+  "required": [
+    "season_id",
+    "scope_revision",
+    "scope_content_revision",
+    "trigger_kind",
+    "changed_roots",
+    "prior_amendments",
+    "closure",
+    "cost_estimate",
+    "impact_sha256"
+  ],
+  "title": "AmendmentImpact",
+  "type": "object"
+}

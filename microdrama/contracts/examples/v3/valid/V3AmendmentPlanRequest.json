@@ -1,0 +1,16 @@
+{
+  "changed_roots": [
+    {
+      "id": "7fea5a61-68be-5108-a8e9-8ad81b4ea8cb",
+      "kind": "character"
+    }
+  ],
+  "episode_id": null,
+  "extension_id": null,
+  "reason": "recast the antagonist after CAST_LOCK",
+  "rewind_to": null,
+  "schema_version": "1.0",
+  "season_id": "fb40e0a9-8723-547c-b6ef-13987b795012",
+  "trigger_kind": "OPERATOR",
+  "trigger_ref": null
+}

@@ -204,11 +204,21 @@ from microdrama.contracts.v2 import (
     StoryTime as V2StoryTime,
 )
 from microdrama.contracts.v3 import (
+    AffectedScopeModel,
+    AmendmentAppliedPayload,
+    AmendmentClosure,
+    AmendmentCostEstimate,
+    AmendmentImpact,
+    AmendmentRoot,
+    AmendmentTriggerKind,
+    InvalidationUnitModel,
     RevisionNoteTarget,
     RevisionTargetKind,
     SeasonRevisionNote,
     TrackCancelledPayload,
     TrackRewoundPayload,
+    V3AmendmentConfirmCommand,
+    V3AmendmentPlanRequest,
     V3DecisionCommand,
     V3ScopedStepInput,
 )
@@ -936,6 +946,76 @@ def track_rewound_payload() -> TrackRewoundPayload:
     )
 
 
+def v3_amendment_plan_request() -> V3AmendmentPlanRequest:
+    return V3AmendmentPlanRequest(
+        season_id=uid("season-1"),
+        changed_roots=[AmendmentRoot(kind=RevisionTargetKind.CHARACTER, id=uid("char-1"))],
+        reason="recast the antagonist after CAST_LOCK",
+    )
+
+
+def v3_amendment_confirm_command() -> V3AmendmentConfirmCommand:
+    return V3AmendmentConfirmCommand(
+        season_id=uid("season-1"),
+        changed_roots=[AmendmentRoot(kind=RevisionTargetKind.CHARACTER, id=uid("char-1"))],
+        reason="recast the antagonist after CAST_LOCK",
+        expected_revision=4,
+        impact_sha256="a" * 64,
+        idempotency_key="amend-season-1-recast-1",
+    )
+
+
+def v3_amendment_impact() -> AmendmentImpact:
+    return AmendmentImpact(
+        season_id=uid("season-1"),
+        scope_revision=4,
+        scope_content_revision=2,
+        trigger_kind=AmendmentTriggerKind.OPERATOR,
+        changed_roots=[AmendmentRoot(kind=RevisionTargetKind.CHARACTER, id=uid("char-1"))],
+        prior_amendments=0,
+        closure=AmendmentClosure(
+            invalidated=[
+                InvalidationUnitModel(
+                    provider="references",
+                    unit_kind="reference",
+                    unit_id="ref:character:antagonist",
+                    episode_id=uid("episode-1"),
+                )
+            ],
+            affected_scopes=[
+                AffectedScopeModel(kind="season", id=uid("season-1")),
+                AffectedScopeModel(kind="episode", id=uid("episode-1")),
+            ],
+            superseded_approvals=[uid("approval-1")],
+        ),
+        cost_estimate=AmendmentCostEstimate(
+            units={"references": 1},
+            affected_scopes=2,
+            superseded_approvals=1,
+            unit_price_micro_usd={"references": 10_000, "shots": 25_000},
+            estimated_micro_usd=10_000,
+        ),
+        impact_sha256="b" * 64,
+    )
+
+
+def amendment_applied_payload() -> AmendmentAppliedPayload:
+    return AmendmentAppliedPayload(
+        amendment_id=uid("amendment-1"),
+        season_id=uid("season-1"),
+        scope="season",
+        impact_sha256="b" * 64,
+        affected_scopes=[
+            AffectedScopeModel(kind="season", id=uid("season-1")),
+            AffectedScopeModel(kind="episode", id=uid("episode-1")),
+        ],
+        superseded_approvals=[uid("approval-1")],
+        cancelled_jobs=[uid("job-1")],
+        invalidated_posts=[uid("post-1")],
+        confirmed_by_owner_id=uid("owner-1"),
+    )
+
+
 V3_VALID_BUILDERS: dict[str, Callable[[], BaseModel]] = {
     "V3DecisionCommand": v3_decision_revise,
     "V3DecisionCommand__approve": v3_decision_approve,
@@ -944,6 +1024,11 @@ V3_VALID_BUILDERS: dict[str, Callable[[], BaseModel]] = {
     "V3ScopedStepInput": v3_scoped_step_input,
     "TrackCancelledPayload": track_cancelled_payload,
     "TrackRewoundPayload": track_rewound_payload,
+    # A4 §3.5
+    "AmendmentAppliedPayload": amendment_applied_payload,
+    "AmendmentImpact": v3_amendment_impact,
+    "V3AmendmentConfirmCommand": v3_amendment_confirm_command,
+    "V3AmendmentPlanRequest": v3_amendment_plan_request,
 }
 
 
@@ -3342,6 +3427,40 @@ def invalid_cases() -> list[tuple[str, str, str, dict[str, Any]]]:
             "negative_revision_after",
             "the fence after a rewind is never negative",
             _set("content_revision_after", -1)(_json(track_rewound_payload())),
+        )
+    )
+    cases.append(
+        (
+            "V3AmendmentPlanRequest",
+            "empty_changed_roots",
+            "an amendment names at least one changed root",
+            _set("changed_roots", [])(_json(v3_amendment_plan_request())),
+        )
+    )
+    cases.append(
+        (
+            "V3AmendmentConfirmCommand",
+            "short_impact_hash",
+            "the confirmed impact hash is the shown 64-hex sha256",
+            _set("impact_sha256", "a" * 63)(_json(v3_amendment_confirm_command())),
+        )
+    )
+    cases.append(
+        (
+            "AmendmentImpact",
+            "empty_affected_scopes",
+            "a closure always marks at least the amended scope",
+            _set("closure", dict(_json(v3_amendment_impact())["closure"], affected_scopes=[]))(
+                _json(v3_amendment_impact())
+            ),
+        )
+    )
+    cases.append(
+        (
+            "AmendmentAppliedPayload",
+            "bad_impact_hash",
+            "the applied payload repeats the confirmed 64-hex sha256",
+            _set("impact_sha256", "z" * 64)(_json(amendment_applied_payload())),
         )
     )
     return cases

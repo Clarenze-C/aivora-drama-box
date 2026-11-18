@@ -95,3 +95,50 @@ def test_track_event_payloads_registered_and_valid() -> None:
 
 def test_generated_contracts_still_drift_free() -> None:
     assert build.main(["--check"]) == 0
+
+
+def test_amendment_contracts_registered_and_valid() -> None:
+    """A4 §3.5: the amendment command/impact/payload schemas publish under
+    schemas/v3, the builders build, and `amendment.applied` validates as a
+    DomainEvent with the AC-19 event-type pattern."""
+    from microdrama.contracts.v3 import (
+        AmendmentAppliedPayload,
+        AmendmentImpact,
+        V3AmendmentConfirmCommand,
+        V3AmendmentPlanRequest,
+    )
+
+    for name in (
+        "V3AmendmentPlanRequest",
+        "V3AmendmentConfirmCommand",
+        "AmendmentImpact",
+        "AmendmentAppliedPayload",
+    ):
+        assert name in V3_CORE_PAYLOADS
+        assert name in V3_VALID_BUILDERS
+        assert name in ALL_MODELS
+        schema = json.loads(
+            (MODULE_ROOT / "contracts" / "schemas" / "v3" / f"{name}.schema.json").read_text()
+        )
+        assert schema["additionalProperties"] is False
+    plan = V3_VALID_BUILDERS["V3AmendmentPlanRequest"]()
+    assert isinstance(plan, V3AmendmentPlanRequest)
+    confirm = V3_VALID_BUILDERS["V3AmendmentConfirmCommand"]()
+    assert isinstance(confirm, V3AmendmentConfirmCommand)
+    impact = V3_VALID_BUILDERS["AmendmentImpact"]()
+    assert isinstance(impact, AmendmentImpact)
+    applied = V3_VALID_BUILDERS["AmendmentAppliedPayload"]()
+    assert isinstance(applied, AmendmentAppliedPayload)
+    event = DomainEvent.model_validate(
+        {
+            "event_id": "00000000-0000-0000-0000-000000000002",
+            "event_type": "amendment.applied",
+            "aggregate_type": "season",
+            "aggregate_id": "00000000-0000-0000-0000-000000000003",
+            "sequence": 1,
+            "correlation_id": "00000000-0000-0000-0000-000000000004",
+            "occurred_at": "2026-11-18T12:00:00Z",
+            "payload": applied.model_dump(mode="json"),
+        }
+    )
+    assert event.event_type == "amendment.applied"
