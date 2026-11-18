@@ -58,13 +58,13 @@ def _world(settings: Settings, dsn: str):
 
         module, _, attr = factory_ref.partition(":")
         factory = getattr(importlib.import_module(module), attr)
-        return factory(settings, dsn)
+        return factory(settings, dsn)  # (world, db, handlers, declared v3 types)
 
     if os.environ.get("MICRODRAMA_SKIP_MIGRATE") != "1":
         migrate(dsn)
     db = Database(dsn, min_size=1, max_size=4).open()
     world = build_pipeline_world(settings, db, clock=SystemClock(), ids=UuidIds())
-    return world, db, None
+    return world, db, None, frozenset()
 
 
 def _report(world, cycles: int, sweeps: int, worker_name: str = "staging-worker") -> dict:
@@ -154,7 +154,7 @@ def main(argv: list[str] | None = None) -> int:
             print(str(held), file=sys.stderr)
             return 2
 
-    world, db, test_handlers = _world(settings, dsn)
+    world, db, test_handlers, test_v3_types = _world(settings, dsn)
     try:
         from microdrama.workers.name_lock import WorkerOwnershipLost
 
@@ -170,6 +170,7 @@ def main(argv: list[str] | None = None) -> int:
             queues=queues,
             incarnation=incarnation,
             name_lock=name_lock,
+            v3_job_types=test_v3_types,
         )
         janitor = world.workers_janitor
 

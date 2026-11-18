@@ -224,6 +224,8 @@ class PipelineWorld:
         queues: tuple[QueueName, ...] | None = None,
         incarnation: str | None = None,
         name_lock: object | None = None,
+        v3_job_types: frozenset[str] = frozenset(),
+        dispatch_admission=None,
     ) -> WorkerRuntime:
         """The composed worker runtime: one reserved slot per queue (T028 semantics).
 
@@ -254,6 +256,8 @@ class PipelineWorld:
             handlers=handlers,
             limiter=self.limiter,
             bindings=lane_bindings(self),
+            v3_job_types=v3_job_types,
+            dispatch_admission=dispatch_admission,
         )
         return self.runtime_for(deployment, incarnation=incarnation, name_lock=name_lock)
 

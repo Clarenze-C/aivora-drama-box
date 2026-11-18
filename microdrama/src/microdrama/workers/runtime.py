@@ -43,7 +43,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from microdrama.contracts.enums import JobStatus, QueueName
+from microdrama.contracts.enums import DeferReason, JobStatus, QueueName
 from microdrama.contracts.errors import DuplicateSemanticKey, MicrodramaError, SchemaInvalid
 from microdrama.contracts.infra import Clock, RateLimiter
 from microdrama.core.jobs import (
@@ -65,7 +65,7 @@ from microdrama.core.jobs import (
     WaitExternal,
 )
 from microdrama.core.v3_tracks import ScopeCancelled, StaleContentRevision
-from microdrama.persistence.db import Database
+from microdrama.persistence.db import Database, Tx
 from microdrama.workers.name_lock import lease_identity
 
 # Job types whose paid GPU work makes episodes mutually exclusive initially.
@@ -129,6 +129,16 @@ class WorkerDeployment:
     limiter: RateLimiter | None = None
     bindings: Mapping[str, KeyBinding] = field(default_factory=dict)
     lease_ms: int = 300_000
+    #: A3 §5.1/§9 (A-T18): the V3-era types this deployment explicitly serves.
+    #: A1 §7 still refuses every OTHER v3-workflow job (a V3 job never runs a
+    #: V1 handler); an empty set — the default — keeps A1 §7's refusal
+    #: unconditional, so every V1 composition's behaviour is unchanged.
+    v3_job_types: frozenset[str] = frozenset()
+    #: A3 D-7: an optional pre-dispatch gate evaluated live on every admission
+    #: (never cached): non-empty blockers defer the job with
+    #: ``DeferReason.BUDGET`` (the waiting view's WAITING_BUDGET) without
+    #: running the handler. The production composition registers none (A6's).
+    dispatch_admission: Callable[[Tx, Job], list[str]] | None = None
 
     def __post_init__(self) -> None:
         if self.limiter is None:
@@ -268,9 +278,28 @@ class WorkerRuntime:
                 self._finish(job, defer, now=now)
             return RunReport(job.queue, job.id, job.job_type, action, defer.error_code)
         handler = self._deployment.handlers.get(job.job_type)
+        blockers = self._dispatch_blockers(job)
+        if blockers:
+            # A3 D-7: the composition's pre-dispatch gate refuses dispatch with
+            # live-evaluated blockers (never cached); the job defers BUDGET —
+            # the waiting view's WAITING_BUDGET — and the handler never runs.
+            self._check_ownership()
+            self._jobs.defer(
+                job.id,
+                worker_id=self._lease_identity,
+                retry_after_ms=60_000,
+                now=now,
+                reason=DeferReason.BUDGET,
+            )
+            return RunReport(
+                job.queue, job.id, job.job_type, "BUDGET_DEFERRED", "; ".join(blockers)[:500]
+            )
         if self._workflow_refused(job):
             # A1 §7: unsupported V3 execution refuses before any effect — a V3 job
-            # never runs a V1 handler (V3 job types are distinct, registered per phase).
+            # never runs a V1 handler (V3 job types are distinct, registered per
+            # phase). A3 §5.1/§9: a deployment may explicitly declare the V3-era
+            # types it serves (``v3_job_types``) — undeclared V3 execution still
+            # refuses exactly as A1 §7 ruled.
             outcome = Failed(
                 error_code="WORKFLOW_MISMATCH",
                 detail=f"job {job.id} belongs to a v3 season; no v1 handler may run it",
@@ -356,9 +385,15 @@ class WorkerRuntime:
         return RunReport(job.queue, job.id, job.job_type, action, detail)
 
     def _workflow_refused(self, job: Job) -> bool:
-        """A1 §7: a V3 job must never run a V1 handler (plain read, no lock)."""
+        """A1 §7: a V3 job must never run a V1 handler (plain read, no lock).
+
+        A3 §5.1/§9: a job type the deployment explicitly declared (``v3_job_types``)
+        is served by THIS deployment's own handler, so A1 §7's fallthrough refusal
+        does not apply to it; every undeclared v3-workflow job still refuses."""
         from microdrama.core.workflow import season_workflow_version
 
+        if job.job_type in self._deployment.v3_job_types:
+            return False
         if job.season_id is None and job.episode_id is None:
             return False
         with self._db.transaction(readonly=True) as tx:
@@ -366,6 +401,14 @@ class WorkerRuntime:
                 tx, season_id=job.season_id, episode_id=job.episode_id
             )
         return version is not None and version != "v1"
+
+    def _dispatch_blockers(self, job: Job) -> list[str]:
+        """A3 D-7: the pre-dispatch gate, evaluated live on every admission."""
+        gate = self._deployment.dispatch_admission
+        if gate is None:
+            return []
+        with self._db.transaction(readonly=True) as tx:
+            return list(gate(tx, job))
 
     def _throttle(self, job: Job) -> RetryLater | None:
         """Shared-bucket admission for bound job types; None means run."""

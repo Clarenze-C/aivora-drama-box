@@ -445,3 +445,232 @@ def test_at8_lease_lost_stops_without_finish_and_finish_is_refused_after(db, wor
     world.jobs.cancel(job_id, reason="the lease was lost in the race")
     with pytest.raises(Conflict):
         world.jobs.finish(job_id, worker_id="at8-leaselost", outcome=Succeeded(result={}))
+
+
+# --- D-7: the render dispatch gate (forecast_gate_blockers at first dispatch) ------------------
+
+
+def _d7_scope(db: Database, world, *, season_cap: int) -> dict:
+    """A v3 season with an unfinished episode whose plan (the LOCK base cap)
+    sits above (season_cap low) or below (season_cap high) the envelope."""
+    from microdrama.persistence.db import insert_row
+    from microdrama.testing.seed import canonical_hash, season_scope
+
+    season_id = uuid.uuid4()
+    episode_id = uuid.uuid4()
+    with db.transaction() as tx:
+        insert_row(
+            tx,
+            "seasons",
+            {
+                "id": season_id,
+                "state": "PROPOSED",
+                "title_th": "d7",
+                "title_en": "d7",
+                "approved_scope_hash": canonical_hash(season_scope()),
+                "workflow_version": "v3",
+            },
+        )
+        insert_row(
+            tx,
+            "season_tracks",
+            {
+                "id": uuid.uuid4(),
+                "season_id": season_id,
+                "planning_state": "PLANNED",
+                "release_state": "NOT_SCHEDULED",
+            },
+        )
+        insert_row(
+            tx,
+            "episodes",
+            {
+                "id": episode_id,
+                "season_id": season_id,
+                "episode_number": 1,
+                "state": "PLANNED",
+                "approved_scope_hash": canonical_hash(season_scope()),
+            },
+        )
+        insert_row(
+            tx,
+            "episode_tracks",
+            {
+                "id": uuid.uuid4(),
+                "episode_id": episode_id,
+                "production_state": "PLANNED",
+                "release_state": "UNSCHEDULED",
+            },
+        )
+        insert_row(
+            tx,
+            "budget_accounts",
+            {
+                "id": uuid.uuid4(),
+                "scope_kind": "SEASON_SETUP",
+                "season_id": season_id,
+                "cap_micro_usd": 10_000_000,
+            },
+        )
+        aggregate = uuid.uuid4()
+        insert_row(
+            tx,
+            "budget_accounts",
+            {
+                "id": aggregate,
+                "scope_kind": "SEASON",
+                "season_id": season_id,
+                "cap_micro_usd": season_cap,
+            },
+        )
+        insert_row(
+            tx,
+            "budget_accounts",
+            {
+                "id": uuid.uuid4(),
+                "scope_kind": "EPISODE",
+                "season_id": season_id,
+                "episode_id": episode_id,
+                "parent_account_id": aggregate,
+                "cap_micro_usd": 10_000_000,
+            },
+        )
+    return {"season_id": season_id, "episode_id": episode_id}
+
+
+def _d7_register_type() -> None:
+    from microdrama.contracts.jobs import JobSpec
+    from microdrama.contracts.v3 import V3ScopedStepInput
+    from microdrama.core.jobs import JOB_SPECS_BY_TYPE
+
+    if "at8.render.gate" not in JOB_SPECS_BY_TYPE:
+        JOB_SPECS_BY_TYPE["at8.render.gate"] = JobSpec(
+            "at8.render.gate",
+            QueueName.PRODUCTION,
+            "at8",
+            V3ScopedStepInput,
+            True,
+            description="A-T8/D-7 render dispatch gate step",
+        )
+
+
+def _d7_runtime(world, handler, gate):  # noqa: ANN001
+    from microdrama.workers.runtime import QueueSlots, WorkerDeployment
+
+    _d7_register_type()
+    return world.runtime_for(
+        WorkerDeployment(
+            name="at8-d7",
+            slots=(QueueSlots(QueueName.PRODUCTION, 1),),
+            handlers={"at8.render.gate": handler},
+            dispatch_admission=gate,
+            v3_job_types=frozenset({"at8.render.gate"}),
+        )
+    )
+
+
+def test_at8_d7_forecast_gate_blocks_dispatch_above_the_effective_cap(db, world) -> None:
+    """D-7: the render lane's admission evaluates ``forecast_gate_blockers``
+    live at every dispatch; above the effective cap the job defers
+    WAITING_BUDGET (``defer_reason='BUDGET'``) with the A2 §6 blocker and the
+    handler NEVER runs."""
+    from microdrama.budget.reports import forecast_gate_blockers
+    from microdrama.contracts.v3 import V3ScopedStepInput
+
+    worker_children.install_test_job_types()
+    scope = _d7_scope(db, world, season_cap=1_000_000)  # the 10M plan exceeds it
+    ran = {"count": 0}
+
+    def handler(context):  # noqa: ANN001, ARG001
+        ran["count"] += 1
+        from microdrama.core.jobs import Succeeded
+
+        return Succeeded(result={})
+
+    gate_calls = {"count": 0}
+
+    def gate(tx, job):  # noqa: ANN001
+        gate_calls["count"] += 1
+        return [] if job.season_id is None else forecast_gate_blockers(tx, job.season_id)
+
+    runtime = _d7_runtime(world, handler, gate)
+    with db.transaction() as tx:
+        job_id = world.jobs.enqueue(
+            tx,
+            job_type="at8.render.gate",
+            semantic_key="at8-d7-blocked",
+            payload=V3ScopedStepInput(
+                season_id=scope["season_id"],
+                episode_id=scope["episode_id"],
+                track="production",
+                expected_content_revision=0,
+            ),
+            season_id=scope["season_id"],
+            episode_id=scope["episode_id"],
+            track="production",
+            logical_work_id="at8-d7",
+        ).job_id
+    report = runtime.run_cycle()
+    assert report.reports[0].action == "BUDGET_DEFERRED"
+    assert "raise the cap or cut scope" in report.reports[0].detail
+    row = _job(db, job_id)
+    assert row["status"] == JobStatus.RETRY_WAIT.value
+    assert row["defer_reason"] == "BUDGET"  # the waiting view's WAITING_BUDGET
+    assert ran["count"] == 0  # the handler never ran
+    # live evaluation, never cached (N2-12): every new admission re-calls the
+    # gate — force the deferral due (the frozen fake clock never advances) and
+    # the next dispatch evaluated the blocker AGAIN
+    with db.transaction() as tx:
+        tx.execute(
+            "UPDATE jobs SET run_after = %s WHERE id = %s", (world.fakes.clock.now(), job_id)
+        )
+    runtime.run_cycle()
+    assert gate_calls["count"] >= 2
+    assert ran["count"] == 0  # still never dispatched
+    assert _job(db, job_id)["status"] == JobStatus.RETRY_WAIT.value
+
+
+def test_at8_d7_forecast_gate_admits_below_the_cap_and_production_registers_none(db, world) -> None:
+    """Below the effective cap the dispatch goes through, and the composed
+    production composition registers NO gate handler (A6's job)."""
+    from microdrama.contracts.v3 import V3ScopedStepInput
+
+    scope = _d7_scope(db, world, season_cap=100_000_000)
+    ran = {"count": 0}
+
+    def handler(context):  # noqa: ANN001, ARG001
+        ran["count"] += 1
+        from microdrama.core.jobs import Succeeded
+
+        return Succeeded(result={})
+
+    def gate(tx, job):  # noqa: ANN001
+        from microdrama.budget.reports import forecast_gate_blockers
+
+        return [] if job.season_id is None else forecast_gate_blockers(tx, job.season_id)
+
+    runtime = _d7_runtime(world, handler, gate)
+    with db.transaction() as tx:
+        job_id = world.jobs.enqueue(
+            tx,
+            job_type="at8.render.gate",
+            semantic_key="at8-d7-admitted",
+            payload=V3ScopedStepInput(
+                season_id=scope["season_id"],
+                episode_id=scope["episode_id"],
+                track="production",
+                expected_content_revision=0,
+            ),
+            season_id=scope["season_id"],
+            episode_id=scope["episode_id"],
+            track="production",
+            logical_work_id="at8-d7",
+        ).job_id
+    report = runtime.run_cycle()
+    assert report.reports[0].action == "EXECUTED"
+    assert _job(db, job_id)["status"] == JobStatus.SUCCEEDED.value
+    assert ran["count"] == 1
+    # the composed production composition registers no gate (A6 wires the real one)
+    composed = world.runtime({}, name="check")
+    assert composed._deployment.dispatch_admission is None  # noqa: SLF001
+    assert composed._deployment.v3_job_types == frozenset()  # noqa: SLF001
