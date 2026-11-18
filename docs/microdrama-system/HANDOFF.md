@@ -206,6 +206,17 @@ Everything below this section is history. This section is the live state.
         in `.scratch/a2-gate/.scratch/gate/` (the A2 receipts are kept as `a2-7d580fc-*`).
       - Host load was about 32 on 8 cores (the ICT session plus MT5). If a race test fails, re-run
         that test alone before treating the failure as real.
+    - **Queued, so the round budget runs without the orchestrator:**
+      - Unit `a3-fix-chain` (`scratchpad/keep/a3-fix-chain.sh`) waits for both units. Then:
+        - one GLM fix round (`a3-fix1-brief.md`): BLOCKING findings in production code plus real
+          gate failures only. A conflict with the note or LOCK-ORDER, or a redesign, goes to
+          pending-ruling;
+        - one Codex check, effort high (`codex-a3-fix1-check-brief.md` → `codex-check-a3-fix1.md`).
+      - Unit `a4-after-a3` (`scratchpad/keep/a4-after-a3.sh`) starts the **A4 build**
+        (`a4-build-brief.md`; note written with the diff, migrations from 0036) only when A3 ships
+        clean: either nothing to fix, or the check says SHIP with no pending-ruling. Otherwise it
+        exits for the orchestrator.
+      - After A3 ships, the orchestrator re-runs the gate at the ship head.
   - **Opus spec reviews STARTED (18 Nov ~06:00Z, operator request):**
     - C, E, F and G were drafted, revised and ruled by GLM over the weekend; B's v0.4–v0.6 were
       GLM's too. All were written before the final A1–A3 notes and LOCK-ORDER v1.3.
