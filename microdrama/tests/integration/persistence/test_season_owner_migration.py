@@ -123,6 +123,7 @@ def backfilled(pg_server_dsn: str) -> tuple[str, dict]:
         "0033",
         "0034",
         "0035",
+        "0036",
     ]
     return dsn, ids
 

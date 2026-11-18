@@ -122,6 +122,9 @@ EXPECTED_TABLES = {
     "account_cap_amendments",
     # A3 (0035)
     "stale_artifacts",
+    # A4 (0036)
+    "amendments",
+    "approval_supersessions",
 }
 
 
@@ -189,6 +192,7 @@ def test_v2_contract_document_migration_and_json_readback(pg_server_dsn: str) ->
         "0033",
         "0034",
         "0035",
+        "0036",
     ]
     with psycopg.connect(dsn) as conn:
         assert conn.execute("SELECT to_regclass('approved_slot_metadata')").fetchone()[0]
@@ -275,6 +279,7 @@ def test_season_story_ledger_migration_preserves_existing_document(pg_server_dsn
         "0033",
         "0034",
         "0035",
+        "0036",
     ]
     ledger = v2_season_story_ledger()
     ledger_body = ledger.model_dump(mode="json")
@@ -349,6 +354,7 @@ def test_pre_0019_backup_restore_recovers_checkpoint(pg_server_dsn: str, tmp_pat
         "0033",
         "0034",
         "0035",
+        "0036",
     ]
     restored_dsn = _fresh_db(pg_server_dsn)
     subprocess.run(
@@ -492,7 +498,7 @@ def test_a_t16_populated_0027_upgrade_to_head(pg_server_dsn: str) -> None:
             jobs_before = tx.fetchall("SELECT * FROM jobs ORDER BY id")
 
         applied = migrate(dsn)
-        assert applied == ["0028", "0029", "0030", "0031", "0032", "0033", "0034", "0035"]
+        assert applied == ["0028", "0029", "0030", "0031", "0032", "0033", "0034", "0035", "0036"]
 
         with db.transaction(readonly=True) as tx:
             # every existing row compared and unchanged in its pre-existing columns
@@ -653,7 +659,7 @@ def test_a2_0032_upgrade_on_populated_v1(pg_server_dsn: str) -> None:
                 tx.fetchone("SELECT * FROM budget_accounts WHERE id = %s", (account_id,))
             )
 
-        assert migrate(dsn) == ["0032", "0033", "0034", "0035"]
+        assert migrate(dsn) == ["0032", "0033", "0034", "0035", "0036"]
 
         with db.transaction(readonly=True) as tx:
             account_after = dict(
@@ -836,7 +842,7 @@ def test_a2_0033_mutex_steps_and_step_attribution(pg_server_dsn: str) -> None:
                 (charge_id, account_id, reservation_id, uuid.uuid4(), jsonb({"kind": "ACCRUAL"})),
             )
 
-        assert migrate(dsn) == ["0033", "0034", "0035"]
+        assert migrate(dsn) == ["0033", "0034", "0035", "0036"]
 
         with db.transaction(readonly=True) as tx:
             assert (
@@ -1036,7 +1042,7 @@ def test_a2_0034_cap_amendments_and_runtime_role(pg_server_dsn: str, runtime_log
                 (account_id, season_id, episode_id),
             )
 
-        assert migrate(dsn) == ["0034", "0035"]
+        assert migrate(dsn) == ["0034", "0035", "0036"]
 
         with db.transaction(readonly=True) as tx:
             assert all(state == "APPLIED" for _, _, state in status(dsn))
@@ -1213,7 +1219,7 @@ def test_a3_0035_fence_input_and_stale_artifacts_upgrade(pg_server_dsn: str) -> 
         with db.transaction(readonly=True) as tx:
             jobs_before = [dict(r) for r in tx.fetchall("SELECT * FROM jobs ORDER BY id")]
 
-        assert migrate(dsn) == ["0035"]
+        assert migrate(dsn) == ["0035", "0036"]
 
         with db.transaction(readonly=True) as tx:
             jobs_after = [dict(r) for r in tx.fetchall("SELECT * FROM jobs ORDER BY id")]
@@ -1334,5 +1340,267 @@ def test_a3_0035_fence_input_and_stale_artifacts_upgrade(pg_server_dsn: str) -> 
                         "VALUES (%s, %s, %s, %s, 4, 4, 'cancelled_operation_result')",
                         (uuid.uuid4(), job_id, season_id, "planning"),
                     )
+
+    assert EXPECTED_TABLES <= _tables(dsn)
+
+
+# --- A4 (0036): amendments + approval_supersessions (A-T16 A4 part) --------------------------------
+
+
+def _a4_v3_season(conn, key: str) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID]:
+    """A V3 season + track + owner + live session + season_owners link (raw SQL).
+
+    Returns (season_id, owner_id, session_id). The session is live at insert time
+    (expires an hour out), which is what md_amendment_requires_human_session judges.
+    """
+    season_id, owner_id, session_id, track_id = (
+        uuid.uuid4(),
+        uuid.uuid4(),
+        uuid.uuid4(),
+        uuid.uuid4(),
+    )
+    conn.execute(
+        "INSERT INTO owners (id, username, password_hash) VALUES (%s, %s, %s)",
+        (owner_id, f"a4-{key}-{owner_id.hex[:6]}", "x" * 60),
+    )
+    conn.execute(
+        "INSERT INTO human_sessions (id, owner_id, token_hash, csrf_token_hash, expires_at) "
+        "VALUES (%s, %s, %s, %s, now() + interval '1 hour')",
+        (session_id, owner_id, f"a4tok-{session_id.hex}", f"a4csrf-{session_id.hex}"),
+    )
+    conn.execute(
+        "INSERT INTO seasons (id, state, title_th, title_en, approved_scope_hash, workflow_version) "
+        "VALUES (%s, 'PROPOSED', 'a4', 'a4', %s, 'v3')",
+        (season_id, "a" * 64),
+    )
+    conn.execute(
+        "INSERT INTO season_owners (season_id, owner_id, source) VALUES (%s, %s, 'CREATOR_AT_CREATION')",
+        (season_id, owner_id),
+    )
+    conn.execute(
+        "INSERT INTO season_tracks (id, season_id, planning_state, release_state) "
+        "VALUES (%s, %s, 'PLANNED', 'NOT_SCHEDULED')",
+        (track_id, season_id),
+    )
+    return season_id, owner_id, session_id
+
+
+def _a4_v3_approval(
+    conn, season_id: uuid.UUID, owner_id: uuid.UUID, session_id: uuid.UUID
+) -> uuid.UUID:
+    """A decided STORY_LOCK APPROVE for the V3 season (activation + approval rows).
+
+    The 0030 identity trigger validates the pair at commit: the approval's
+    activation_id, gate, scope and expected_revision must match the activation.
+    """
+    activation_id, approval_id = uuid.uuid4(), uuid.uuid4()
+    conn.execute(
+        "INSERT INTO gate_activations (id, gate_type, season_id, binding_sha256, "
+        "content_revision, decision_revision) VALUES (%s, 'STORY_LOCK', %s, %s, 0, 0)",
+        (activation_id, season_id, "b" * 64),
+    )
+    conn.execute(
+        "INSERT INTO approval_events (id, gate_type, action, entity_type, entity_id, "
+        "expected_revision, package_hash, actor_owner_id, actor_session_id, idempotency_key, "
+        "command_hash, feedback, activation_id) "
+        "VALUES (%s, 'STORY_LOCK', 'APPROVE', 'season', %s, 0, %s, %s, %s, %s, %s, '[]'::jsonb, %s)",
+        (
+            approval_id,
+            season_id,
+            "b" * 64,
+            owner_id,
+            session_id,
+            f"a4-{approval_id.hex[:8]}",
+            "c" * 64,
+            activation_id,
+        ),
+    )
+    conn.execute(
+        "INSERT INTO gate_activation_events (id, activation_id, kind, approval_event_id) "
+        "VALUES (%s, %s, 'DECIDED', %s)",
+        (uuid.uuid4(), activation_id, approval_id),
+    )
+    return approval_id
+
+
+def _a4_amendment_values(
+    season_id: uuid.UUID, owner_id: uuid.UUID, session_id: uuid.UUID, key: str
+) -> tuple:
+    return (
+        uuid.uuid4(),
+        season_id,
+        "OPERATOR",
+        f"a4-ref-{key}",
+        "a4 test amendment",
+        jsonb([{"kind": "character", "id": str(uuid.uuid4())}]),
+        jsonb({"invalidated": [], "affected_scopes": [], "superseded_approvals": []}),
+        jsonb({"units": {}, "estimated_micro_usd": 0}),
+        "d" * 64,
+        0,
+        0,
+        owner_id,
+        session_id,
+    )
+
+
+_A4_AMENDMENT_INSERT = (
+    "INSERT INTO amendments (id, season_id, trigger_kind, trigger_ref, reason, changed_roots, "
+    "closure, cost_estimate, impact_sha256, scope_revision, scope_content_revision, "
+    "confirmed_by_owner_id, confirmed_session_id) VALUES "
+    "(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
+)
+
+
+def test_a4_0036_amendments_and_supersessions_upgrade(pg_server_dsn: str) -> None:
+    """A-T16 (A4 part): 0036 applies on a populated V1 database at the 0035 head.
+
+    Every existing row survives compared, applied 0001-0035 checksums are unchanged
+    (the migrator refuses changed applied files, so applying proves them), both A4
+    tables land with the catalog guards (append-only, TRUNCATE, integer numbers),
+    and the guard matrix holds: an amendments row requires the season at workflow
+    v3 with a live owner session bound by season_owners and integer jsonb numbers;
+    a supersession requires its approval to be a V3 decision inside the amendment's
+    season (a V1 approval can NEVER be superseded, by any writer); both tables are
+    append-only; one supersession per approval, ever.
+    """
+    from microdrama.testing.seed import seed_episode, seed_owner, seed_season
+
+    dsn = _fresh_db(pg_server_dsn)
+    assert migrate(dsn, target="0035")[-1] == "0035"
+    with Database(dsn) as db:
+        with db.transaction() as tx:
+            owner = seed_owner(tx)
+            season_id = seed_season(tx, owner_id=owner, state="SEASON_APPROVED")
+            seed_episode(tx, season_id, state="AWAITING_FINAL_REVIEW")
+        with db.transaction(readonly=True) as tx:
+            before = {
+                t: [dict(r) for r in tx.fetchall(f"SELECT * FROM {t} ORDER BY 1")]  # noqa: S608
+                for t in ("seasons", "episodes", "approval_events", "jobs")
+            }
+
+        assert migrate(dsn) == ["0036"]
+
+        with db.transaction(readonly=True) as tx:
+            after = {
+                t: [dict(r) for r in tx.fetchall(f"SELECT * FROM {t} ORDER BY 1")]  # noqa: S608
+                for t in ("seasons", "episodes", "approval_events", "jobs")
+            }
+            assert after == before
+            assert all(state == "APPLIED" for _, _, state in status(dsn))
+            assert tx.fetchval("SELECT count(*) FROM amendments") == 0
+            assert tx.fetchval("SELECT count(*) FROM approval_supersessions") == 0
+
+        # the V1 Gate-1 approval seed_season already recorded (SEASON_APPROVED)
+        with Database(dsn) as sdb, sdb.transaction(readonly=True) as stx:
+            v1_approval = stx.fetchval(
+                "SELECT approval_event_id FROM seasons WHERE id = %s", (season_id,)
+            )
+        assert v1_approval is not None
+
+        with psycopg.connect(dsn) as conn:
+            # a valid V3 season + decided approval for the positive arms
+            v3_season, v3_owner, v3_session = _a4_v3_season(conn, "pos")
+            v3_approval = _a4_v3_approval(conn, v3_season, v3_owner, v3_session)
+            other_season, other_owner, other_session = _a4_v3_season(conn, "other")
+            other_approval = _a4_v3_approval(conn, other_season, other_owner, other_session)
+
+            # --- amendments guards --------------------------------------------------------
+            # v1 season refused (a session row exists but the season is not v3)
+            v1_session = uuid.uuid4()
+            conn.execute(
+                "INSERT INTO human_sessions (id, owner_id, token_hash, csrf_token_hash, expires_at) "
+                "VALUES (%s, %s, %s, %s, now() + interval '1 hour')",
+                (v1_session, owner, f"a4tok-{v1_session.hex}", f"a4csrf-{v1_session.hex}"),
+            )
+            with pytest.raises(psycopg.Error):
+                with conn.transaction():
+                    conn.execute(
+                        _A4_AMENDMENT_INSERT,
+                        _a4_amendment_values(season_id, owner, v1_session, "v1season"),
+                    )
+            # no live session: an unknown session id is refused
+            with pytest.raises(psycopg.Error):
+                with conn.transaction():
+                    conn.execute(
+                        _A4_AMENDMENT_INSERT,
+                        _a4_amendment_values(v3_season, v3_owner, uuid.uuid4(), "deadsession"),
+                    )
+            # owner not bound to the season (a second V3 season's owner)
+            with pytest.raises(psycopg.Error):
+                with conn.transaction():
+                    conn.execute(
+                        _A4_AMENDMENT_INSERT,
+                        _a4_amendment_values(v3_season, other_owner, other_session, "foreignowner"),
+                    )
+            # fractional numbers inside the jsonb cost estimate refused (raw adapter)
+            with pytest.raises(psycopg.errors.CheckViolation):
+                with conn.transaction():
+                    base = list(_a4_amendment_values(v3_season, v3_owner, v3_session, "float"))
+                    base[7] = psycopg.types.json.Jsonb({"units": {}, "estimated_micro_usd": 1.5})
+                    conn.execute(_A4_AMENDMENT_INSERT, tuple(base))
+            # empty changed_roots refused
+            with pytest.raises(psycopg.errors.CheckViolation):
+                with conn.transaction():
+                    base = list(_a4_amendment_values(v3_season, v3_owner, v3_session, "noroots"))
+                    base[5] = jsonb([])
+                    conn.execute(_A4_AMENDMENT_INSERT, tuple(base))
+
+            # the legal amendment row lands
+            amendment_id = uuid.uuid4()
+            with conn.transaction():
+                conn.execute(
+                    _A4_AMENDMENT_INSERT,
+                    (
+                        amendment_id,
+                        *(_a4_amendment_values(v3_season, v3_owner, v3_session, "ok")[1:]),
+                    ),
+                )
+
+            # --- supersession guards ------------------------------------------------------
+            # a V1 approval (activation_id IS NULL) can never be superseded
+            with pytest.raises(psycopg.Error):
+                with conn.transaction():
+                    conn.execute(
+                        "INSERT INTO approval_supersessions (id, approval_event_id, amendment_id) "
+                        "VALUES (%s, %s, %s)",
+                        (uuid.uuid4(), v1_approval, amendment_id),
+                    )
+            # an approval of a DIFFERENT season is outside the amendment's scope
+            with pytest.raises(psycopg.Error):
+                with conn.transaction():
+                    conn.execute(
+                        "INSERT INTO approval_supersessions (id, approval_event_id, amendment_id) "
+                        "VALUES (%s, %s, %s)",
+                        (uuid.uuid4(), other_approval, amendment_id),
+                    )
+            # the in-scope V3 approval supersedes once
+            with conn.transaction():
+                conn.execute(
+                    "INSERT INTO approval_supersessions (id, approval_event_id, amendment_id) "
+                    "VALUES (%s, %s, %s)",
+                    (uuid.uuid4(), v3_approval, amendment_id),
+                )
+            with pytest.raises(psycopg.errors.UniqueViolation):
+                with conn.transaction():
+                    conn.execute(
+                        "INSERT INTO approval_supersessions (id, approval_event_id, amendment_id) "
+                        "VALUES (%s, %s, %s)",
+                        (uuid.uuid4(), v3_approval, amendment_id),
+                    )
+
+            # --- append-only + TRUNCATE guards --------------------------------------------
+            for table, mutate in (
+                ("amendments", "UPDATE amendments SET reason = 'no'"),
+                ("approval_supersessions", "UPDATE approval_supersessions SET amendment_id = %s"),
+            ):
+                with pytest.raises(psycopg.Error):
+                    with conn.transaction():
+                        conn.execute(mutate, (amendment_id,) if "%s" in mutate else ())
+                with pytest.raises(psycopg.Error):
+                    with conn.transaction():
+                        conn.execute(f"DELETE FROM {table}")  # noqa: S608
+                with pytest.raises(psycopg.Error):
+                    with conn.transaction():
+                        conn.execute(f"TRUNCATE {table}")  # noqa: S608
 
     assert EXPECTED_TABLES <= _tables(dsn)
