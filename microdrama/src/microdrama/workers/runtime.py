@@ -283,7 +283,18 @@ class WorkerRuntime:
                 self._finish(job, defer, now=now)
             return RunReport(job.queue, job.id, job.job_type, action, defer.error_code)
         handler = self._deployment.handlers.get(job.job_type)
-        blockers = self._dispatch_blockers(job)
+        # A3R-6: the forecast gate is an ADMISSION gate (§3.2's split) — it is
+        # evaluated only for a dispatch that may BEGIN new work. A claimed job
+        # that already owns a provider operation is polling, collecting or
+        # settling it (a V3 step owns one durable operation per job): that is
+        # observation/settlement, which a new-admission budget refusal must
+        # never block — deferring it would push the job into
+        # NEEDS_RECONCILIATION and strand the paid unit from its handler.
+        blockers = (
+            []
+            if self._deployment.dispatch_admission is None or self._owns_operation(job)
+            else self._dispatch_blockers(job)
+        )
         if blockers:
             # A3 D-7: the composition's pre-dispatch gate refuses dispatch with
             # live-evaluated blockers (never cached); the job defers BUDGET —
@@ -412,6 +423,20 @@ class WorkerRuntime:
                 tx, season_id=job.season_id, episode_id=job.episode_id
             )
         return version is not None and version != "v1"
+
+    def _owns_operation(self, job: Job) -> bool:
+        """A3R-6: does this dispatch observe an EXISTING provider operation? A
+        V3 step owns one durable operation per job (the ``client_token``
+        identity), so a claimed job that already owns one is observing it —
+        polling, terminal collection or settlement under §3.2's split — and the
+        admission gate does not apply to it."""
+        with self._db.transaction(readonly=True) as tx:
+            return (
+                tx.fetchone(
+                    "SELECT id FROM provider_operations WHERE job_id = %s LIMIT 1", (job.id,)
+                )
+                is not None
+            )
 
     def _dispatch_blockers(self, job: Job) -> list[str]:
         """A3 D-7: the pre-dispatch gate, evaluated live on every admission."""

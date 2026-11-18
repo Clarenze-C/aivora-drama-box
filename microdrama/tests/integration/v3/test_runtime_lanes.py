@@ -732,3 +732,87 @@ def test_at8_d7_forecast_gate_admits_below_the_cap_and_production_registers_none
     composed = world.runtime({}, name="check")
     assert composed._deployment.dispatch_admission is None  # noqa: SLF001
     assert composed._deployment.v3_job_types == frozenset()  # noqa: SLF001
+
+
+def test_at8_d7_gate_never_blocks_observation_of_existing_paid_work(db, world) -> None:
+    """A3R-6: the forecast gate is an ADMISSION gate. A claimed WAITING_EXTERNAL
+    poll of an existing SUBMITTED operation is observation under §3.2's split —
+    above the cap the handler still runs; the dispatch is never BUDGET-deferred
+    (which would push the job into NEEDS_RECONCILIATION and strand the paid unit
+    from its polling/settlement handler)."""
+    from microdrama.contracts.cost import Provenance, ProviderOperationResult
+    from microdrama.contracts.enums import ProviderOperationState
+    from microdrama.contracts.v3 import V3ScopedStepInput
+    from microdrama.core import provider_ops
+    from microdrama.core.jobs import WaitExternal
+
+    worker_children.install_test_job_types()
+    scope = _d7_scope(db, world, season_cap=1_000_000)  # the forecast exceeds the cap
+    ran = {"count": 0}
+
+    def handler(context):  # noqa: ANN001, ARG001
+        ran["count"] += 1
+        return WaitExternal(external_id="d7-ext", poll_after_ms=300_000)
+
+    def gate(tx, job):  # noqa: ANN001
+        from microdrama.budget.reports import forecast_gate_blockers
+
+        return [] if job.season_id is None else forecast_gate_blockers(tx, job.season_id)
+
+    runtime = _d7_runtime(world, handler, gate)
+    with db.transaction() as tx:
+        job_id = world.jobs.enqueue(
+            tx,
+            job_type="at8.render.gate",
+            semantic_key="at8-d7-observe",
+            payload=V3ScopedStepInput(
+                season_id=scope["season_id"],
+                episode_id=scope["episode_id"],
+                track="production",
+                expected_content_revision=0,
+            ),
+            season_id=scope["season_id"],
+            episode_id=scope["episode_id"],
+            track="production",
+            logical_work_id="at8-d7-observe",
+        ).job_id
+    # the job already owns a SUBMITTED provider operation and waits on it: the
+    # next dispatch observes that operation (poll/collect/settle)
+    claimed = world.jobs.claim("production", worker_id="d7-seeder", lease_ms=300_000)
+    assert claimed is not None and claimed.id == job_id
+    now = world.fakes.clock.now()
+    with db.transaction() as tx:
+        op = provider_ops.begin(
+            tx,
+            provider="llm-gateway",
+            operation_kind="llm.subscription",
+            client_token=f"d7-obs:{job_id}",
+            request_hash="5" * 64,
+            job_id=job_id,
+            deadline_at=now,
+            now=now,
+        )
+        provider_ops.record_result(
+            tx,
+            op.operation_id,
+            ProviderOperationResult(
+                operation_id=op.operation_id,
+                state=ProviderOperationState.SUBMITTED,
+                external_id="d7-ext",
+                provenance=Provenance.LIVE_PROVIDER,
+            ),
+            now=now,
+        )
+    world.jobs.finish(
+        job_id, worker_id="d7-seeder", outcome=WaitExternal(external_id="d7-ext", poll_after_ms=0)
+    )
+    with db.transaction() as tx:
+        tx.execute(
+            "UPDATE jobs SET run_after = %s WHERE id = %s", (world.fakes.clock.now(), job_id)
+        )
+    report = runtime.run_cycle()
+    assert report.reports[0].action == "EXECUTED"  # the polling handler ran
+    assert ran["count"] == 1
+    row = _job(db, job_id)
+    assert row["status"] == JobStatus.WAITING_EXTERNAL.value  # still polling
+    assert row["defer_reason"] is None  # never a budget deferral
