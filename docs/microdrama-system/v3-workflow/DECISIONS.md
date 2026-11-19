@@ -319,3 +319,19 @@ review's BLOCKING and SHOULD findings.
 - **OF-3:** B's numbering refuses 9000 and above. C, D and E work selection excludes carriers.
 - **OE-2:** D owns RENDERING→EDITING (ED7).
 - **OG-3:** C's O-C4 provisional-price exception (GD5), built in C3.
+
+**Phase C** (operator, 19 Nov, on `opus-review-phase-C.md`)
+- **OC-O1 (B):** store O-11 verbatim, with no territory text. `territories` is a separate field
+  set to the release markets (`TH`). Remove "; territories WORLDWIDE" from the verbatim string.
+- **OC-C2 (A):** C3 builds **Drama-local** recovery admission (under flock, Drama's own
+  `provider_operations` reconcile to terminal or `NOT_FOUND` before any new Drama submit). ARISA
+  keeps flock only, and an ARISA-side protocol becomes a card. C-T6 kills a Drama holder only.
+  This supersedes Codex's PC5-2. Operator's reason: Nano Banana runs on free credits, so an
+  overlap costs no money.
+- **OC-C4 (A):** for the pilot, load `botnoi-api-speakers-2026-11-11.csv` once through the
+  operator-CSV import path (`source` = `api_v1`/`api_v2`, taken from its `source` column;
+  `last_verified = 2026-11-11`). CD6 and the `botnoi_refresh` job become a card. This narrows the
+  "D2 update" for the pilot: the API stays a named source, captured once.
+- **OC-C1 (keep, B):** C9b season-2 import stays in C.
+- **OC-C3 (keep, B):** the adopt-at-insert helper stays in C9.
+- **OC-O2:** answered by the three rulings above.

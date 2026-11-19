@@ -41,9 +41,14 @@ python3 ~/.claude/scripts/ai_chain.py status
 2. **A5 was pipelined on A4's pre-review head** (the "judgment call" in the 18 Nov notes, taken for
    speed). If A4's review leads to a fix round, rebase `feat/a5-ui` onto A4's fixed head before
    A5's fix round or merge.
-3. B review lands: run the 18 Nov list, item 2 (CUT/OPERATOR items, `DECISIONS.md`, the v0.5
+3. **C v0.5 is running** (unit `c-spec-v05`, GLM, `phase-c-v05-brief.md`). The operator ruled on C's
+   CUT/OPERATOR items on 19 Nov (DECISIONS "Phase C": OC-O1 B, OC-C2 A, OC-C4 A, OC-C1/OC-C3 kept).
+   On `PHASE C v0.5: DONE`, read `phase-c-v05-REPORT.md` and commit the spec.
+   `a5-pipeline` was fixed on 19 Nov at 03:05Z: it now starts A5 as soon as the A4 verify fix lands,
+   not after A4's full verify.
+4. B review lands: run the 18 Nov list, item 2 (CUT/OPERATOR items, `DECISIONS.md`, the v0.5
    briefs).
-4. LOCK-ORDER v1.4, then A6a → A6b → A6c, as in the 18 Nov list.
+5. LOCK-ORDER v1.4, then A6a → A6b → A6c, as in the 18 Nov list.
 
 ### Previous resume: 18 Nov 18:20Z (Opus session 7cfbea7c ends; the next session drives with ai-chain)
 
