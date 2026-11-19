@@ -1,0 +1,42 @@
+{% extends "v3_base.html" %}
+{% block v3_content %}
+<section>
+  <h2>Amendments</h2>
+  {% if notice %}<div class="blockers" data-testid="amendment-notice">{{ notice }}</div>{% endif %}
+  {% if applied %}
+  <table>
+    <thead><tr><th>Applied at</th><th>Trigger</th><th>Scope</th><th>Reason</th><th>Impact</th><th>Rewind</th></tr></thead>
+    <tbody>
+      {% for row in applied %}
+      <tr>
+        <td>{{ row.created_at }}</td>
+        <td>{{ row.trigger_kind }}</td>
+        <td>{{ row.episode_id or row.extension_id or "season" }}</td>
+        <td>{{ row.reason }}</td>
+        <td><code>{{ row.impact_sha256[:16] }}…</code></td>
+        <td>{{ row.rewind_to or "—" }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">No amendments applied.</p>
+  {% endif %}
+</section>
+
+<section>
+  <h2>Compute impact</h2>
+  <form method="post" action="/ui/v3/seasons/{{ season_id }}/amendments/impact">
+    <input type="hidden" name="csrf_token" value="{{ csrf or '' }}">
+    <label>Changed root kind
+      <select name="root_kind">
+        <option>story_unit</option><option>character</option><option>voice</option>
+        <option>reference</option><option>note</option><option>episode</option>
+      </select></label>
+    <label>Changed root id <input name="root_id" size="40" required></label>
+    <label>Reason <textarea name="reason" required></textarea></label>
+    <label>Episode scope (optional) <input name="episode_id" size="40"></label>
+    <button type="submit">Compute impact</button>
+  </form>
+</section>
+{% endblock %}

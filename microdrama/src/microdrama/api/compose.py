@@ -224,6 +224,7 @@ def build_routers(services: Services, *, cookie_secure: bool = True) -> list[API
             csrf_token_for=None,
             jobs=services.jobs,
             clock=services.clock,
+            amendments=services.v3_amendments,
         )
     )
     return routers

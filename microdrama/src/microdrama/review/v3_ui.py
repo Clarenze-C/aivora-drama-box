@@ -110,13 +110,15 @@ def build_v3_ui_router(
     csrf_token_for=None,
     jobs: Any = None,
     clock: Any = None,
+    amendments: Any = None,
 ) -> APIRouter:
     """The V3 operator shell. ``human_session`` is core's cookie dependency
     (CSRF checked on unsafe methods); pages redirect anonymous browsers to the
     login page; the JSON endpoint keeps the review module's bearer-first
-    refusal (a service credential is 403 before any body is read). ``jobs`` and
-    ``clock`` (the recovery actions' existing services) are optional: without
-    them the recovery action routes answer NOT_AVAILABLE instead of half-working."""
+    refusal (a service credential is 403 before any body is read). ``jobs``,
+    ``clock`` and ``amendments`` (the existing services the form routes wrap)
+    are optional: without them the corresponding action routes answer
+    NOT_AVAILABLE instead of half-working."""
     router = APIRouter(route_class=_refuse_non_human_route(auth), tags=["v3-ui"])
     review_principal = _review_principal(human_session, auth)
     page_principal = _page_principal(human_session)
@@ -365,6 +367,162 @@ def build_v3_ui_router(
         view = projection.season_view(principal, season_id)
         return _page(
             request, principal, season_id, "v3_costs.html", view=view, title="Costs", costs=costs
+        )
+
+    # --- Amendments (SPEC §12.6: the impact screen shows the cost first) --------------------------
+
+    def _amendments_page(
+        request: Request,
+        principal: Principal,
+        season_id: UUID,
+        *,
+        error: dict[str, str] | None = None,
+        notice: str | None = None,
+    ) -> HTMLResponse:
+        _scope_check(season_id, principal)
+        with projection.db.transaction(readonly=True) as tx:
+            rows = [
+                dict(row)
+                for row in tx.fetchall(
+                    "SELECT id, created_at, trigger_kind, reason, impact_sha256, "
+                    "rewind_to, episode_id, extension_id FROM amendments "
+                    "WHERE season_id = %s ORDER BY created_at DESC, id",
+                    (season_id,),
+                )
+            ]
+        view = projection.season_view(principal, season_id)
+        return _page(
+            request,
+            principal,
+            season_id,
+            "v3_amendments.html",
+            view=view,
+            title="Amendments",
+            applied=rows,
+            notice=notice,
+            error=error,
+        )
+
+    @router.get("/ui/v3/seasons/{season_id}/amendments", response_class=HTMLResponse)
+    def amendments_page(
+        season_id: UUID,
+        request: Request,
+        principal: Annotated[Principal, Depends(page_principal)],
+    ) -> HTMLResponse:
+        require_human_owner(principal)
+        return _amendments_page(request, principal, season_id)
+
+    def _plan_from_form(
+        season_id: UUID, root_kind: str, root_id: UUID, reason: str, episode_id: UUID | None
+    ):
+        from microdrama.contracts.errors import NotAvailable, SchemaInvalid
+        from microdrama.contracts.v3 import V3AmendmentPlanRequest
+
+        if amendments is None:
+            raise NotAvailable(
+                "the amendment coordinator has no dependency providers in this "
+                "composition (phase A): impacts arrive with phase F's integration"
+            )
+        try:
+            return V3AmendmentPlanRequest.model_validate(
+                {
+                    "season_id": str(season_id),
+                    "episode_id": str(episode_id) if episode_id else None,
+                    "changed_roots": [{"kind": root_kind, "id": str(root_id)}],
+                    "reason": reason,
+                }
+            )
+        except ValueError as exc:
+            raise SchemaInvalid(f"the impact form does not build a valid plan: {exc}") from exc
+
+    @router.post("/ui/v3/seasons/{season_id}/amendments/impact", response_class=HTMLResponse)
+    def amendment_impact(
+        season_id: UUID,
+        request: Request,
+        principal: Annotated[Principal, Depends(page_principal)],
+        root_kind: Annotated[str, Form(max_length=40)],
+        root_id: Annotated[UUID, Form()],
+        reason: Annotated[str, Form(min_length=1, max_length=2000)],
+        episode_id: Annotated[UUID | None, Form()] = None,
+    ) -> HTMLResponse:
+        from microdrama.contracts.errors import MicrodramaError
+
+        require_human_owner(principal)
+        _scope_check(season_id, principal)
+        try:
+            plan_request = _plan_from_form(season_id, root_kind, root_id, reason, episode_id)
+            impact = amendments.plan(principal, season_id, plan_request)
+        except MicrodramaError as exc:
+            return _amendments_page(
+                request, principal, season_id, error={"code": exc.code, "message": exc.message}
+            )
+        view = projection.season_view(principal, season_id)
+        from microdrama.review.forms import new_idempotency_key
+
+        return _page(
+            request,
+            principal,
+            season_id,
+            "v3_amendment_impact.html",
+            view=view,
+            title="Amendment impact",
+            impact=impact,
+            form=dict(root_kind=root_kind, root_id=str(root_id), reason=reason),
+            key=new_idempotency_key(),
+        )
+
+    @router.post("/ui/v3/seasons/{season_id}/amendments/confirm", response_class=HTMLResponse)
+    def amendment_confirm(
+        season_id: UUID,
+        request: Request,
+        principal: Annotated[Principal, Depends(page_principal)],
+        root_kind: Annotated[str, Form(max_length=40)],
+        root_id: Annotated[UUID, Form()],
+        reason: Annotated[str, Form(min_length=1, max_length=2000)],
+        impact_sha256: Annotated[str, Form(min_length=64, max_length=64)],
+        expected_revision: Annotated[int, Form(ge=0)],
+        idempotency_key: Annotated[str, Form(min_length=8, max_length=200)],
+        episode_id: Annotated[UUID | None, Form()] = None,
+    ) -> HTMLResponse:
+        from microdrama.contracts.errors import MicrodramaError
+        from microdrama.contracts.v3 import V3AmendmentConfirmCommand
+
+        require_human_owner(principal)
+        _scope_check(season_id, principal)
+        try:
+            if amendments is None:
+                from microdrama.contracts.errors import NotAvailable
+
+                raise NotAvailable(
+                    "the amendment coordinator has no dependency providers in this "
+                    "composition (phase A)"
+                )
+            command = V3AmendmentConfirmCommand.model_validate(
+                {
+                    "season_id": str(season_id),
+                    "episode_id": str(episode_id) if episode_id else None,
+                    "changed_roots": [{"kind": root_kind, "id": str(root_id)}],
+                    "reason": reason,
+                    "impact_sha256": impact_sha256,
+                    "expected_revision": expected_revision,
+                    "idempotency_key": idempotency_key,
+                }
+            )
+            result = amendments.confirm(principal, season_id, command)
+        except MicrodramaError as exc:
+            # a stale impact or a moved revision: a visible refusal with the next
+            # step, never a raw error page
+            message = exc.message
+            if exc.code in ("STALE_REVISION", "CONFLICT"):
+                message = f"{message} — re-open the impact screen and confirm the fresh impact."
+            return _amendments_page(
+                request, principal, season_id, error={"code": exc.code, "message": message}
+            )
+        return _amendments_page(
+            request,
+            principal,
+            season_id,
+            notice=f"amendment applied ({result.body.get('amendment_id', '')})",
         )
 
     return router
