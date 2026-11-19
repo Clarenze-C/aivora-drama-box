@@ -41,7 +41,16 @@ python3 ~/.claude/scripts/ai_chain.py status
 2. **A5 was pipelined on A4's pre-review head** (the "judgment call" in the 18 Nov notes, taken for
    speed). If A4's review leads to a fix round, rebase `feat/a5-ui` onto A4's fixed head before
    A5's fix round or merge.
-3. **C v0.5 is running** (unit `c-spec-v05`, GLM, `phase-c-v05-brief.md`). The operator ruled on C's
+**04:40Z update.** The A4 verify fix is DONE (`ec6b96c`, Flash): A4's chain is re-running verify, and A5 has been building
+since 03:50Z. Units `a6a-pipeline` and `a6b-pipeline` (`pkg-pipeline.sh`) draft the A6a/A6b briefs, then build
+in `.scratch/a6a-outbox` and `.scratch/a6b-scheduler` on `ec6b96c`. Migration ranges: A5 0037–39,
+A6a 0040–49, A6b 0050–59. Their builds queue behind the z.ai peak cap (one job from 06:00 to 10:00Z).
+Merge order later: A4 (after review) → A5 → A6a → A6b, rebasing each onto the previous one; each report lists
+its "Shared-registry edits".
+**C v0.5 is ACCEPTED and committed** (20/20 applied). Its cross-phase requests (B ×2, A4 adoption call,
+LOCK-ORDER ruling, V1-LOCKFIX build order, master errata, 2 cards) are in `phase-c-v05-REPORT.md` →
+handle them with LOCK-ORDER v1.4 and the B v0.5 job.
+3. **C v0.5** (done, see above): (unit `c-spec-v05`, GLM, `phase-c-v05-brief.md`). The operator ruled on C's
    CUT/OPERATOR items on 19 Nov (DECISIONS "Phase C": OC-O1 B, OC-C2 A, OC-C4 A, OC-C1/OC-C3 kept).
    On `PHASE C v0.5: DONE`, read `phase-c-v05-REPORT.md` and commit the spec.
    `a5-pipeline` was fixed on 19 Nov at 03:05Z: it now starts A5 as soon as the A4 verify fix lands,

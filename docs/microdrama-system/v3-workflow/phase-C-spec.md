@@ -1,13 +1,28 @@
 # Phase C: Character bible → picks → wardrobe → voices → CAST LOCK
 
-**Version 0.4.1, 14 Nov 2026** (v0.4 + the round-3 APPROVE-WITH-CHANGES clarification PC6-1 applied by the orchestrator) (v0.1 11 Nov, GLM draft; v0.2 applies the Goldfish rulings
+**Version 0.5, 19 Nov 2026** (v0.1 11 Nov, GLM draft; v0.2 applies the Goldfish rulings
 (`phase-c-goldfish-rulings.md`); v0.3 applies the Codex round-1 critique rulings
 (`phase-c-critique-rulings.md`) — all 16 findings ACCEPTED (PC-1..PC-16); **v0.4 applies the Codex
 round-2 rulings (`phase-c-recritique-rulings.md`)** — all 7 ACCEPTED (PC5-1..PC5-7), replacement
-wording folded into the sections it corrects; both operator items decided 14 Nov). Author: GLM (spec
-draft job); orchestrator Opus.
+wording folded into the sections it corrects; both operator items decided 14 Nov; v0.4.1 added the
+round-3 APPROVE-WITH-CHANGES clarification PC6-1; **v0.5 applies `opus-review-phase-C.md` with the
+operator's 19 Nov rulings (DECISIONS, "Phase C") plus the accepted cross-phase requests OF-3
+(carrier exclusions) and OG-3/GD5 (the provisional-price exception)**). Author: GLM (spec draft
+job); orchestrator Opus.
 
-**Status: round-2 rulings applied (GLM); awaiting Opus re-check — no round 3 run.**
+**Status: Opus review applied (`opus-review-phase-C.md`) with the operator's 19 Nov rulings
+(DECISIONS, "Phase C"); no further Codex round (round budget).**
+
+**Finding map (v0.5):** OC-1 → §1 item 2, §2.2 CD7, §4, §12, C-T3 · OC-2 → §3, §12, §15 O-C3,
+C-T14a · OC-3 → §3, §8, C-T13d · OC-4 → §8, §10, §11, C-T13c · OC-5 → §10.1 (new), §8, §1.9,
+C-T13e · OC-6 → §9 · OC-7 → §2.2 CD8, C-T13b · OC-8 → §1.9, §2.2 CD9, §8, §18, C-T13e · OC-9 →
+C-T12 (inspection half) · OC-10 → §5, C-T6, §17 · OC-11 → §14 (C-T13 split into C-T13a–f), §13,
+C-T11/C-T14a references · OC-12 → header erratum · OC-C1 (keep, B) → no change (C9b stays) ·
+OC-C2 (A) → §5, §10, §13 C3 + "Deferred after the pilot", C-T6, §17 · OC-C3 (keep, B) → no change
+(the adoption helper stays in C9; OC-8's clarification applies on top) · OC-C4 (A) → §2.2 CD6, §7,
+§10, §13 C6 + "Deferred after the pilot", §17 · OC-O1 (B) → §1 item 5, §7, §17 · OC-O2 → answered
+by the OC-O1/OC-C2/OC-C4 rulings · OF-3 → §8 step 5 · OG-3/GD5 → §2.2 CD10, §3, §5, §13 C3,
+§15 O-C4, C-T14b, §17.
 
 **Master:** [SPEC-v3.md](SPEC-v3.md) v0.4.6. **Depends on:**
 - [phase-A0-spec.md](phase-A0-spec.md) v0.4 (`LlmStep`, the jobs schema incl. `defer_reason`; C consumes
@@ -15,7 +30,8 @@ draft job); orchestrator Opus.
 - [phase-A-spec.md](phase-A-spec.md) v0.3: gates, the decision transaction, budget accounts/steps, the
   fence, the command table, the outbox event names;
 - [A1-design-note.md](A1-design-note.md) v1.2 (+ A2/A3 notes): migrations 0028–0034+, the discriminator
-  (`seasons.workflow_version`), `RevisionTargetKind`, `work_scope`, the lock order;
+  (`seasons.workflow_version`), `RevisionTargetKind`, `work_scope`, the lock order — audited against
+  **[LOCK-ORDER.md](LOCK-ORDER.md) v1.3** (§10.1, OC-5);
 - [phase-B-spec.md](phase-B-spec.md) **v0.4**: `SeasonDemandListV3` (§4.3), the STORY LOCK hand-off,
   `v3_story_documents`, `StoryLockBindingV3` (§5.4).
 
@@ -39,7 +55,9 @@ consumes its `step_04` key.
 
 **Erratum requested (not edited here):** master §4.4.4 items 3–4 still say "per expression"; DECISIONS
 12 Nov supersedes them (one neutral clip per speaker). The erratum request is routed to the master owner
-(Opus, Mon 14 Nov) as was done for R-4.6; this spec implements the superseding rule.
+(Opus, Mon 14 Nov) as was done for R-4.6; this spec implements the superseding rule. Master §10.0 and
+A3 note §5.2 list `sfx` + `music` lanes; C builds one `media` lane (§18). That erratum request also
+goes to the master owner (OC-12).
 
 ---
 
@@ -76,10 +94,20 @@ LLM adapters; the live-ARISA lock proof.
    operator actions that enqueue jobs (N23). Pick/vote states are **UI projections** of the job lifecycle
    (master §10.0 state mapping), derived, never stored as side state (AR-4, [codex-a-critique.md](codex-a-critique.md)).
    **The one automatic enqueue in the phase is the initial-generation batch, fired by a common
-   idempotent entry helper that runs after setup approval and after STORY LOCK** (§4, PC-1): A2 §5
-   makes `approve_setup_budget` a one-time amendment (from `old_effective = 0`) funding steps 1–4, so
-   with paid B calls approval necessarily **precedes** STORY LOCK and finds no cast items — it can never
-   fire the batch itself, and cannot be repeated at step 4. Once **both** authorities exist the helper
+   idempotent entry helper that runs after setup approval and after STORY LOCK** (§4, PC-1):
+   **Either authority may come second.** In the pilot, B's calls are unmetered (B §2.4 D1), so setup
+   approval normally *follows* STORY LOCK; with metered B calls it precedes it. The helper
+   `enter_casting(scope)` never runs inside A2's or B's transactions. It runs only as the job
+   **`cast_v3.enter_casting`** (queue `production`, track `planning`,
+   `logical_work_id = enter-casting:<scope>`, semantic key `enter-casting:<scope>:<content_revision>`).
+   Two triggers enqueue it: (a) **B's STORY LOCK APPROVE callback** enqueues it in the decision
+   transaction (crossing **CD7**, a B delta: one enqueue after `v3_episode_story_bindings`). (b) The C
+   route behind the cast overview's Approve-setup button enqueues it in a **second transaction** after
+   `approve_setup_budget` commits; a crash between the two is recovered by replaying the Approve
+   (idempotent). The job's transaction follows LOCK-ORDER `1 → 2a FOR UPDATE (→ 2b for an extension) →
+   4 seasons → C rows → advance_planning(STORY_LOCKED→CASTING) → 5 enqueue`. It re-reads both
+   authorities under 2a: if either is missing it succeeds as a no-op; if planning is already `CASTING`
+   it succeeds as a no-op. Once **both** authorities exist the helper
    derives the pick items and the forecast, advances the applicable planning scope (season or extension,
    item 13) to `CASTING`, and enqueues each initial root's three jobs **exactly once** — a bounded set of
    ordinary `cast_v3.generate` job rows; no fourth operator verb, no batch orchestrator. **Votes never
@@ -89,12 +117,16 @@ LLM adapters; the live-ARISA lock proof.
    variants are **not built**. The prompt carries emotion (B §2.2 owns the vocabulary); C supplies only
    the neutral clip and its binding.
 4. **Botnoi catalogue, two sources** (DECISIONS "D2 update"): API import (`get_speaker_data`,
-   `get_speaker_data_v2`, no token) + operator CSV additions. Community voices are excluded from
+   `get_speaker_data_v2`, no token) + operator CSV additions — **in the pilot the API half loads once
+   from the captured snapshot (§7, OC-C4); the live refresh is deferred**. Community voices are
+   excluded from
    shortlists by default and need per-voice operator approval in their rights record. `has_v4` is an
    operator confirmation; `last_verified` >90 days is flagged (N13).
 5. **Botnoi rights basis is `OPERATOR_ATTESTED`** (O-11), stored verbatim from DECISIONS in every Botnoi
-   voice rights record, **with territories = `WORLDWIDE`** (the sales-page use cases are worldwide; a
-   missing territories value would otherwise fail closed as UNKNOWN and block every voice).
+   voice rights record, **with `territories` a separate field set to the release markets (`TH`)**
+   (OC-O1, operator 19 Nov: O-11's basis string carries no territory text — "territories WORLDWIDE" is
+   removed from the verbatim string; a missing territories value would otherwise fail closed as
+   UNKNOWN and block every voice).
 6. **Nano Banana (Q8):** model `gemini-nano-banana-2.1` — "Nano Banana Pro" in master §10.3's wording —
    on the shared Vertex project. Fake by default; live behind a per-provider switch + qualification +
    rights + a non-None `image_price` quote (the same predicate as §5). **One Nano Banana process across
@@ -114,10 +146,14 @@ LLM adapters; the live-ARISA lock proof.
    counterpart** (PC-6). `attach_identity_lock` (`S/references/service.py:285`, verified no production
    caller today) is refactored into a **transaction-owned adoption helper** with **adopt-if-present**
    semantics: the helper takes the **creator's `tx`** and is invoked **before the episode-creation
-   transaction commits**, under A's lock order — its current pooled own-transaction shape
+   transaction commits**, under the §10.1 lock order (LOCK-ORDER v1.3) — its current pooled own-transaction shape
    (`service.py:287`; `persistence/db.py:193`) can neither see the uncommitted episode nor keep creation
    and adoption atomic. It resolves the applicable **effectively approved** lock (not merely the highest
-   version) and is used for **extension episodes only** (created after a lock); the existing public V1
+   version). Every V3 episode is stamped by **its own scope's** CAST LOCK (§8 step 5). Extension
+   episodes are created at the extension STORY LOCK, before that scope's lock, and are **not** adopted
+   at insert. Adopt-at-insert applies only to an episode created **inside an already `CAST_LOCKED`
+   scope**, which today means only an A4 episode-count amendment. A4's apply transaction calls the
+   helper (crossing **CD9**, A4-owned); the existing public V1
    wrapper and its typed `IdentityLockRequired` error path stay for V1 callers (`service.py:294–299`).
 10. **Canonical setting ID = the location demand ID** everywhere in V3 (N30). `StoryTime.setting` free
     text is never a key; the V2 compiler comparison stays V2.
@@ -203,7 +239,11 @@ vocabulary **before the C1 note is accepted**:
 | CD3 | `RevisionTargetKind` grows `PICK = "pick"` | A1 note §4's StrEnum + validators (`S/contracts/v3.py`) | C-owned migration in C's range, mirroring B's D2; CAST Revise notes target `{kind: pick, id: cast_pick_items.id}` |
 | CD4 | `DeferReason` grows `PROVIDER_LOCK_BUSY` | A0's 0027 CHECK; A1 0031's wait-view CASE **and its `defer_reason IN (...)` allowlist** (A1 §2.4 filters rows through **both** — adding only the CASE leaves `PROVIDER_LOCK_BUSY` invisible in `track_waits`) | C-owned migration; the 0031 view's CASE **and IN filter** both admit `PROVIDER_LOCK_BUSY` → `WAITING_PROVIDER` (flock-busy deferrals, §5); **C-T5 asserts the resulting row through the production wait reader** (PC-8) |
 | CD5 | B's `CharacterProfile` gains structured `visual_lock.sheet_views` (list of view names) | B's `v3_story_documents` contract (v0.4 carries visual lock as **text**) | requested as a B contract delta through this register (B owner confirms in the C2 note); C's deterministic fallback in §3 makes C2 buildable either way |
-| CD6 | `cast_v3.botnoi_refresh` runs as an approved **global-maintenance exception** outside A1's tracked-work contract | A1 0031's work-scope CHECKs (`(track IS NULL) = (logical_work_id IS NULL)`; `replaces_job_id` requires track) | the refresh runs **untracked** (`track`/`logical_work_id`/`extension_id` NULL — the CHECK passes untouched) with **its own replay identity**: a calendar-day importer-run record guards same-day rerun replacement at the application layer (§7, §10); registered here so the C1 note checks it against A1's validators (PC-12); **its fence authority is that importer-run record, not a season content revision (PC5-5, §10)** |
+| CD6 | ~~`cast_v3.botnoi_refresh` global-maintenance exception~~ **deferred after the pilot (OC-C4, operator 19 Nov)** | A1 0031's work-scope CHECKs (`(track IS NULL) = (logical_work_id IS NULL)`; `replaces_job_id` requires track) | the live refresh job and its work-scope exception become a **post-pilot card** (§13 "Deferred after the pilot"); the pilot loads `botnoi-api-speakers-2026-11-11.csv` **once** through the operator-CSV import path (§7) — no untracked job exists in the pilot. When the card is built, the refresh runs untracked with its own calendar-day replay identity as originally registered here (PC-12, PC5-5) |
+| CD7 | B's STORY LOCK APPROVE callback enqueues `cast_v3.enter_casting` in the decision transaction — **one enqueue, after the `v3_episode_story_bindings` write** (OC-1) | B's STORY LOCK decision transaction (B §5.4; B's register has no C hook today) | requested as a B contract delta through this register (B owner confirms — the B review, 22 Nov); the enqueue is a plain `jobs` insert (queue `production`, track `planning`, `logical_work_id = enter-casting:<scope>`) — **no C code runs inside B's transaction**; the job itself is §1 item 2's `cast_v3.enter_casting` |
+| CD8 | F's FD1 extends the pick vocabularies: `pick_kind` gains `THUMBNAIL`, `cast_pick_votes.candidate_kind` gains `ASSET` (F's migration, F §2.2 FD1/`F-3`) | C's `C-1` `pick_kind` CHECK and `C-2` `candidate_kind` CHECK (§2.1's "REFERENCE_VERSION \| CATALOG_ENTRY only" note is scoped to C's own kinds) | **F's FD1: `pick_kind` / `candidate_kind` CHECKs are F-extendable (F's migration). Every C reader (required-item resolution, membership, binding hash, progress bars, the forecast, activation readiness) selects only the twelve §2 pick kinds by an explicit allowlist, never by "all rows of the scope" (OC-7).** THUMBNAIL items exist only for release picks and never enter CAST LOCK membership or cast forecasts (F's consumer-scope rule) |
+| CD9 | A4's episode-count amendment apply transaction calls the adoption helper — an episode created inside an already `CAST_LOCKED` scope adopts at insert (OC-8) | A4's amendment apply transaction (phase-A §7/A4; no C hook registered today) | requested as an **A4-owned** delta through this register (A4 owner confirms); the helper's contract is §1.9: the creator's `tx`, invoked before the episode-creation transaction commits, under the §10.1 lock order |
+| CD10 | **C's O-C4 provisional-price exception (GD5, OG-3/OG-14 — requested by phase G, accepted 18 Nov):** the operator's recorded provisional rate-card quote stands in as the price for **the pilot season's initial-batch `cast_v3.generate` jobs only** | phase A/A2's "unknown price = refused" admission rule (FM §3 config rule; A2 §3.3 step check) | named, visible on C's forecast panel (§3), **never valid for a re-roll, generate-next or later episodes** — those refuse typed (O-C4 BLOCKED) until measured receipts replace the quote; the pilot season's `SEASON_SETUP` account (A2 hard stop) bounds the spend; **built in C3**; the exception expires when the first O-C7 fairness batch's measured receipts replace the quote and the forecast recomputes (G §7.2) |
 
 **Standing rule (C-B1 for C):** any further C identifier that crosses an A/B enforced contract (enum,
 CHECK, validator) is added to this register and checked before the C1 note is accepted.
@@ -272,22 +312,36 @@ count ÷ throughput, shown with the fairness batch parameters (§5).
 
 **Cost forecast** (master §12.3, before CAST LOCK): volume × unit price + voice/music/SFX lines +
 already-committed setup spend; the **average-episode capacity line** (`(season cap − setup) ÷ episodes`)
-is shown; a forecast above cap is a **CAST LOCK gate condition blocker** with "raise the cap or cut
-scope". **While `image_price` is unknown (pre-qualification) the forecast does not estimate or zero-fill:
+is shown; the step-4 projection is compared with the `step_04` step cap (blocker (ii), §8); the
+season-level check is A2's. **While `image_price` is unknown (pre-qualification) the forecast does not estimate or zero-fill:
 the panel and the CAST LOCK forecast condition read BLOCKED (price unverified)** until the operator
 supplies the measured price (O-C4, resolved — block, don't estimate). Offline tests configure a fixture
-quote. The **setup sub-budget proposal** (O-6) is computed here and approved via A2's
-`approve_setup_budget` — no paid setup work before it (AC-13, [codex-a-critique.md](codex-a-critique.md)).
+quote. **GD5 provisional-price exception (OG-3/OG-14, via phase G; built in C3, §2.2 CD10):** the
+operator's recorded provisional rate-card quote stands in as `image_price` for **the pilot season's
+initial-batch `cast_v3.generate` jobs only** — named, visible on the forecast panel, bounded by the
+`SEASON_SETUP` hard stop; a re-roll or generate-next before the measured checkpoint refuses typed
+(O-C4 BLOCKED). The first fairness batch's measured receipts replace the quote, the forecast
+recomputes and the exception expires (G §7.2). The **step-4 proposal** (O-6) is computed here. **If
+the setup account's effective cap is 0**, the operator approves it through
+`approve_setup_budget(amount = proposal total, step_caps incl. step_04)`. **Otherwise** it goes
+through `amend_account_cap(setup account, expected_old_effective, expected_revision, new_effective,
+category_deltas, step_deltas = {step_04: proposal − current step_04 cap})`. After STORY LOCK, A2 §5's
+ancestor limit applies: a raise that does not fit the SEASON envelope is refused with A2's message,
+and the panel shows "raise the SEASON cap first". No `cast_v3.generate` is admitted while `step_04`
+lacks headroom (A2 §3.3 step check).
 
 **Panels from B §4.3 that C fills:** the step-4 cost forecast panel and the image-volume projection
 panel on the STORY LOCK screen (`NOT_AVAILABLE` until the C2 package ships).
 
 ## 4. The picks engine (V3C-8; V3-AT-5, V3-AT-22; R-4.8)
 
-- **Initial generation (the phase's entry flow, PC-1).** A **common idempotent entry helper** runs
-  after setup approval **and** after STORY LOCK: approval alone is too early (A2 §5's one-time amendment
-  funds steps 1–4 and necessarily precedes STORY LOCK, when no cast items exist); STORY LOCK alone is
-  unauthorized (no paid work before approval, AC-13). Once **both authorities exist**, the helper
+- **Initial generation (the phase's entry flow, PC-1).** The entry helper is the job
+  **`cast_v3.enter_casting`** (§1 item 2): **either authority may come second** — in the pilot, setup
+  approval normally *follows* STORY LOCK (B §2.4 D1) — and it is enqueued by two triggers (B's STORY
+  LOCK APPROVE callback, **CD7**; the cast overview's Approve-setup route, after `approve_setup_budget`
+  or the §3 `amend_account_cap` step-4 raise commits). It never runs inside A2's or B's transactions;
+  if either authority is missing, or planning is already `CASTING`, it succeeds as a no-op — STORY LOCK
+  alone is unauthorized (no paid work before approval, AC-13). Once **both authorities exist**, the helper
   derives the pick items and the forecast (§3), advances the applicable planning scope to `CASTING`
   (item 13), and enqueues a bounded batch of ordinary `cast_v3.generate` job rows: **exactly 3 jobs per
   root generation item** (`FACE`, `PROP`, `LOCATION_MASTER`, `EXTRAS_LOOK` — items with no parent),
@@ -342,7 +396,7 @@ panel on the STORY LOCK screen (`NOT_AVAILABLE` until the C2 package ships).
   (reconcile)`; terminal → `FAILED`/`BLOCKED`. Progress bars per category (R-4.11): generated n/N,
   picked n/N.
 - **Lock refusal (V3-AT-5):** Approve is refused with the typed list of unresolved required items and
-  stale descendants (§8; gated at C9, C-T13).
+  stale descendants (§8; gated at C9, C-T13a).
 
 ## 5. Image generation: adapter, cross-system lock, metering (Q8, V3C-19; V3-AT-15/28)
 
@@ -364,7 +418,8 @@ panel on the STORY LOCK screen (`NOT_AVAILABLE` until the C2 package ships).
 - **Fake by default:** the composition wires `image_provider = 'fake-generation'` (the existing fake,
   FM §3). **Live switch:** per-provider config `nano_banana.enabled` + an A6 `provider_qualifications`
   row + a rights route `route-nano-banana` (evidence required; fail-closed `check_rights`, FM §7) + a
-  non-None `image_price` quote. Any missing piece keeps the provider disabled — never zero-priced.
+  non-None `image_price` quote (the GD5 provisional quote of §3/§2.2 CD10 counts, for the pilot
+  initial batch only). Any missing piece keeps the provider disabled — never zero-priced.
 - **Cross-system single-process lock (V3-AT-15, V3-AT-28):** `cross_process_generation_lock(path)`
   opens the configured lock file **read-only** and takes `fcntl.flock(LOCK_EX | LOCK_NB)` — exactly
   ARISA's pattern (`arisa/studio/sfw/recovery.py:91–105`, file verified present). Busy → a typed busy
@@ -381,24 +436,31 @@ panel on the STORY LOCK screen (`NOT_AVAILABLE` until the C2 package ships).
   topology — a file-only bind is ineligible** — the
   `fstat`-vs-pinned-inode comparison above is that check, so a bind-mount topology that would keep
   serving a stale pinned inode after a host-path replacement is a deployment error the qualification
-  record calls out; C-T6 exercises the real mount topology. A **missing or unreadable** canonical lock
+  record calls out; the deployment topology (parent-directory bind, never a file-only bind) is a
+  **qualification check** recorded in the A6 `provider_qualifications` row and run by the
+  live-enable checklist, not by `make check` — offline, C-T6 exercises replacement in a temp
+  directory standing in for the canonical parent (OC-10). A **missing or unreadable** canonical lock
   file is a typed error (not an unhandled `FileNotFoundError`): the job defers `WAITING_PROVIDER`
   (`GATEWAY_UNAVAILABLE`) with operator visibility.
-  **Crash and in-flight safety (PC-7, PC5-2):** the kernel releases flock on process death — but
+  **Crash and in-flight safety (PC-7; PC5-2 superseded by OC-C2, operator 19 Nov):** the kernel
+  releases flock on process death — but
   **flock release alone does not establish safety**: a dead worker's accepted remote operation may
   still be running, and a submit-through-final-poll span can exceed the batch seconds. **The C3 note
-  defines durable recovery admission shared by every participating generator (PC5-2)** — published
-  before submit and **checked under flock before any new submit; worker death or ambiguous submission
-  retains the blocker until reconciliation proves no prior work remains active**. Under flock,
+  defines Drama-local recovery admission (OC-C2)** — published
+  before Drama submits and **checked under flock before any new Drama submit; worker death or ambiguous
+  submission retains the blocker until reconciliation proves no prior Drama work remains active**.
+  Under flock,
   recovery admission may be cleared after reconciliation proves **either terminal completion or
-  `NOT_FOUND` — the provider never accepted the recorded operation** (operation state is re-derived
-  through `ProviderOperation.reconcile`, which permits resubmission after `NOT_FOUND`); running or
-  unknown outcomes retain the blocker. **Before resubmission, recovery admission is published
-  again.** **Batch limits stop new submissions; they do not release protection around unfinished
-  work** — the limit is checked before submitting the next operation, never mid-operation. A restart
-  therefore cannot inherit a hold and cannot overlap a still-running accepted operation. C-T6 also
-  kills a holder **after admission publication but before submit**, then proves safe recovery without
-  overlapping submissions.
+  `NOT_FOUND` — the provider never accepted the recorded operation** (Drama's own `provider_operations`
+  are re-derived through `ProviderOperation.reconcile`, which permits resubmission after `NOT_FOUND`);
+  running or unknown outcomes retain the blocker. **Before resubmission, recovery admission is
+  published again.** **Batch limits stop new submissions; they do not release protection around
+  unfinished work** — the limit is checked before submitting the next operation, never mid-operation.
+  A Drama restart therefore cannot inherit a hold and cannot overlap a still-running accepted Drama
+  operation. **ARISA keeps flock only (OC-C2): the ARISA-side shared protocol is deferred after the
+  pilot (§13) — the operator's reason: Nano Banana runs on free credits, so an overlap costs no
+  money.** C-T6 also kills a **Drama** holder **after admission publication but before submit**, then
+  proves safe recovery without overlapping submissions.
   **Fairness:** bounded Drama batches — at most `fairness_batch_images` (default 8) or
   `fairness_batch_seconds` (default 120 s) per hold, then release and re-acquire, so ARISA's turns and
   Drama's interleave. **The seconds setting limits further submissions, not total hold duration
@@ -409,9 +471,11 @@ panel on the STORY LOCK screen (`NOT_AVAILABLE` until the C2 package ships).
 - **The shared inode:** the canonical lock file is **ARISA's**
   `/root/AIVORA/arisa/studio/sfw/vertex-generation.lock`, reached through Drama's own bind mount of the
   canonical parent directory (same inode — the property ARISA's docstring relies on; the mount clause
-  above, PC5-2). Drama never creates a second lock file. **ARISA-side adoption is coordinated with the
-  ARISA owner, includes the shared recovery-admission protocol (PC5-2), and is a prerequisite for live
-  image jobs** (master §10.2); C's offline acceptance simulates the competitor (C-T5/C-T6).
+  above, PC5-2). Drama never creates a second lock file. **ARISA-side adoption (flock interop on the
+  shared inode) is coordinated with the ARISA owner and is a prerequisite for live image jobs**
+  (master §10.2) — the shared recovery-admission protocol is **no longer part of that prerequisite**
+  (OC-C2: ARISA keeps flock only; an ARISA-side protocol is a post-pilot card, §13); C's offline
+  acceptance simulates the competitor (C-T5/C-T6).
 - **Metering:** every dispatch is a `ProviderOperation` with a reservation (`step_key = 'step_04'`,
   `SEASON_SETUP` account); `UsageReceipt` measured only; admission per §1.7. Re-rolls are counted in the
   forecast. The season music/SFX libraries also run under `step_04` (N16).
@@ -459,12 +523,14 @@ panel on the STORY LOCK screen (`NOT_AVAILABLE` until the C2 package ships).
 
 ## 7. Voices (R-4.6 as superseded by D2 chain; V3R-1, V3R-2, V3R-11)
 
-**Catalogue (C-4).** Importer job `cast_v3.botnoi_refresh` (queue `production`; public no-token
-endpoints; offline tests use fixture responses). **Scope model registered explicitly (PC-12, CD6):**
-the refresh is an approved **global-maintenance exception** outside A1's tracked-work contract — the
-catalogue is global reference data, not season content, so the job runs untracked with **its own replay
-identity** (a calendar-day importer-run record; same-day rerun replacement is guarded there, §10). Its
-writes are protected by that replay guard plus the idempotent `UNIQUE (source, voice_name, speaker_id)`
+**Catalogue (C-4).** **Pilot source (OC-C4, operator 19 Nov): the API half loads once, from the
+captured snapshot `botnoi-api-speakers-2026-11-11.csv`, through the operator-CSV import path** —
+`source = api_v1|api_v2` taken from the snapshot's `source` column, `last_verified = 2026-11-11`
+(this narrows DECISIONS "D2 update" for the pilot: the API stays a named source, captured once). The
+live importer job `cast_v3.botnoi_refresh` and its **global-maintenance exception (CD6) are deferred
+after the pilot (§13)**; when that card is built, the refresh runs untracked with its own
+calendar-day replay identity as registered in CD6 (PC-12), and offline tests use fixture responses.
+Today's writes are protected by the idempotent `UNIQUE (source, voice_name, speaker_id)`
 upsert — never a season content fence, and never a delete. **Casting consumes a recorded catalogue
 snapshot (PC5-5):** each shortlist stores **the ranked catalogue payload and its hash — or immutable
 catalogue-version references — never bare mutable row ids**, so a mid-casting refresh can never
@@ -473,7 +539,9 @@ reranking creates a new version** — a recorded operator action:
 - maps `get_speaker_data` / `_v2` rows (fields verified in
   `botnoi-api-speakers-2026-11-11.csv`, whose actual header carries a leading `source` column:
   `source, speaker_id, eng_name, thai_name, language, gender, age_style, voice_style, speech_style,
-  speed, price, sample_audio`) into catalogue rows, `source = api_v1|api_v2`, stamps `last_verified`;
+  speed, price, sample_audio`) into catalogue rows, `source = api_v1|api_v2`, stamps `last_verified`
+  (**the pilot's one-time load stamps `2026-11-11`; the live endpoints run only in the deferred
+  refresh — OC-C4**);
   **archetype labels are not inferred** (DECISIONS 12 Nov correction: monks 582/583 are unlabelled in
   API fields) — archetypes come only from operator additions;
 - never deletes or overwrites `operator_csv` rows; entries with `last_verified` >90 days are flagged
@@ -551,7 +619,9 @@ job** (`cast_v3.voice_intake`), not image generation.
 
 **Rights (O-11).** A `rights_registry` route `route-botnoi-voice` (subject `VOICE`) with basis stored
 verbatim: `OPERATOR_ATTESTED (Botnoi sales-page use cases: ads/product videos, stories, audiobooks; no
-licence document found; 11 Nov 2026; territories WORLDWIDE)` + a `provenance_records` row per voice.
+licence document found; 11 Nov 2026)` — **no territory text inside the verbatim string (OC-O1,
+operator 19 Nov: option B)** — plus a separate `territories` field set to the release markets (`TH`),
+and a `provenance_records` row per voice.
 **Rights are validated on every selection path (PC-11):** audition, intake registration, CAST approval,
 season-2 import and dispatch each validate **the selected voice's own rights record** — **gated at the
 owning package (PC5-7): audition at C6, intake registration + the reusable rights validator at C7,
@@ -559,7 +629,7 @@ CAST approval at C9, import at C9b, downstream dispatch at D (enforced against C
 package tests its implemented path without requiring later packages.** Community voices
 require explicit **per-voice evidence** (a `rights_registry` VOICE row with the operator's explicit
 approval); **the general O-11 attestation does not satisfy a community voice.** Botnoi-owned voices
-retain the `OPERATOR_ATTESTED` basis and the WORLDWIDE default. A missing, corrupt or unapproved
+retain the `OPERATOR_ATTESTED` basis and the `TH` territories field (OC-O1). A missing, corrupt or unapproved
 neutral reference **blocks dispatch** (the binding exposes a typed blocker D enforces). Changing the
 base voice supersedes the clips bound to the old audition vote (the item goes stale, PC-4); after lock,
 master §12.6.
@@ -567,27 +637,36 @@ master §12.6.
 ## 8. CAST LOCK (V3C-6; V3-AT-5/6; R-4.9, R-12.1, R-12.5)
 
 **The gate.** The C handler registers `CAST_LOCK` (phase-A §2 item 7: `NOT_AVAILABLE` before C ships).
-The activation opens when every required item's generation work is terminal-successful, with binding =
+The activation opens — **only through the `cast_v3.open_cast_lock` job (§10, OC-4)** — when every
+required item's generation work is terminal-successful, with binding =
 canonical hash of (demand-list version, all pick items + current selections, **the complete proposed
 cast membership, the exact registered voice clips, the wardrobe-plan record/version/hash, and the
 reviewed inspection records — PC-5**). **The sealed CAST contract includes the wardrobe binding and
 provenance-basis references; mutating any bound input supersedes and reopens the activation** (a stale
-binding is refused below). **Approve conditions** (evaluated in the A1 decision transaction): the
+binding is refused below). **Every binding-input mutation** (`vote`, `accept_derived`,
+`edit_wardrobe`, intake registration, inspection-finding resolution, a collector installing a
+candidate) does two things in its own transaction: if an activation is open, it calls
+`supersede_gate(activation)`, and it enqueues `cast_v3.open_cast_lock`. Opening happens only in that
+job. **Approve conditions** (evaluated in the A1 decision transaction): the
 binding is current; **every required item is resolved** (human picks have a latest vote; derived items
 are accepted or re-rolled — refused with the typed list otherwise, V3-AT-5); **every speaker has a
 registered, rights-approved neutral voice clip matching the current audition** (`voice_uploads.state =
 REGISTERED` + approval of **the selected voice's own rights record**, §7 — the `route-botnoi-voice`
 approval covers Botnoi-owned voices; a community or "other" voice additionally needs its own per-voice
 evidence, PC-11) — without this condition the lock could Approve with no voice WAVs and the hash below
-could not be computed; **no stale descendant** (V3-AT-22); the wardrobe plan validators pass; the
-forecast is present and fits (a forecast above cap — or blocked on an unknown price, §3 — is a
-blocker); the setup budget is approved. **Stale hash refused; Revise regenerates only the noted
+could not be computed; **no stale descendant** (V3-AT-22); the wardrobe plan validators pass; **two
+budget blockers, both evaluated live in `conditions(tx, …)`**: (i) A2's
+`forecast_gate_blockers(tx, season_id)`, called verbatim, never re-implemented; (ii) C's
+`cast_step04_blockers(tx, scope)`, which blocks if `image_price` is unknown, or if the projected
+*remaining* step-4 spend (unfinished required items plus the configured re-roll allowance) exceeds
+`step_04 cap − step_04 committed`; the setup budget is approved. **Stale hash refused; Revise regenerates only the noted
 units** — notes target typed
 `{kind: pick, id}` (CD3's `RevisionTargetKind.PICK`), and only those items re-roll (a scoped enqueue),
 then the gate reopens with a new binding. **Reject** leaves planning at `CASTING` without cast authority
 (phase-A §2 item 2).
 
-**The lock transaction** (one transaction, phase-A §6 lock order), on Approve:
+**The lock transaction** (one transaction, the §10.1 lock order — LOCK-ORDER v1.3 ranks, OC-5), on
+Approve:
 1. write the `CastLockV3` document (including **the wardrobe binding and the provenance-basis
    references**, PC-5). **`cast_lock_hash` preimage, exactly per member class:**
    - **STORY binding hash:** read from B's `StoryLockBindingV3` (`story-lock:<content_revision>` in
@@ -612,7 +691,10 @@ then the gate reopens with a new binding. **Reject** leaves planning at `CASTING
 3. write `identity_lock_assets` members per §2.1's mapping table (`pick_kind` → `asset_kind`); the table
    and readers stay (FM §1);
 4. freeze: members → `LOCKED`, voices/characters → `LOCKED` (the existing state machines);
-5. stamp **the scope's** episode rows `identity_lock_id` — **the initial lock stamps all initial
+5. stamp **the scope's** episode rows `identity_lock_id` — **story episodes only: every C episode
+   enumeration (stamping here, the §1.9 adoption resolution, `cast_binding`) filters
+   `release_carrier IS NULL` — F's carriers (episode numbers ≥ 9000, F §2.2 FD7) are never C's
+   (OF-3)** — the initial lock stamps all initial
    episodes (all N — the locked episode count — exist from STORY LOCK); an extension lock stamps the
    extension's episodes only. Earlier published episode bindings are never restamped; any other
    rebinding requires a scoped amendment authority (item 13, PC-14)**;
@@ -622,13 +704,17 @@ then the gate reopens with a new binding. **Reject** leaves planning at `CASTING
    (phase-A §8 item 4's registered names — there is no "event family").
 
 **R-12.1 (V3-AT-6):** the V3 episode-creation path is **adopt-if-present** (§1.9): episodes created at
-STORY LOCK carry no lock (none exists) and are stamped by step 5 above; **extension episodes created
-after a lock adopt at insert** through the **transaction-owned adoption helper refactored out of
+STORY LOCK carry no lock (none exists) and are stamped by step 5 above; **an episode created inside an
+already `CAST_LOCKED` scope — today only an A4 episode-count amendment (CD9) — adopts at insert**
+through the **transaction-owned adoption helper refactored out of
 `attach_identity_lock`** (`S/references/service.py:285`, verified no production caller today) — invoked
-with the creator's `tx` **before the episode-creation transaction commits**, under A's lock order,
-resolving the applicable **effectively approved** lock (§1.9; PC-6). A regression test creates an
-extension episode after lock and proves attachment **and rollback/concurrency atomicity** (a rolled-back
-creation leaves no adoption; a concurrent lock decision serialises under the lock order — C-T13); the
+with the creator's `tx` **before the episode-creation transaction commits**, under the §10.1 lock
+order, resolving the applicable **effectively approved** lock (§1.9; PC-6). Extension episodes are
+created at the extension STORY LOCK, **before** their scope's lock, and are stamped by that scope's
+lock (step 5) — they are not adopted at insert (OC-8). A regression test creates an episode inside a
+`CAST_LOCKED` scope (the A4 path) and proves attachment **and rollback/concurrency atomicity** (a
+rolled-back creation leaves no adoption; a concurrent lock decision serialises under the §10.1 lock
+order — C-T13e; the helper itself stays in C9 per OC-C3, keep B); the
 render gate's `IdentityLockRequired` hint (FM §1) is then unreachable for V3. **V1 carve-out (OPEN —
 OPERATOR, §15 O-C9):** V1 `create_episode` still sets no lock and the public V1 wrapper stays unused
 there; making that permanent needs the operator's nod.
@@ -651,7 +737,12 @@ voices re-attest per season. Built in the trailing **C9b** package (§13), not i
 ## 9. Provenance and output inspection (V3C-33, MA7; V3-AT-33; R-12.4, R-12.9)
 
 - **Write path:** every asset registered by V3 code gets a `provenance_records` row **in the same
-  transaction** as registration (the seam is the V3 sibling of `ReferencesService._register`, FM §2).
+  transaction** as registration — through A3's `collect_paid_result` (one caller-owned transaction):
+  the candidate's `reference_versions` row, its asset, its `provenance_records` row and its inspection
+  records are written inside it; a stale/cancelled classification goes to `record_stale` without
+  installing a candidate. Provider bytes and inspection run **before** the transaction (A3's
+  `_collect_outputs` discipline). `cast_v3.voice_intake` registration uses the same `fence_classify`
+  entry, with no paid operation (OC-6; acceptance lives only in `collect_paid_result` — A3 §3.2).
   Basis values include `OPERATOR_ATTESTED` (Botnoi; the T031 benchmark attestation —
   [T031-benchmark-packet.md](../T031-benchmark-packet.md)), `LICENSED` (fonts, detector weights, SFX
   route), `INTERNAL_METHOD_CREDITED` (Joey's skills — [joey-digest.md](joey-digest.md): internal only,
@@ -693,14 +784,20 @@ voices re-attest per season. Built in the trailing **C9b** package (§13), not i
 | Job | Queue | Provider ops | Logical work ID |
 |---|---|---|---|
 | `cast_v3.generate` (one item, **one candidate**) | `image` | 1 image op | `cast-gen:<scope>:<pick>:<gen_seq>` — `<scope>` is the planning-scope id (season, or extension — item 13); `gen_seq` is a per-item monotone generation counter (1–3 = the initial batch; 4+ = re-rolls); deliberately **not** named "attempt", which is the jobs system's retry vocabulary — **the seed and immutable request inputs are persisted per `<pick, gen_seq>` and retained across retries/polling/reconcile/restart (§5, PC-15)** |
-| `cast_v3.botnoi_refresh` | `production` | none (public endpoints, fixture-tested) | **untracked (CD6, PC-12):** `track`/`logical_work_id`/`extension_id` NULL — A1 0031's CHECK passes untouched; the replay identity is the job's own **calendar-day importer-run record** (`botnoi-refresh:<yyyy-mm-dd>`, Asia/Bangkok) — a same-day rerun replaces the earlier run through that guard, not through A1's tracked-job replacement |
+| `cast_v3.enter_casting` (§1 item 2's entry helper — OC-1) | `production` | none | `enter-casting:<scope>`; semantic key `enter-casting:<scope>:<content_revision>`; enqueued by B's STORY LOCK APPROVE callback (**CD7**) or by the cast overview's Approve-setup route after `approve_setup_budget` / the §3 `amend_account_cap` raise commits; **no-op unless both authorities exist, and when planning is already `CASTING`**; its transaction follows §1 item 2's LOCK-ORDER sequence (§10.1) |
+| `cast_v3.open_cast_lock` (opens/reopens the CAST_LOCK activation — OC-4) | `production` | none | `cast-lock-open:<scope>:<binding_sha256>`. It evaluates readiness (every required item's generation work is terminal-successful, and §8's binding inputs exist). If ready, it calls `open_gate(CAST_LOCK, scope, binding)` |
 | `cast_v3.voice_intake` (quarantine → decode → normalise → assess) | `voice_intake` | none (local) | `voice-intake:<season>:<upload>` |
 | `cast_v3.music_lib` | `media` | YuE2 ops | `music-lib:<season>:<recipe>` |
 | `cast_v3.sfx_lib` | `media` | SFX ops | `sfx-lib:<season>:<recipe>` |
 
+*(`cast_v3.botnoi_refresh` is **deferred after the pilot** with CD6 — OC-C4, operator 19 Nov; §13. Its
+deferred form keeps the registered untracked shape: calendar-day replay identity
+`botnoi-refresh:<yyyy-mm-dd>`, Asia/Bangkok.)*
+
 - **Fence:** every **content-scoped** job input carries its scope's `expected_content_revision`
-  (PC5-5); CD6's global refresh instead uses its importer-run authority (its calendar-day replay
-  identity, the table row above). Stale results are quarantined (phase-A §7.1; A3 note §3.4).
+  (PC5-5); the pilot has **no untracked C job** (the CD6 refresh is deferred, OC-C4 — its deferred
+  form uses an importer-run authority, never a season content revision). Stale results are
+  quarantined (phase-A §7.1; A3 note §3.4).
 - **Waits:** lock busy → `WAITING_PROVIDER` (`PROVIDER_LOCK_BUSY`, CD4; `retry_after`); lock file
   missing/unreadable → `WAITING_PROVIDER` (`GATEWAY_UNAVAILABLE`); budget → `WAITING_BUDGET`; reconcile →
   `BLOCKED (reconcile)` — all projected through `track_waits` (phase-A §3).
@@ -709,11 +806,24 @@ voices re-attest per season. Built in the trailing **C9b** package (§13), not i
 - **Offline:** every C test uses the fake generation provider, fixture Botnoi responses and synthetic
   flocks; no test calls the network, Vertex or Telegram. `make check` + V1 `make pilot` stay green.
 
+### 10.1 Lock order (cites LOCK-ORDER v1.3 ranks only — OC-5)
+
+(a) Every §11 command and `cast_v3.*` collector takes `1 {idempotency}` → `2a season_tracks` (SHARE
+for votes/edits/uploads, FOR UPDATE for `enter_casting` and CAST LOCK decide) → `2b` for an extension,
+then re-checks `CASTING` under that lock. (b) CAST LOCK decide: `1 → 2a FOR UPDATE → (2b) → 4 seasons
+→ episodes FOR UPDATE by id → gate_activations → approvals → C rows` (inserts; then
+reference_versions/characters/voices `FOR UPDATE ORDER BY id` before the freeze UPDATEs). (c) C rows
+sit at the **tail of rank 4** in the order `identity_locks → identity_lock_assets →
+reference_versions → characters → voices → voice_uploads → cast_pick_items`; votes and documents are
+inserts only. (d) C9 must not call V1 `IdentityLocks.create_lock` or `ReferencesService._claim` until
+V1-LOCKFIX (K1/K1b) has landed; it reuses readers only. **Requested LOCK-ORDER ruling:** add (c) as
+rank-4 tail rows.
+
 ## 11. C commands (A1 note §6 format; MAJ-12)
 
 | Command | Actor | Prerequisites / allowed states | Effect | Events | Replay identity |
 |---|---|---|---|---|---|
-| `vote(pick, candidate, note)` | Operator (human session + CSRF) | planning scope (season or extension, item 13) `CASTING`; candidate in the item's candidate set | appends one `cast_pick_votes` row; starts no work; never invokes the entry helper; current selection = latest vote | `picks.waiting` only if a category activation opens | idempotency key (replay returns the stored response) |
+| `vote(pick, candidate, note)` | Operator (human session + CSRF) | planning scope (season or extension, item 13) `CASTING`; candidate in the item's candidate set | appends one `cast_pick_votes` row; starts no generation work; never invokes the entry helper; current selection = latest vote | `picks.waiting` only if a category activation opens | idempotency key (replay returns the stored response) |
 | `reroll(pick, note)` | Operator (human session + CSRF) | planning scope (season or extension) `CASTING` | enqueues **one** job **per the §4 dispatch policy**: image kinds → one `cast_v3.generate` (next `gen_seq`, new persisted seed); library kinds → the corresponding media job; voice → intake (a new audition vote + upload); selection untouched; counted in the re-roll metric | — | idempotency key; a **new** key is a **new** re-roll |
 | `generate_next(parent_pick)` | Operator (human session + CSRF) | planning scope (season or extension) `CASTING`; parent has a current selection | enqueues the dependents' jobs against the selected parent revision (outfits and appearance states ×3 candidates, derived views ×1, §4); **each emitted candidate records its parent binding immutably (§4)** | — | idempotency key (replay returns the stored job list) |
 | `accept_derived(scope)` | Operator (human session + CSRF) | planning scope (season or extension) `CASTING`; scoped derived items' jobs terminal-successful | bulk-appends one session-marked vote per derived item (§4) | `review.ready` when all required items are resolved | one idempotency key for the batch |
@@ -723,13 +833,16 @@ voices re-attest per season. Built in the trailing **C9b** package (§13), not i
 | `import_cast(source_season → new_season)` | Operator (human session + CSRF) | new season `CASTING`; source season `CAST_LOCKED` with a lock | season-2 copy with lineage + rights revalidation (§8); **C9b** | — | idempotency key |
 
 A-contract deltas these commands rely on are registered in §2.2 (CD3 `RevisionTargetKind.PICK` for CAST
-Revise notes; CD4 `PROVIDER_LOCK_BUSY`).
+Revise notes; CD4 `PROVIDER_LOCK_BUSY`). Per §8 (OC-4), every command whose effect mutates a binding
+input (`vote`, `accept_derived`, `edit_wardrobe`; intake registration inside `cast_v3.voice_intake`)
+supersedes an open CAST_LOCK activation and enqueues `cast_v3.open_cast_lock` **in its own
+transaction** — no command opens the activation itself.
 
 ## 12. UI (tab 4, built into the phase A shell, A5)
 
 | Screen | Route | Primary action |
 |---|---|---|
-| Cast overview + forecast | `/v3/seasons/{id}/cast` | **Approve setup budget** (before any paid work; the first of the two authorities the entry helper waits on — the batch fires once STORY LOCK also exists, §4), then the category progress bars (R-4.11) |
+| Cast overview + forecast | `/v3/seasons/{id}/cast` | **Approve setup budget** (before any paid work; **either authority may come second — OC-1**: the route funds the setup account — `approve_setup_budget` when its effective cap is 0, otherwise the §3 `amend_account_cap` step-4 raise — and then enqueues `cast_v3.enter_casting` in a second transaction, §1 item 2/§4), then the category progress bars (R-4.11) |
 | Picks grid per category | `/v3/seasons/{id}/cast/picks/{category}` (`category` ∈ the §2 vocabulary — constrained, nested under `/cast/picks/`, so it cannot collide with the fixed children below) | **Pick** (vote) — the one primary action; Re-roll and Generate next are secondary |
 | Wardrobe plan | `/v3/seasons/{id}/cast/wardrobe` | timed-change editor, reuse reasons |
 | Voices | `/v3/seasons/{id}/cast/voices` | shortlist → audition record → casting sheet → upload (single + zip, expected filenames shown) |
@@ -756,21 +869,28 @@ re-auditing the tail. **Applied migration bytes are never edited.**
 
 | Package | Builds | Gate | Design note |
 |---|---|---|---|
-| **C1** | Records + migrations `C-1`, `C-2`, `C-4..C-8` (`C-3` dropped, §2); §2.1 mapping + §2.2 crossing register (incl. CD6) delivered; **V3 reference-kind/lock-body/lock-view contracts + workflow-aware readers/builders (CD2, PC-2)**; contracts bump; `CastV3Store`; V1/V2 artifact byte-identity | C-T1 | **Critiqued first** (migrations + the crossing register) |
-| **C2** | `derive_pick_items` (+ `characters` upsert, coverage second pass) + the **computed dependency closure** for A4; image-volume projection; cost forecast + setup proposal; fills B's panels | C-T2, C-T14a | With the diff |
-| **C3** | Generation runtime: lanes, `cast_v3.generate` (gen_seq, per-`<pick, gen_seq>` seed persistence, the `GenerationAdapter` wrap), fake-first wiring, Nano Banana adapter + live switch, **cross-system lock + fairness + inode pinning + the durable shared recovery-admission protocol (PC-7, PC5-2)**, metering + provenance write path | C-T5, C-T6, C-T14b | **Critiqued first** (money, locks) |
-| **C4** | Picks engine: **the entry helper (setup approval + STORY LOCK, PC-1)**, initial-generation batch + initial library jobs, votes, bulk derived acceptance, re-roll (per-kind dispatch, PC-9), generate-next, staleness (per-candidate parent bindings, PC-3), state projections, **the STORY_LOCKED→CASTING transition on the applicable scope** | C-T3, C-T4 | With the diff |
+| **C1** | Records + migrations `C-1`, `C-2`, `C-4..C-8` (`C-3` dropped, §2); §2.1 mapping + §2.2 crossing register (CD6's deferred note + **CD7–CD10**) delivered; **V3 reference-kind/lock-body/lock-view contracts + workflow-aware readers/builders (CD2, PC-2)**; contracts bump; `CastV3Store`; V1/V2 artifact byte-identity | C-T1 | **Critiqued first** (migrations + the crossing register) |
+| **C2** | `derive_pick_items` (+ `characters` upsert, coverage second pass) + the **computed dependency closure** for A4; image-volume projection; cost forecast + the **step-4 proposal (both branches, OC-2)**; fills B's panels | C-T2, C-T14a | With the diff |
+| **C3** | Generation runtime: lanes, `cast_v3.generate` (gen_seq, per-`<pick, gen_seq>` seed persistence, the `GenerationAdapter` wrap), fake-first wiring, Nano Banana adapter + live switch, **cross-system lock + fairness + inode pinning + Drama-local recovery admission (PC-7; PC5-2 superseded by OC-C2 — ARISA keeps flock only; the ARISA-side protocol is a post-pilot card, §13)** + **the GD5 provisional-price exception (OG-3, §2.2 CD10 — admits only the pilot initial batch; re-roll/generate-next refuse typed)**, metering + provenance write path | C-T5, C-T6, C-T14b | **Critiqued first** (money, locks) |
+| **C4** | Picks engine: **the entry helper — the `cast_v3.enter_casting` job (setup approval + STORY LOCK, PC-1, OC-1/CD7)**, initial-generation batch + initial library jobs, votes, bulk derived acceptance, re-roll (per-kind dispatch, PC-9), generate-next, staleness (per-candidate parent bindings, PC-3), state projections, **the STORY_LOCKED→CASTING transition on the applicable scope** | C-T3, C-T4 | With the diff |
 | **C5** | Wardrobe plan + timed changes + appearance/props/locations + resolver wiring (the per-episode StateEvent shape pre-made in the note) | C-T7, C-T8 | With the diff |
-| **C6** | Botnoi catalogue + importer + shortlist (the ranking formula pinned in the note) + audition **rights checks (PC5-7)** + casting sheet | C-T9 | With the diff |
+| **C6** | Botnoi catalogue (**the one-time snapshot load through the operator-CSV path, OC-C4** — the live importer is deferred, §13) + shortlist (the ranking formula pinned in the note) + audition **rights checks (PC5-7)** + casting sheet | C-T9 | With the diff |
 | **C7** | Voice intake: upload, quarantine storage, normalisation (the profile check of record), assessment, **registration + the reusable per-voice rights validator (PC5-7)** | C-T10, C-T11 | **Pre-critique, note first** (trust boundary — in C7's definition of done; N24) |
 | **C8** | SFX qualification + YuE2 library job (recipe, host, composition, fake unit counts pinned in the note) | C-T14c | **Pre-critique, note first** (money; MAJ-14) |
-| **C9** | CAST LOCK gate + `CastLockV3` + identity-lock reuse + **R-12.1 (adopt-if-present)** + provenance completeness | C-T12 (provenance half), C-T13 | **Critiqued first** (lock transaction, migration) |
-| **C9b** | Season-2 `import_cast` (R-12.5) — split out of C9 to shrink the riskiest package's critique surface (N26) | C-T13 (import clauses) | With the diff |
+| **C9** | CAST LOCK gate + `CastLockV3` + identity-lock reuse + **R-12.1 (adopt-if-present — the A4 path, OC-8; the helper stays here per OC-C3 keep-B)** + the `cast_v3.open_cast_lock` job (OC-4) + provenance completeness | C-T12 (provenance half), C-T13a–e | **Critiqued first** (lock transaction, migration) |
+| **C9b** | Season-2 `import_cast` (R-12.5) — split out of C9 to shrink the riskiest package's critique surface (N26) | C-T13f | With the diff |
 | **C10** | Output inspection seam + deterministic checks | C-T12 (inspection half) | With the diff |
 | **C11** | Tab 4 UI (all screens, states, events, activation lifecycle) | C-T15 | With the diff |
 
 **Routing:** GLM builds each package (`ai-route build -w`); Codex critiques the C1/C3/C7/C8/C9 notes
 (C7/C8 note-first) and reviews every diff; one package at a time.
+
+### Deferred after the pilot
+
+| Deferred item | Owning package |
+|---|---|
+| **ARISA-side shared recovery-admission protocol** — PC5-2's ARISA half (OC-C2, operator 19 Nov: C3 builds **Drama-local** recovery admission only; ARISA keeps flock; the operator's reason: Nano Banana runs on free credits, so an overlap costs no money) | a post-pilot **card** (ARISA-side adoption, coordinated with the ARISA owner) |
+| **The live Botnoi catalogue refresh** — `cast_v3.botnoi_refresh`, its **CD6** global-maintenance exception and the calendar-day replay record (OC-C4, operator 19 Nov: the pilot loads `botnoi-api-speakers-2026-11-11.csv` once through the operator-CSV import path, §7) | a post-pilot **card** |
 
 ## 14. Acceptance (offline; real PostgreSQL for every transaction test)
 
@@ -778,20 +898,25 @@ re-auditing the tail. **Applied migration bytes are never edited.**
 |---|---|---|
 | C-T1 | C1 | `C-1..C-8` (minus the dropped `C-3`) apply on a populated V1+V2 database; V1 `identity_locks` rows still require `source_episode_id` + `release_package_hash` (the version-aware trigger keyed on `seasons.workflow_version = 'v1'`); V1 `ref_kind`/`asset_kind` still admit only the five kinds; no row deleted or rewritten; **every new §2.1 kind and a V3 lock with NULL source/package fields roundtrip through the actual typed readers/builders — lock-body and lock-view contracts, workflow-aware reference kinds (CD2, PC-2); V1/V2 schemas and validation unchanged**; **scope-owned cast documents (PC5-6): `record_id` carries the planning-scope identity and reads validate scope ownership — an extension's documents resolve in their own scope and cannot collide with or supersede the initial scope's current documents**; **generated contracts show no drift — the baseline is committed generated code: regenerate in a clean checkout and diff (V1/V2 families byte-identical; any diff fails)** |
 | C-T2 | C2 | Demand→item completeness both ways against a B demand list; tier-correct packages (incl. §3.1's sheet-view ask); **the computed dependency closure is correct** (FACE→sheets/expressions/outfits/states, master→coverage — no edge table); `characters` upserted per character demand; coverage second pass idempotent |
-| C-T3 | C4 | **Votes start no work and never invoke the entry helper; the entry helper (PC-1): with setup approval recorded before STORY LOCK (A2's one-time order) the batch fires at STORY LOCK — neither authority alone fires it — enqueuing exactly 3 jobs per root generation item plus the initial library jobs, each exactly once; nothing paid runs before setup approval; Re-roll dispatches per the §4 policy (image kinds → one `cast_v3.generate` with a new persisted seed; library → the media job; voice → intake); a transport retry/restart retains the persisted seed and request inputs (no new candidate); generate-next enqueues dependents against the selected revision (outfits and appearance states ×3, derived views ×1 — every dependent image kind, PC5-4); the STORY_LOCKED→CASTING transition fires on the applicable scope; staleness is computed, never stored** |
+| C-T3 | C4 | **Votes start no work and never invoke the entry helper; the entry helper (`cast_v3.enter_casting`, PC-1/OC-1): both orders** — approval→STORY LOCK fires at STORY LOCK, STORY LOCK→approval fires at approval; each order enqueues the batch exactly once; concurrent triggers (two connections) enqueue it once; the tracer is clean — enqueuing exactly 3 jobs per root generation item plus the initial library jobs, each exactly once; nothing paid runs before setup approval; Re-roll dispatches per the §4 policy (image kinds → one `cast_v3.generate` with a new persisted seed; library → the media job; voice → intake); a transport retry/restart retains the persisted seed and request inputs (no new candidate); generate-next enqueues dependents against the selected revision (outfits and appearance states ×3, derived views ×1 — every dependent image kind, PC5-4); the STORY_LOCKED→CASTING transition fires on the applicable scope; staleness is computed, never stored** |
 | **C-T4 (V3-AT-22)** | C4 | **A face re-roll/stale selection invalidates its dependent outfits/views — marking them stale without enqueueing anything; unrelated selections survive; the old-selected/new-unselected case (PC-3): a selection generated against parent F1 stays stale while a newer unselected candidate generated against F2 exists — freshness reads the selected candidate's own immutable parent binding; the unchanged-selection reroll (PC5-1): a parent reroll that keeps the same selection advances the invalidation generation idempotently and descendants comparing recorded parent version and generation against the current authority go stale, while a retry advances neither** |
 | **C-T5 (V3-AT-15)** | C3 | **A second concurrent image job waits:** a simulated competitor holds the flock → the job defers `WAITING_PROVIDER` (`PROVIDER_LOCK_BUSY`) with `retry_after`; never two Nano Banana dispatches; **the wait is visible through the production `track_waits` reader — CD4's CASE and IN filter both admit the new reason (PC-8)** |
-| **C-T6 (V3-AT-28)** | C3 | Competing processes (two workers, separate connections) share the same lock inode; **accepted-but-unfinished work across holder death (PC-7, PC5-2): a killed holder's accepted operation is not assumed finished — a competing participant after holder death is blocked by shared recovery admission until reconciliation proves no prior work remains active; batch limits stop new submissions and never release protection around unfinished work**; crash/restart cannot overlap provider processes; an inode swap (delete+recreate) raises the typed BLOCKED; **the suite runs on isolated mounts matching the deployment topology (the bind-mounted canonical parent directory — a file-only bind is ineligible), not a synthetic local file only — kernel crash release alone is insufficient evidence (PC5-2)** |
+| **C-T6 (V3-AT-28)** | C3 | Competing processes (two workers, separate connections) share the same lock inode; **accepted-but-unfinished work across holder death (PC-7; PC5-2 superseded by OC-C2): a killed Drama holder's accepted operation is not assumed finished — a competing Drama worker after holder death is blocked by Drama-local recovery admission until reconciliation proves no prior Drama work remains active; batch limits stop new submissions and never release protection around unfinished work**; crash/restart cannot overlap provider processes; an inode swap (delete+recreate) raises the typed BLOCKED; **offline, the lock lives in a temp directory that stands in for the canonical parent — replacement is exercised by (i) `unlink` + recreate and (ii) `os.replace` of a new file onto the canonical path; both must raise the typed BLOCKED at the next acquisition. The deployment topology (parent-directory bind, never a file-only bind) is a qualification check recorded in the A6 `provider_qualifications` row and run by the live-enable checklist, not by `make check` (OC-10)** |
 | **C-T7 (V3-AT-7)** | C5 | A timed mid-scene outfit change appears in the resolved shot-reference expectations; a new story day gets a different outfit unless a reuse reason is recorded |
 | **C-T8 (V3-AT-23)** | C5 | Wardrobe continuity spans episode boundaries (per-episode StateEvents + resolver continuity); canonical setting IDs agree across plan/assignment/resolver; timed changes resolve immediately before/at/after boundaries |
 | C-T9 | C6 | Catalogue: two sources merge without deleting operator rows (NULL-speaker rows deduplicated); >90-day and unconfirmed-V4 flags; community voices excluded without per-voice approval, included with it; shortlist = top-3 with reasons (flagged thin on <ε gap; **fewer-than-2 → flagged, 1 shown**), **no audio generated** |
 | C-T10 (V3R-1) | C7 | Hostile uploads: traversal, absolute paths, links, duplicate slots, unknown keys, oversized requests/zips, long decodes, processing-timeout rejection — all rejected pre-extraction/post-decode as specified; **failed imports never overwrite accepted assets; QUARANTINED rows survive a restart and are re-scanned** |
-| C-T11 (V3R-2) | C7 | Only the normalised PCM WAV registers and passes **C's profile check (the validator of record, extending `references/media.py`; ffmpeg isolated)**; both hashes kept; attestations labelled separately from machine checks; **uploads bind immutably to the audition vote + voice identity (catalogue identity, or the tagged `other:<audition_vote_id>` — PC5-3), and a base-voice change (a new vote) supersedes the clips bound to the old one (PC-4); a community/"other" voice cannot register without its own per-voice rights record — C7 tests intake registration + the reusable rights validator (PC5-7); the remaining paths gate at their owning packages: audition at C6, Approve at C9 (C-T13), import at C9b (C-T13), downstream dispatch at D — each package tests its implemented path without requiring later packages (PC-11)** |
+| C-T11 (V3R-2) | C7 | Only the normalised PCM WAV registers and passes **C's profile check (the validator of record, extending `references/media.py`; ffmpeg isolated)**; both hashes kept; attestations labelled separately from machine checks; **uploads bind immutably to the audition vote + voice identity (catalogue identity, or the tagged `other:<audition_vote_id>` — PC5-3), and a base-voice change (a new vote) supersedes the clips bound to the old one (PC-4); a community/"other" voice cannot register without its own per-voice rights record — C7 tests intake registration + the reusable rights validator (PC5-7); the remaining paths gate at their owning packages: audition at C6, Approve at C9 (C-T13a), import at C9b (C-T13f), downstream dispatch at D — each package tests its implemented path without requiring later packages (PC-11)** |
 | **C-T12 (V3-AT-33), provenance half** | C9 | **Every member asset has a complete `ProvenanceRecord` (a gap blocks lock)** |
-| **C-T12 (V3-AT-33), inspection half** | C10 | **Output inspection catches injected on-frame text, branding and likeness findings** (fixtures; **cast-consistency against the current selected candidate set and forbidden-likeness per candidate — recorded separately; root candidates with an empty selected set still receive the forbidden-likeness check and never auto-PASS (PC-13)**; human-check fallback recorded where no detector is qualified) |
-| **C-T13 (V3-AT-5/6/22)** | C9 (+C9b) | **The lock transaction: Approve is refused until every required item is resolved (typed list) and every speaker has a registered, rights-approved neutral clip matching the current audition; the hash covers every picked version + derived + voice preimage + wardrobe binding (any member change alters it); stale descendants cannot freeze; the stale-review cases (PC-4/5): replacing a registered clip under the same audition, or editing a bound wardrobe/inspection input, supersedes the binding and reopens the activation; the forecast CAST condition (PC-16): an above-cap or price-blocked forecast refuses Approve (typed blocker); the applicable scope's episode rows are stamped (initial lock: all; extension lock: the extension's; earlier bindings untouched — PC-14; an extension cannot supersede the initial scope's current documents or bindings — PC5-6); an extension episode created after lock attaches (adopt-if-present, R-12.1) with insert rollback/concurrency proved atomic under A's lock order (PC-6); C9b — import copies with lineage and revalidates the selected voices' own rights records** |
-| C-T14a | C2 | Forecast data + panel behaviour (the CAST condition itself gates at C9, C-T13 — PC-16): volume from the pinned counts (roots ×3, outfits and appearance states ×3, derived views ×1 — the same counts §4 dispatches, PC5-4); capacity line shown; **unknown `image_price` ⇒ the panel and forecast data read BLOCKED, no estimate**; setup proposal present before any paid work |
-| C-T14b | C3 | Budget: admission through `step_04`/`SEASON_SETUP` in phase-A §5.2 order; no paid work before the setup approval; re-rolls counted |
+| **C-T12 (V3-AT-33), inspection half** | C10 | **With no qualified detector (the default composition), every generated candidate gets one `PENDING_HUMAN` record each for OCR, branding, cast-consistency and forbidden-likeness, and never PASS; root candidates with an empty selected set get forbidden-likeness `PENDING_HUMAN`. A recorded human FAIL appears on the grid and in the CAST review and blocks Approve until it is resolved. A test-world fake detector registered for one check records an injected finding through the same seam (OC-9; PC-13's separate recording rule holds)** |
+| **C-T13a (V3-AT-5/6/22)** | C9 | **The lock transaction: Approve is refused until every required item is resolved (typed list) and every speaker has a registered, rights-approved neutral clip matching the current audition; stale descendants cannot freeze; an extension cannot supersede the initial scope's current documents or bindings — PC5-6** |
+| **C-T13b (V3-AT-5)** | C9 | **The hash preimage: the hash covers every picked version + derived + voice preimage + wardrobe binding — each member class changes the hash when altered; an added THUMBNAIL pick row (F's FD1 extension, CD8/OC-7) changes neither the binding nor the resolution** |
+| **C-T13c (OC-4)** | C9 | **Supersede/reopen: the stale-review cases (PC-4/5) — replacing a registered clip under the same audition, or editing a bound wardrobe/inspection input, supersedes the binding and reopens the activation; a vote after open supersedes the activation; the `cast_v3.open_cast_lock` job reopens it with a new binding; the old `activation_id` decision is refused** |
+| **C-T13d (OC-3)** | C9 | **The two §8 budget blockers asserted separately (PC-16): (i) A2's `forecast_gate_blockers` — season forecast over cap — and (ii) C's `cast_step04_blockers` — unknown `image_price`, or remaining step-4 projection over `step_04 cap − step_04 committed` — each refuses Approve with a typed blocker** |
+| **C-T13e (OC-5, OC-8)** | C9 | **Scope stamping and the two-connection races: the applicable scope's episode rows are stamped (initial lock: all; extension lock: the extension's; earlier bindings untouched — PC-14); an episode created inside a `CAST_LOCKED` scope (the A4 episode-count path, CD9) attaches (adopt-if-present, R-12.1) with insert rollback/concurrency proved atomic under the §10.1 lock order (PC-6 — the helper stays in C9 per OC-C3 keep-B); decide vs vote and decide vs extension-episode creation on two connections, in one serial order, with the tracer clean** |
+| **C-T13f (C9b)** | C9b | **C9b — import copies with lineage and revalidates the selected voices' own rights records** |
+| C-T14a | C2 | Forecast data + panel behaviour (the CAST condition itself gates at C9, C-T13d — PC-16): volume from the pinned counts (roots ×3, outfits and appearance states ×3, derived views ×1 — the same counts §4 dispatches, PC5-4); capacity line shown; **unknown `image_price` ⇒ the panel and forecast data read BLOCKED, no estimate**; the proposal is shown, and both branches (cap 0 → approve; cap > 0 → `amend_account_cap` step delta) are exercised; a raise that does not fit the envelope is refused (OC-2) |
+| C-T14b | C3 | Budget: admission through `step_04`/`SEASON_SETUP` in phase-A §5.2 order; no paid work before the setup approval; re-rolls counted; **the GD5 provisional-price exception (OG-3, §2.2 CD10) admits only the pilot's initial-batch `cast_v3.generate` jobs — a re-roll or generate-next before the measured checkpoint refuses typed (O-C4 BLOCKED)** |
 | C-T14c | C8 | **Unknown SFX/YuE2 terms, capability or price ⇒ ineligible and blocked** (never zero-priced); chosen route persisted; the fake adapter's unit counts match the note |
 | C-T15 | C11 | Tab 4 screens: every state in §12; one primary action per screen (**Pick** on the grid); `picks.waiting` emitted once per category activation |
 
@@ -809,8 +934,8 @@ Decisions recorded (were open in v0.1):
 | # | Question | Decision |
 |---|---|---|
 | O-C2 | B's pack expresses per-scene wardrobe only; master §4.4.3 requires mid-scene timed changes | C's operator-planned timed events (citing an allowing beat/scene break, per B §6.2's evidence rule) cover it; **flagged to the orchestrator** whether B §2.1 grows a `wardrobe_change` beat annotation in a B revision — recorded, not resolved here |
-| O-C3 | Setup sub-budget value (O-6) | Propose from the forecast arithmetic (image volume × price + libraries); default **US$30** (A2's default) until the first real forecast; operator approves on the cast overview screen |
-| O-C4 | Nano Banana per-image price unknown (`UNVERIFIED`) | **Block, don't estimate:** live dispatch refused (fail-closed) **and** the forecast/gate read BLOCKED (price unverified) until the operator supplies the measured price; the fake path is unaffected (§3) |
+| O-C3 | Setup sub-budget value (O-6) | Propose from the forecast arithmetic (image volume × price + libraries); default **US$30** (A2's default) until the first real forecast; operator approves on the cast overview screen — through `approve_setup_budget` when the setup account's effective cap is 0, otherwise the §3 `amend_account_cap` step-4 raise (OC-2) |
+| O-C4 | Nano Banana per-image price unknown (`UNVERIFIED`) | **Block, don't estimate:** live dispatch refused (fail-closed) **and** the forecast/gate read BLOCKED (price unverified) until the operator supplies the measured price; the fake path is unaffected (§3) — **one exception (OG-3/OG-14): the GD5 provisional rate-card quote (§2.2 CD10, built in C3), valid only for the pilot season's initial-batch `cast_v3.generate` jobs; a re-roll or generate-next stays refused until measured receipts replace it** |
 | O-C5 | Lock-file ownership/placement for cross-system interop | Keep **ARISA's inode** as the one canonical lock (pinned in `provider_qualifications`, §5); Drama binds the same path read-only; ARISA-side adoption is coordinated with the ARISA owner (prerequisite for live jobs, outside C's offline acceptance) |
 | O-C6 | Extras: pick one of 2–4 looks, or keep a look pool? | **Decided:** generate 2–4, **pick one** look per role as its reference (master §4.4.1 lists extras looks as required human picks). **"Discarded at lock" defined:** losing candidates stay as `reference_versions` rows (excluded from lock membership); nothing is deleted or unregistered |
 | O-C7 | Fairness numbers (batch size / hold time / retry) | Defaults 8 images or 120 s per hold — **the seconds setting limits further submissions, not total hold duration; the hold spans submit-through-final-poll (PC5-2)** — `retry_after` 20 s (mirrors ARISA); config-owned, re-measured by P0 (master §10.4) |
@@ -831,7 +956,7 @@ Decisions recorded (were open in v0.1):
 | R-4.9 | §8 |
 | R-4.10 | §5 (Q8: `gemini-nano-banana-2.1` = "Nano Banana Pro"; shared quota + one process) |
 | R-4.11 | §4, §12 |
-| R-12.1 | §1.9, §8 (R-12.1 fix; C-T13) |
+| R-12.1 | §1.9, §8 (R-12.1 fix; C-T13e) |
 | R-12.2 | §6 (records + pre-render validation; QA-after is D's) |
 | R-12.3 | §3 `EXTRAS_LOOK` items (the extras pool) |
 | R-12.4 | §9 (provenance), §7 (rights), §9 SFX terms |
@@ -848,16 +973,16 @@ the neutral binding D consumes), N13 (§7), N16 (§9), N23 (§4), N30 (§1.10, �
 
 | Risk | Limit / mitigation | Owner |
 |---|---|---|
-| Lock starvation / ARISA contention on the shared Vertex process | fairness bounds (≤8 ops or ≤120 s per hold — they stop new submissions, never release protection around unfinished work), `retry_after` 20 s, recovery admission after death/ambiguous submission (§5), waits visible through `track_waits`; P0 re-measures | Operator (pacing) |
+| Lock starvation / ARISA contention on the shared Vertex process | fairness bounds (≤8 ops or ≤120 s per hold — they stop new submissions, never release protection around unfinished work), `retry_after` 20 s, Drama-local recovery admission after death/ambiguous submission (§5, OC-C2), waits visible through `track_waits`; P0 re-measures | Operator (pacing) |
 | ARISA-side lock adoption is a prerequisite for live images | offline acceptance simulates the competitor (C-T5/C-T6); live dispatch stays disabled until adoption + qualification | Operator / ARISA owner |
-| An ARISA deploy replaces the lock file (inode swap) silently breaking mutual exclusion | inode pinned in `provider_qualifications`; `fstat` on every acquisition; typed BLOCKED on mismatch; **the canonical inode is not replaced while generators may run, and the mount topology must expose replacement to acquisition checks — parent-directory bind, file-only ineligible (§5, PC-7/PC5-2); C-T6 runs on the real mount** | C3 builder |
-| Botnoi catalogue drift (API fields/shape change) | importer fixture-tested against the verified header; `last_verified` flags; the operator-CSV path is independent | C6 builder |
+| An ARISA deploy replaces the lock file (inode swap) silently breaking mutual exclusion | inode pinned in `provider_qualifications`; `fstat` on every acquisition; typed BLOCKED on mismatch; **the canonical inode is not replaced while generators may run, and the mount topology must expose replacement to acquisition checks — parent-directory bind, file-only ineligible (§5, PC-7/PC5-2); the deployment topology is a qualification check run by the live-enable checklist, and C-T6 exercises replacement offline in a temp parent (OC-10)** | C3 builder |
+| Botnoi catalogue drift (API fields/shape change) | the pilot loads the captured 2026-11-11 snapshot (fixture-tested against the verified header); `last_verified` flags; the operator-CSV path is independent; the live refresh is a post-pilot card (OC-C4) | C6 builder |
 | Tag vocalisation leakage into Pika output | pilot observation (master §4.4.4 8); tags are options only; tag-free fallback is one decision | F (observation), C (sheet options) |
 | Hostile upload bytes (the phase's only untrusted surface) | quarantine prefix in the object store, isolated ffmpeg decode, bounded limits, C-T10 | C7 builder |
-| `OPERATOR_ATTESTED` legal exposure (no licence document) | basis stored verbatim + territories WORLDWIDE; the attestation is the operator's, never implied by machine checks | Operator |
+| `OPERATOR_ATTESTED` legal exposure (no licence document) | basis stored verbatim (no territory text inside the string) + `territories = TH` as a separate field (OC-O1); the attestation is the operator's, never implied by machine checks | Operator |
 | Quarantine retention (untrusted bytes accumulate) | quarantine objects retained until `SUPERSEDED`/`REJECTED` + a bounded cleanup window (C7 note pins the number) | C7 builder |
 | Human-check burden while detectors are unqualified (O-2: likeness, OCR, branding, vocal leakage) | recorded human checks batched at the picks/CAST review; no detector plumbing before detectors exist | Operator |
-| Forecast built on `UNVERIFIED` throughput/price | panel labels "estimated"; unknown price blocks the gate rather than estimating (O-C4) | Operator (supplies measured price) |
+| Forecast built on `UNVERIFIED` throughput/price | panel labels "estimated"; unknown price blocks the gate rather than estimating (O-C4); the GD5 provisional quote unblocks only the pilot initial batch (OG-3, §2.2 CD10) | Operator (supplies measured price) |
 
 Master-level risks and their owners: master §18 (Joey licence, quota terms, throughput SLO).
 
@@ -870,7 +995,7 @@ Master-level risks and their owners: master §18 (Joey licence, quota terms, thr
 | Append-only `cast_pick_votes` (latest vote = selection) | A mutable selection column on the item | master §4.4.1: "a pick records a vote only"; a selection column loses history and races concurrent operators |
 | Derived acceptance = bulk-appended session-marked votes | A second acceptance state machine | one mechanism, two policies (§4); a second machine would drift from the vote/projection rules |
 | Zip bulk import beside single upload | Single-file upload only | ~one neutral clip per speaker across a 20–30 episode season; per-file uploads are operator-hostile (master §4.4.4 4 mandates the zip path) |
-| Adopt-if-present at insert + stamp-at-lock (split by episode kind) | Auto-adopt every episode at insert | episodes at STORY LOCK exist before any lock (verbatim auto-adopt raises `IdentityLockRequired` on every creation, `service.py:294–299`); the split keeps both paths honest (§1.9) |
+| Adopt-if-present at insert (only episodes created inside a `CAST_LOCKED` scope — the A4 path, OC-8) + stamp-at-lock (every other episode) | Auto-adopt every episode at insert | episodes at STORY LOCK exist before any lock (verbatim auto-adopt raises `IdentityLockRequired` on every creation, `service.py:294–299`); the split keeps both paths honest (§1.9) |
 | New `v3_cast_documents` table | Extending B's `v3_story_documents` | cast documents are C-guarded with a different `contract_type` allowlist; B's store is story-scoped and B-owned (mirrors B's own O-B6 rejection) |
 | Computed dependency closure over `cast_pick_items` | A persisted `cast_dependency_edges` table (v0.1's `C-3`) | both edge kinds derive from `parent_pick_id` + `pick_kind`; a second persisted graph only drifts (MAJ-6) |
 | Three queue lanes (`image`, `voice_intake`, `media`) | Four lanes (music and SFX separate) | each library is ~1 job/season with the same admission profile; separate lanes are CHECK/worker sprawl (N42) |
