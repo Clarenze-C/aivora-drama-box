@@ -694,11 +694,10 @@ class V3ProgressProjection:
         for tab in _EPISODE_TABS:
             _, _, done_at = _TAB_DONE_AT[tab]
             done = _PRODUCTION_ORDER.index(production) >= done_at
-            if done:
-                statuses.append(TabStatus.DONE)
-                continue
-            is_current = not current_seen
-            current_seen = True
+            is_current = not (done or current_seen)
+            current_seen = current_seen or not done
+            # the note §2 order, production scope fixed to this episode: tab 9's
+            # gate answers rank above its done-position (locked > done)
             if is_current and blocking:
                 statuses.append(TabStatus.BLOCKED)
             elif tab == "9" and open_final:
@@ -707,6 +706,8 @@ class V3ProgressProjection:
                 statuses.append(TabStatus.LOCKED)
             elif is_current and quota:
                 statuses.append(TabStatus.WAITING_FOR_QUOTA)
+            elif done:
+                statuses.append(TabStatus.DONE)
             else:
                 statuses.append(TabStatus.NOT_STARTED)
         return statuses
