@@ -324,3 +324,198 @@ def test_v1_job_keys_unchanged_after_cutover(db, tmp_path) -> None:
     w01 = next(s for s in default_catalog().schedules if s.schedule_id == "w01-research")
     bucket = int(now.timestamp() // w01.interval.interval.total_seconds())
     assert key == f"sched:w01-research:{bucket}:{season_id}"
+
+
+# --- the summary emission (A6b §4-§5; A-T14 e end to end; the A6a pin, OQ-5) ----------------------
+
+
+def _events(db, event_type: str) -> list[dict]:
+    with db.transaction(readonly=True) as tx:
+        return [
+            dict(r)
+            for r in tx.fetchall(
+                "SELECT payload FROM domain_events WHERE event_type = %s", (event_type,)
+            )
+        ]
+
+
+def test_summary_emitted_once_per_period_with_the_pinned_fields(db, tmp_path) -> None:
+    """One summary.daily per claimed period, exactly per the A6a pin: the common
+    fields (summary_date = the CLAIMED date, evaluated_at from the injected
+    clock, season_ids the non-cancelled V3 scope, firing_id the firing row,
+    link_path), integer-only payloads, and the closed health/buffer/slo blocks."""
+    import tests.integration.v3.test_scheduler_metrics as s5
+
+    with __import__("psycopg").connect(db.dsn) as conn:
+        season = s5._v3_season(conn)  # RELEASING by default
+    scheduler = TriggerScheduler(_summary_world(db, tmp_path), default_catalog())
+    first = scheduler.fire(now=WED_09, only={"v3-daily-summary"})
+    assert "v3-daily-summary" in first.fired
+
+    rows = _events(db, "summary.daily")
+    assert len(rows) == 1
+    payload = rows[0]["payload"]
+    assert set(payload) >= {
+        "schema_version",
+        "summary_date",
+        "evaluated_at",
+        "season_ids",
+        "firing_id",
+        "link_path",
+        "health",
+        "buffer",
+        "slo",
+    }
+    assert payload["summary_date"] == "2026-11-18", "the CLAIMED date, not execution time"
+    assert payload["season_ids"] == [str(season)], "UUIDs in canonical string form"
+    with db.transaction(readonly=True) as tx:
+        firing = tx.fetchone(
+            "SELECT id, effect_mode FROM scheduler_firings WHERE trigger_id = 'v3-daily-summary'"
+        )
+    assert payload["firing_id"] == str(firing["id"])
+    assert firing["effect_mode"] == "ATOMIC"
+    assert isinstance(payload["link_path"], str) and len(payload["link_path"]) <= 200
+    # the closed blocks with their pinned shapes
+    assert set(payload["health"]) == {
+        "last_success_age_s",
+        "interval_s",
+        "healthy",
+        "errors_24h",
+    }
+    assert payload["buffer"]["available"] is True
+    assert isinstance(payload["buffer"]["days_ahead"], int)
+    assert payload["slo"]["available"] is True
+    assert isinstance(payload["slo"]["approved_count"], int)
+    # a plain dict with no float anywhere survives the persistence guard
+    from microdrama.persistence.db import jsonb
+
+    with db.transaction() as tx:
+        tx.execute("SELECT %s::jsonb", (jsonb(payload),))
+
+    # once per period: the same day re-fires nothing
+    again = scheduler.fire(now=WED_09 + timedelta(hours=2), only={"v3-daily-summary"})
+    assert again.fired == []
+    assert len(_events(db, "summary.daily")) == 1
+
+
+def _summary_world(db, tmp_path):
+    from microdrama.config import Settings
+    from microdrama.contracts.enums import ExecutionMode
+    from microdrama.pipeline.world import build_pipeline_world
+    from microdrama.testing.fakes import FakeClock
+
+    settings = Settings(
+        execution_mode=ExecutionMode.OFFLINE_MOCK, object_store_root=tmp_path / "objects"
+    )
+    return build_pipeline_world(settings, db, clock=FakeClock(T0))
+
+
+def test_breaching_fires_both_alerts_once_nonbreaching_fires_none(db, tmp_path) -> None:
+    """A breaching scope (zero approvals, zero scheduled posts) emits buffer.low
+    and slo.below exactly once each; a healthy scope emits neither."""
+    import psycopg
+    import tests.integration.v3.test_scheduler_metrics as s5
+
+    with __import__("psycopg").connect(db.dsn) as conn:
+        s5._v3_season(conn)  # RELEASING, nothing approved, nothing scheduled
+    scheduler = TriggerScheduler(_summary_world(db, tmp_path), default_catalog())
+    # an empty-but-releasing scope is breaching on both metrics
+    scheduler.fire(now=WED_09, only={"v3-daily-summary"})
+    assert len(_events(db, "buffer.low")) == 1
+    assert len(_events(db, "slo.below")) == 1
+    low = _events(db, "buffer.low")[0]["payload"]
+    below = _events(db, "slo.below")[0]["payload"]
+    assert low["days_ahead"] == 0 and low["alert_below_days"] == 2
+    assert below["approved_count"] == 0 and below["required_numerator"] == 5
+    assert below["required_denominator"] == 4
+    # alerts once per period even on re-entry
+    scheduler.fire(now=WED_09 + timedelta(hours=1), only={"v3-daily-summary"})
+    assert len(_events(db, "buffer.low")) == 1
+    assert len(_events(db, "slo.below")) == 1
+
+    # a healthy later scope: approvals are clock-stamped at seed time (0007),
+    # so the next claim must be a date whose SLO window still contains them —
+    # two real days ahead. 3 buffer days and 9 approvals -> no alerts.
+    with psycopg.connect(db.dsn) as conn:
+        season = s5._v3_season(conn)
+        episode = s5._episode(conn, season, approved=True)
+        approval = s5._approve(conn, episode)
+        real_now = datetime.now(UTC)
+        for day in (3, 4, 5):  # ahead of the +2-day claim's local today
+            s5._post(conn, episode, approval, scheduled_utc=real_now + timedelta(days=day))
+        for _ in range(9):
+            other = s5._episode(conn, season, approved=True)
+            s5._approve(conn, other)
+    nxt = scheduler.fire(now=real_now + timedelta(days=2), only={"v3-daily-summary"})
+    assert "v3-daily-summary" in nxt.fired
+    assert len(_events(db, "buffer.low")) == 1, "healthy buffer adds no alert"
+    assert len(_events(db, "slo.below")) == 1, "healthy throughput adds no alert"
+
+
+def test_gated_scope_reports_unavailable_and_alerts_nothing(db, tmp_path) -> None:
+    """OQ-4: with no V3 season in LAUNCH_APPROVED/RELEASING the summary still
+    emits (scope non-empty) with both metrics unavailable (GATE_INACTIVE) and
+    no alert fires."""
+    import psycopg
+    import tests.integration.v3.test_scheduler_metrics as s5
+
+    with psycopg.connect(db.dsn) as conn:
+        s5._v3_season(conn, release_state="CALENDAR_PROPOSED")
+    scheduler = TriggerScheduler(_summary_world(db, tmp_path), default_catalog())
+    report = scheduler.fire(now=WED_09, only={"v3-daily-summary"})
+    assert "v3-daily-summary" in report.fired
+    payload = _events(db, "summary.daily")[0]["payload"]
+    assert payload["buffer"]["available"] is False
+    assert payload["buffer"]["reason"] == "GATE_INACTIVE"
+    assert payload["buffer"]["days_ahead"] is None
+    assert payload["slo"]["available"] is False
+    assert payload["slo"]["reason"] == "GATE_INACTIVE"
+    assert payload["slo"]["approved_count"] is None
+    assert _events(db, "buffer.low") == []
+    assert _events(db, "slo.below") == []
+
+
+def test_empty_reporting_scope_emits_nothing(db, tmp_path) -> None:
+    """No non-cancelled V3 season: the pin's season_ids >= 1 cannot be met, so
+    the period claims without emitting (recorded interpretation)."""
+    scheduler = TriggerScheduler(_summary_world(db, tmp_path), default_catalog())
+    report = scheduler.fire(now=WED_09, only={"v3-daily-summary"})
+    assert report.actions["v3-summary"] == {"emitted": False, "scope": 0}
+    assert _events(db, "summary.daily") == []
+    with db.transaction(readonly=True) as tx:
+        claimed = tx.fetchval(
+            "SELECT count(*) FROM scheduler_firings WHERE trigger_id = 'v3-daily-summary'"
+        )
+    assert claimed == 1, "the period identity is still durable"
+
+
+def test_emission_is_atomic_with_the_claim(db, tmp_path, monkeypatch) -> None:
+    """S7: a failing append rolls the whole firing back — no event, no firing
+    row, nothing partial."""
+    import tests.integration.v3.test_scheduler_metrics as s5
+
+    import microdrama.core.events as events_module
+
+    with __import__("psycopg").connect(db.dsn) as conn:
+        s5._v3_season(conn)
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("append failed mid-emission")
+
+    monkeypatch.setattr(events_module, "append_event", boom)
+    scheduler = TriggerScheduler(_summary_world(db, tmp_path), default_catalog())
+    report = scheduler.fire(now=WED_09, only={"v3-daily-summary"})
+    assert any("v3-daily-summary" in e for e in report.errors)
+    monkeypatch.undo()
+    with db.transaction(readonly=True) as tx:
+        events = tx.fetchval(
+            "SELECT count(*) FROM domain_events WHERE event_type = 'summary.daily'"
+        )
+        firing = tx.fetchval(
+            "SELECT count(*) FROM scheduler_firings WHERE trigger_id = 'v3-daily-summary'"
+        )
+    assert events == 0 and firing == 0, "rollback leaves neither the event nor the claim"
+    # the retry (append healthy again) emits cleanly
+    report = scheduler.fire(now=WED_09 + timedelta(seconds=1), only={"v3-daily-summary"})
+    assert "v3-daily-summary" in report.fired
+    assert len(_events(db, "summary.daily")) == 1

@@ -31,7 +31,8 @@ import os
 import platform
 import re
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from datetime import date as _date_mod
 from typing import Any
 from uuid import uuid4
 
@@ -249,7 +250,9 @@ class TriggerScheduler:
 
     # --- firing claims and effects (§4) -------------------------------------------------------
 
-    def _fire_atomic(self, trigger_id: str, raw: str, tick_id, instant: datetime, effects) -> bool:
+    def _fire_atomic(
+        self, trigger_id: str, raw: str, tick_id, instant: datetime, effects, firing_id=None
+    ) -> bool:
         """Claim the period and run ``effects(tx)`` in ONE transaction (§4's
         ATOMIC mode, §8 #3): the claim insert comes first, so a failing effect
         rolls the claim back with it — no firing row, no partial jobs. A claim
@@ -260,7 +263,7 @@ class TriggerScheduler:
                 "period_start, fired_at, tick_id, effect_mode) VALUES (%s, %s, %s, %s, %s, "
                 "%s, %s, %s) ON CONFLICT (trigger_id, period_key) DO NOTHING RETURNING id",
                 (
-                    uuid4(),
+                    firing_id or uuid4(),
                     trigger_id,
                     self._trigger_kind_for(trigger_id),
                     raw,
@@ -1521,17 +1524,152 @@ class TriggerScheduler:
         return True
 
     def _v3_daily_summary(self, tick_id, raw: str, instant: datetime, report: FireReport) -> bool:
-        """The 09:00 Bangkok daily summary (A6b §4-§5; A-T14 e).
-
-        P7 replaces this interim body with the real emission: one firing
-        transaction claiming the period and appending ``summary.daily`` (plus
-        ``buffer.low`` / ``slo.below`` while breaching) on the same caller
-        transaction, per the A6a payload pin (OQ-5). Until the pin is recorded,
-        the trigger only claims its period so the calendar identity is durable.
+        """The 09:00 Bangkok daily summary (A6b §4-§5; A-T14 e): ONE ATOMIC
+        firing transaction — the claim first, then ``summary.daily`` (plus
+        ``buffer.low`` / ``slo.below`` only while breaching) appended on the
+        same caller transaction, so the emission is atomic with the period
+        identity. At most one of each per period (the claim guarantees it).
+        Payloads are built exactly per the A6a pin (OQ-5, recorded in the build
+        report); every measured window is bounded by the CLAIMED date, never by
+        execution time. An empty reporting scope (no non-cancelled V3 season)
+        cannot satisfy the pin's ``season_ids ≥ 1`` and emits nothing.
         """
-        report.actions["v3-summary"] = {"emission": "pending the A6a pin (OQ-5)"}
-        # P4 interim claim; P7 replaces the whole body with the ATOMIC emission.
-        return self._claim_only("v3-daily-summary", raw, tick_id, instant)
+        from microdrama.core.events import append_event
+        from microdrama.scheduling import metrics
+        from microdrama.scheduling.registry import CalendarTrigger
+
+        schedule = self._schedule_by_id("v3-daily-summary")
+        trigger = schedule.interval
+        assert isinstance(trigger, CalendarTrigger)
+        claimed = _date_mod.fromisoformat(raw)
+
+        # --- reads (readonly, outside the emission transaction) -----------------------
+        with self.world.db.transaction(readonly=True) as tx:
+            season_ids = metrics.reporting_season_ids(tx)
+            if not season_ids:
+                # nothing to summarise (the pin requires season_ids >= 1)
+                report.actions["v3-summary"] = {"emitted": False, "scope": 0}
+                return self._fire_atomic("v3-daily-summary", raw, tick_id, instant, lambda tx: None)
+            buffer_gate = metrics.gate_active(tx, states=metrics.BUFFER_GATE_STATES)
+            slo_gate = metrics.gate_active(tx, states=metrics.SLO_GATE_STATES)
+            local_today = instant.astimezone(
+                __import__("zoneinfo", fromlist=["ZoneInfo"]).ZoneInfo(trigger.tz)
+            ).date()
+            days_ahead = (
+                metrics.buffer_days_ahead(tx, local_today=local_today) if buffer_gate else None
+            )
+            window_start, window_end = metrics.summary_date_window(claimed)
+            approved_count = (
+                metrics.slo_approved_count(tx, window_start=window_start, window_end=window_end)
+                if slo_gate
+                else None
+            )
+            catchup_start = window_end - timedelta(days=metrics.CATCHUP_WINDOW_DAYS)
+            catchup = (
+                metrics.catchup_count(tx, window_start=catchup_start, window_end=window_end)
+                if slo_gate
+                else 0
+            )
+            health_block = metrics.health(tx, now=instant, interval_s=60)
+            firing_id = uuid4()
+
+        def _common() -> dict[str, Any]:
+            return {
+                "schema_version": "1.0",
+                "summary_date": claimed.isoformat(),
+                "evaluated_at": instant,
+                "season_ids": season_ids,
+                "firing_id": firing_id,
+                "link_path": f"/summary/{claimed.isoformat()}",
+            }
+
+        summary_payload = {
+            **_common(),
+            "health": {
+                "last_success_age_s": health_block["last_success_age_s"],
+                "interval_s": health_block["interval_s"],
+                "healthy": health_block["healthy"],
+                "errors_24h": health_block["errors_24h"],
+            },
+            "buffer": {
+                "available": buffer_gate,
+                "days_ahead": days_ahead,
+                "target_days": metrics.BUFFER_TARGET_DAYS,
+                "alert_below_days": metrics.BUFFER_ALERT_BELOW_DAYS,
+                "reason": None if buffer_gate else "GATE_INACTIVE",
+            },
+            "slo": {
+                "available": slo_gate,
+                "approved_count": approved_count,
+                "window_days": metrics.SLO_WINDOW_DAYS,
+                "required_numerator": metrics.SLO_REQUIRED_NUMERATOR,
+                "required_denominator": metrics.SLO_REQUIRED_DENOMINATOR,
+                "catchup_count": catchup if slo_gate else 0,
+                "catchup_window_days": metrics.CATCHUP_WINDOW_DAYS,
+                "reason": None if slo_gate else "GATE_INACTIVE",
+            },
+        }
+        alerts: list[tuple[str, dict[str, Any]]] = []
+        if buffer_gate and metrics.buffer_low(days_ahead):
+            alerts.append(
+                (
+                    "buffer.low",
+                    {
+                        **_common(),
+                        "days_ahead": days_ahead,
+                        "target_days": metrics.BUFFER_TARGET_DAYS,
+                        "alert_below_days": metrics.BUFFER_ALERT_BELOW_DAYS,
+                    },
+                )
+            )
+        if slo_gate and metrics.slo_below(approved_count):
+            alerts.append(
+                (
+                    "slo.below",
+                    {
+                        **_common(),
+                        "approved_count": approved_count,
+                        "window_days": metrics.SLO_WINDOW_DAYS,
+                        "required_numerator": metrics.SLO_REQUIRED_NUMERATOR,
+                        "required_denominator": metrics.SLO_REQUIRED_DENOMINATOR,
+                        "catchup_count": catchup,
+                        "catchup_window_days": metrics.CATCHUP_WINDOW_DAYS,
+                    },
+                )
+            )
+
+        # --- the emission: one transaction, claim first, events on the caller tx -----
+        def effects(tx) -> None:
+            aggregate_id = uuid4()  # one summary aggregate per firing
+            append_event(
+                tx,
+                aggregate_type="v3_summary",
+                aggregate_id=aggregate_id,
+                event_type="summary.daily",
+                payload=summary_payload,
+                correlation_id=firing_id,
+                occurred_at=instant,
+            )
+            for event_type, payload in alerts:
+                append_event(
+                    tx,
+                    aggregate_type="v3_summary",
+                    aggregate_id=aggregate_id,
+                    event_type=event_type,
+                    payload=payload,
+                    correlation_id=firing_id,
+                    occurred_at=instant,
+                )
+
+        fired = self._fire_atomic(
+            "v3-daily-summary", raw, tick_id, instant, effects, firing_id=firing_id
+        )
+        if fired:
+            report.actions["v3-summary"] = {
+                "emitted": True,
+                "alerts": [name for name, _ in alerts],
+            }
+        return fired
 
 
 __all__ = ["FireReport", "SCHEDULER_LOCK_KEY", "TriggerScheduler", "load_watermarks"]
