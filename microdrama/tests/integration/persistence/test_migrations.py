@@ -125,6 +125,10 @@ EXPECTED_TABLES = {
     # A4 (0036)
     "amendments",
     "approval_supersessions",
+    # A6b (0050)
+    "scheduler_ticks",
+    "scheduler_firings",
+    "scheduler_effect_intents",
 }
 
 
@@ -193,6 +197,7 @@ def test_v2_contract_document_migration_and_json_readback(pg_server_dsn: str) ->
         "0034",
         "0035",
         "0036",
+        "0050",
     ]
     with psycopg.connect(dsn) as conn:
         assert conn.execute("SELECT to_regclass('approved_slot_metadata')").fetchone()[0]
@@ -280,6 +285,7 @@ def test_season_story_ledger_migration_preserves_existing_document(pg_server_dsn
         "0034",
         "0035",
         "0036",
+        "0050",
     ]
     ledger = v2_season_story_ledger()
     ledger_body = ledger.model_dump(mode="json")
@@ -355,6 +361,7 @@ def test_pre_0019_backup_restore_recovers_checkpoint(pg_server_dsn: str, tmp_pat
         "0034",
         "0035",
         "0036",
+        "0050",
     ]
     restored_dsn = _fresh_db(pg_server_dsn)
     subprocess.run(
@@ -498,7 +505,7 @@ def test_a_t16_populated_0027_upgrade_to_head(pg_server_dsn: str) -> None:
             jobs_before = tx.fetchall("SELECT * FROM jobs ORDER BY id")
 
         applied = migrate(dsn)
-        assert applied == ["0028", "0029", "0030", "0031", "0032", "0033", "0034", "0035", "0036"]
+        assert applied == ["0028", "0029", "0030", "0031", "0032", "0033", "0034", "0035", "0036", "0050"]
 
         with db.transaction(readonly=True) as tx:
             # every existing row compared and unchanged in its pre-existing columns
@@ -659,7 +666,7 @@ def test_a2_0032_upgrade_on_populated_v1(pg_server_dsn: str) -> None:
                 tx.fetchone("SELECT * FROM budget_accounts WHERE id = %s", (account_id,))
             )
 
-        assert migrate(dsn) == ["0032", "0033", "0034", "0035", "0036"]
+        assert migrate(dsn) == ["0032", "0033", "0034", "0035", "0036", "0050"]
 
         with db.transaction(readonly=True) as tx:
             account_after = dict(
@@ -842,7 +849,7 @@ def test_a2_0033_mutex_steps_and_step_attribution(pg_server_dsn: str) -> None:
                 (charge_id, account_id, reservation_id, uuid.uuid4(), jsonb({"kind": "ACCRUAL"})),
             )
 
-        assert migrate(dsn) == ["0033", "0034", "0035", "0036"]
+        assert migrate(dsn) == ["0033", "0034", "0035", "0036", "0050"]
 
         with db.transaction(readonly=True) as tx:
             assert (
@@ -1042,7 +1049,7 @@ def test_a2_0034_cap_amendments_and_runtime_role(pg_server_dsn: str, runtime_log
                 (account_id, season_id, episode_id),
             )
 
-        assert migrate(dsn) == ["0034", "0035", "0036"]
+        assert migrate(dsn) == ["0034", "0035", "0036", "0050"]
 
         with db.transaction(readonly=True) as tx:
             assert all(state == "APPLIED" for _, _, state in status(dsn))
@@ -1219,7 +1226,7 @@ def test_a3_0035_fence_input_and_stale_artifacts_upgrade(pg_server_dsn: str) -> 
         with db.transaction(readonly=True) as tx:
             jobs_before = [dict(r) for r in tx.fetchall("SELECT * FROM jobs ORDER BY id")]
 
-        assert migrate(dsn) == ["0035", "0036"]
+        assert migrate(dsn) == ["0035", "0036", "0050"]
 
         with db.transaction(readonly=True) as tx:
             jobs_after = [dict(r) for r in tx.fetchall("SELECT * FROM jobs ORDER BY id")]
@@ -1478,7 +1485,7 @@ def test_a4_0036_amendments_and_supersessions_upgrade(pg_server_dsn: str) -> Non
                 for t in ("seasons", "episodes", "approval_events", "jobs")
             }
 
-        assert migrate(dsn) == ["0036"]
+        assert migrate(dsn) == ["0036", "0050"]
 
         with db.transaction(readonly=True) as tx:
             after = {
@@ -1602,5 +1609,202 @@ def test_a4_0036_amendments_and_supersessions_upgrade(pg_server_dsn: str) -> Non
                 with pytest.raises(psycopg.Error):
                     with conn.transaction():
                         conn.execute(f"TRUNCATE {table}")  # noqa: S608
+
+    assert EXPECTED_TABLES <= _tables(dsn)
+
+
+# --- A6b (0050): the durable scheduler period tables (A-T16 A6b part; note §1-§2) ------------------
+
+
+def test_a6b_0050_scheduler_tables_upgrade(pg_server_dsn: str) -> None:
+    """A-T16 (A6b part): 0050 applies on a populated phase-A-head (0036) database.
+
+    Every existing row survives compared, applied 0001-0036 checksums are unchanged
+    (the migrator refuses changed applied files, so applying proves them), the three
+    scheduler tables land empty with the full guard set (identity-immutable,
+    append-only, TRUNCATE, integer numbers), and the CHECK matrix holds: the raw
+    period token takes both shapes (a bucket integer and a local date), the
+    `'CUTOVER'` effect_mode and the RETRYABLE/TERMINAL failure_kind vocabularies are
+    enforced, and the partial PENDING index exists.
+    """
+    from microdrama.testing.seed import seed_episode, seed_owner, seed_season
+
+    dsn = _fresh_db(pg_server_dsn)
+    assert migrate(dsn, target="0036")[-1] == "0036"
+    with Database(dsn) as db:
+        with db.transaction() as tx:
+            owner = seed_owner(tx)
+            season_id = seed_season(tx, owner_id=owner, state="SEASON_APPROVED")
+            seed_episode(tx, season_id, state="AWAITING_FINAL_REVIEW")
+        with db.transaction(readonly=True) as tx:
+            before = {
+                t: [dict(r) for r in tx.fetchall(f"SELECT * FROM {t} ORDER BY 1")]  # noqa: S608
+                for t in ("seasons", "episodes", "approval_events", "jobs")
+            }
+
+    assert migrate(dsn) == ["0050"]
+
+    with Database(dsn) as db:
+        with db.transaction(readonly=True) as tx:
+            after = {
+                t: [dict(r) for r in tx.fetchall(f"SELECT * FROM {t} ORDER BY 1")]  # noqa: S608
+                for t in ("seasons", "episodes", "approval_events", "jobs")
+            }
+            assert after == before
+            for table in ("scheduler_ticks", "scheduler_firings", "scheduler_effect_intents"):
+                assert tx.fetchval(f"SELECT count(*) FROM {table}") == 0  # noqa: S608
+        assert all(state == "APPLIED" for _, _, state in status(dsn))
+        assert EXPECTED_TABLES <= _tables(dsn)
+
+    tick = uuid.uuid4()
+    with psycopg.connect(dsn) as conn:
+        # a legal tick row (the mutable columns status/finished_at/fired/errors/report
+        # exist for the tick close; identity columns come next)
+        conn.execute(
+            "INSERT INTO scheduler_ticks (id, started_at, host, pid, status) "
+            "VALUES (%s, now(), 'host-1', 4242, 'SUCCEEDED')",
+            (tick,),
+        )
+        # the CUTOVER provenance row: interval bucket token + verbatim fired_at
+        conn.execute(
+            "INSERT INTO scheduler_firings (id, trigger_id, trigger_kind, period_key, "
+            "period_start, fired_at, tick_id, effect_mode) VALUES "
+            "(%s, 'w03-episode-cadence', 'interval', '12345', now(), now(), %s, 'CUTOVER')",
+            (uuid.uuid4(), tick),
+        )
+        # the calendar token is a local date
+        conn.execute(
+            "INSERT INTO scheduler_firings (id, trigger_id, trigger_kind, period_key, "
+            "period_start, fired_at, tick_id, effect_mode) VALUES "
+            "(%s, 'v3-daily-summary', 'calendar', '2026-11-18', now(), now(), %s, 'ATOMIC')",
+            (uuid.uuid4(), tick),
+        )
+        # a FAILED/RETRYABLE intent (the recovery pass's input)
+        conn.execute(
+            "INSERT INTO scheduler_effect_intents (id, trigger_id, period_key, effect, "
+            "state, failure_kind, started_at, tick_id) VALUES "
+            "(%s, 'w12-gpu-janitor', '12346', 'gpu_janitor_sweep', 'FAILED', 'RETRYABLE', "
+            "now(), %s)",
+            (uuid.uuid4(), tick),
+        )
+
+        # --- CHECK vocabularies --------------------------------------------------------
+        for kind in ("hourly", "weekly"):
+            with pytest.raises(psycopg.errors.CheckViolation):
+                with conn.transaction():
+                    conn.execute(
+                        "INSERT INTO scheduler_firings (id, trigger_id, trigger_kind, period_key, "
+                        "period_start, fired_at, tick_id, effect_mode) VALUES "
+                        "(%s, 'x-checks', %s, '1', now(), now(), %s, 'ATOMIC')",
+                        (uuid.uuid4(), kind, tick),
+                    )
+        for n, mode in enumerate(("ATOMIC", "INTENTS", "CUTOVER"), start=101):
+            conn.execute(
+                "INSERT INTO scheduler_firings (id, trigger_id, trigger_kind, period_key, "
+                "period_start, fired_at, tick_id, effect_mode) VALUES "
+                "(%s, 'x-modes', 'interval', %s, now(), now(), %s, %s)",
+                (uuid.uuid4(), str(n), tick, mode),
+            )
+        with pytest.raises(psycopg.errors.CheckViolation):
+            with conn.transaction():
+                conn.execute(
+                    "INSERT INTO scheduler_firings (id, trigger_id, trigger_kind, period_key, "
+                    "period_start, fired_at, tick_id, effect_mode) VALUES "
+                    "(%s, 'x-modes', 'interval', '999', now(), now(), %s, 'BEST_EFFORT')",
+                    (uuid.uuid4(), tick),
+                )
+        # the raw period token grammar: the CHECK is a shape check (a real date or an
+        # integer), not calendar validation — the Python writer derives real dates
+        for bad_key in ("sched:w03:123", "x1", "", "2026-11-18T09", "1a2b"):
+            with pytest.raises(psycopg.errors.CheckViolation):
+                with conn.transaction():
+                    conn.execute(
+                        "INSERT INTO scheduler_firings (id, trigger_id, trigger_kind, period_key, "
+                        "period_start, fired_at, tick_id, effect_mode) VALUES "
+                        "(%s, 'x-keys', 'interval', %s, now(), now(), %s, 'ATOMIC')",
+                        (uuid.uuid4(), bad_key, tick),
+                    )
+        with pytest.raises(psycopg.errors.CheckViolation):
+            with conn.transaction():
+                conn.execute(
+                    "INSERT INTO scheduler_effect_intents (id, trigger_id, period_key, effect, "
+                    "state, started_at, tick_id) VALUES "
+                    "(%s, 'x-states', '1', 'x_effect', 'PENDINGLY', now(), %s)",
+                    (uuid.uuid4(), tick),
+                )
+        # failure_kind is only vocabulary-checked when present, and only those two kinds
+        with pytest.raises(psycopg.errors.CheckViolation):
+            with conn.transaction():
+                conn.execute(
+                    "INSERT INTO scheduler_effect_intents (id, trigger_id, period_key, effect, "
+                    "state, failure_kind, started_at, tick_id) VALUES "
+                    "(%s, 'x-kinds', '1', 'x_effect', 'FAILED', 'SOMETIMES', now(), %s)",
+                    (uuid.uuid4(), tick),
+                )
+        # the (trigger, period) firing identity is unique: the claim rule's backstop
+        with pytest.raises(psycopg.errors.UniqueViolation):
+            with conn.transaction():
+                conn.execute(
+                    "INSERT INTO scheduler_firings (id, trigger_id, trigger_kind, period_key, "
+                    "period_start, fired_at, tick_id, effect_mode) VALUES "
+                    "(%s, 'v3-daily-summary', 'calendar', '2026-11-18', now(), now(), %s, 'ATOMIC')",
+                    (uuid.uuid4(), tick),
+                )
+        with pytest.raises(psycopg.errors.UniqueViolation):
+            with conn.transaction():
+                conn.execute(
+                    "INSERT INTO scheduler_effect_intents (id, trigger_id, period_key, effect, "
+                    "state, started_at, tick_id) VALUES "
+                    "(%s, 'w12-gpu-janitor', '12346', 'gpu_janitor_sweep', 'PENDING', now(), %s)",
+                    (uuid.uuid4(), tick),
+                )
+
+        # --- guards: identity immutability, append-only, TRUNCATE, integer numbers ----
+        # identity columns refuse UPDATE; the tick's mutable close columns stay writable
+        with pytest.raises(psycopg.Error):
+            with conn.transaction():
+                conn.execute("UPDATE scheduler_ticks SET host = 'other-host'")
+        with pytest.raises(psycopg.Error):
+            with conn.transaction():
+                conn.execute("UPDATE scheduler_ticks SET pid = 1")
+        conn.execute("UPDATE scheduler_ticks SET finished_at = now(), status = 'FAILED'")
+        with pytest.raises(psycopg.Error):
+            with conn.transaction():
+                conn.execute("UPDATE scheduler_firings SET fired_at = now() + interval '1 hour'")
+        with pytest.raises(psycopg.Error):
+            with conn.transaction():
+                conn.execute("UPDATE scheduler_effect_intents SET trigger_id = 'x-other'")
+        # intent state IS the mutable part (PENDING -> COMPLETED)
+        conn.execute(
+            "UPDATE scheduler_effect_intents SET state = 'COMPLETED', failure_kind = NULL, "
+            "finished_at = now()"
+        )
+        for table in ("scheduler_ticks", "scheduler_firings", "scheduler_effect_intents"):
+            with pytest.raises(psycopg.Error):
+                with conn.transaction():
+                    conn.execute(f"DELETE FROM {table}")  # noqa: S608
+            with pytest.raises(psycopg.Error):
+                with conn.transaction():
+                    conn.execute(f"TRUNCATE {table}")  # noqa: S608
+        # non-integer numbers anywhere in a row are refused (jsonb arms shown)
+        with pytest.raises(psycopg.errors.CheckViolation):
+            with conn.transaction():
+                conn.execute("UPDATE scheduler_ticks SET fired = '[1.5]'::jsonb")
+        with pytest.raises(psycopg.errors.CheckViolation):
+            with conn.transaction():
+                conn.execute(
+                    "INSERT INTO scheduler_effect_intents (id, trigger_id, period_key, effect, "
+                    "state, started_at, tick_id, summary) VALUES "
+                    "(%s, 'x-float', '1', 'x_effect', 'PENDING', now(), %s, "
+                    "'{\"micro_usd\": 1.5}'::jsonb)",
+                    (uuid.uuid4(), tick),
+                )
+
+        # the partial PENDING index exists (the recovery pass's scan)
+        indexed = conn.execute(
+            "SELECT count(*) FROM pg_indexes WHERE indexname = "
+            "'scheduler_effect_intents_pending'"
+        ).fetchone()[0]
+        assert indexed == 1
 
     assert EXPECTED_TABLES <= _tables(dsn)
