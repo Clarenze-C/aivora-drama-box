@@ -62,6 +62,19 @@ class Settings(BaseModel):
 
     episode_cap_micro_usd: int = Field(default=10_000_000, ge=0, strict=True)
 
+    # --- A6a (spec §8.2–8.5): the Dramabox Bot sender's configuration ------------------------
+    # The fake transport is the default everywhere; the live Telegram transport
+    # needs the public-effect switch (never available in OFFLINE_MOCK).
+    notification_transport: Literal["fake", "telegram"] = "fake"
+    notification_token_path: Path = Path("/root/.secrets/drama-box/dramabox-bot.token")
+    notification_chat_id_path: Path = Path("/root/.secrets/drama-box/dramabox-bot.chat_id")
+    notification_deep_link_base: str = "https://dramabox.aivora.agency"
+    notification_send_timeout_s: int = Field(default=10, ge=1, strict=True)
+    notification_max_attempts: int = Field(default=8, ge=1, strict=True)
+    notification_ambiguous_retry_delay_s: int = Field(default=60, ge=0, strict=True)
+    notification_claim_visibility_s: int = Field(default=60, ge=1, strict=True)
+    notification_tick_interval_s: float = Field(default=30.0, gt=0, strict=True)
+
     @model_validator(mode="after")
     def _effects_bounded_by_mode(self) -> Settings:
         allowed = _MODE_ALLOWS[self.execution_mode]
@@ -73,6 +86,20 @@ class Settings(BaseModel):
         if self.episode_cap_micro_usd > 10_000_000:
             raise ValueError(
                 "episode cap may not exceed the confirmed US$10 (10,000,000 micro-USD)"
+            )
+        if self.notification_transport == "telegram" and not self.effect_allowed(
+            EffectKind.PUBLIC_ACTION
+        ):
+            # A0D's validator precedent: refuse at construction, by name — a live
+            # send is a public effect and OFFLINE_MOCK never allows it
+            raise ValueError(
+                "notification_transport='telegram' requires public_actions_enabled in an "
+                "execution mode that allows PUBLIC_ACTION (a live send is a public effect)"
+            )
+        if self.notification_claim_visibility_s <= self.notification_send_timeout_s:
+            raise ValueError(
+                "notification_claim_visibility_s must exceed notification_send_timeout_s "
+                "(recovery must never steal an attempt from a live sender)"
             )
         return self
 
@@ -114,4 +141,24 @@ class Settings(BaseModel):
         for key in ("DATABASE_URL", "REDIS_URL", "OBJECT_STORE_ROOT", "SESSION_SECRET_REF"):
             if (value := env.get(ENV_PREFIX + key)) is not None:
                 values[key.lower()] = value
+        # A6a: the sender's knobs (FILE credential paths, never secret values in env)
+        values["notification_transport"] = env.get(ENV_PREFIX + "NOTIFICATION_TRANSPORT", "fake")
+        for key in (
+            "NOTIFICATION_TOKEN_PATH",
+            "NOTIFICATION_CHAT_ID_PATH",
+            "NOTIFICATION_DEEP_LINK_BASE",
+        ):
+            if (value := env.get(ENV_PREFIX + key)) is not None:
+                values[key.lower()] = value
+        for key in (
+            "NOTIFICATION_SEND_TIMEOUT_S",
+            "NOTIFICATION_MAX_ATTEMPTS",
+            "NOTIFICATION_AMBIGUOUS_RETRY_DELAY_S",
+            "NOTIFICATION_CLAIM_VISIBILITY_S",
+            "NOTIFICATION_TICK_INTERVAL_S",
+        ):
+            raw = env.get(ENV_PREFIX + key)
+            if raw is None:
+                continue
+            values[key.lower()] = float(raw) if key.endswith("_INTERVAL_S") else int(raw)
         return cls.model_validate(values)
