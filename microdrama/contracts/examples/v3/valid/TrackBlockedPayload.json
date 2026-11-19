@@ -1,0 +1,11 @@
+{
+  "blocked_at": "2026-11-19T02:00:00Z",
+  "blocked_kind": "OVERRUN",
+  "detail": "a provider overcharge blocked further paid work in this scope",
+  "episode_id": "4bf974d9-e535-5031-8e5b-b1e7d75d88cf",
+  "extension_id": null,
+  "job_id": "1cc8d22d-60a2-51f8-ba64-4d3361d23fcb",
+  "schema_version": "1.0",
+  "season_id": "fb40e0a9-8723-547c-b6ef-13987b795012",
+  "track": "production"
+}

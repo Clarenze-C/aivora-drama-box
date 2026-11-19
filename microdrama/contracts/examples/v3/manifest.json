@@ -11,11 +11,83 @@
     "model": "AmendmentImpact",
     "reason": "a closure always marks at least the amended scope"
   },
+  "examples/v3/invalid/BudgetThresholdPayload__threshold_out_of_range.json": {
+    "expect": "invalid",
+    "json_schema_rejects": true,
+    "model": "BudgetThresholdPayload",
+    "reason": "a threshold is an integer percentage 1..100"
+  },
+  "examples/v3/invalid/BufferLowPayload__impossible_calendar_date.json": {
+    "expect": "invalid",
+    "json_schema_rejects": true,
+    "model": "BufferLowPayload",
+    "reason": "the claimed summary date is a real ISO calendar date"
+  },
+  "examples/v3/invalid/GateWaitingPayload__missing_activation.json": {
+    "expect": "invalid",
+    "json_schema_rejects": true,
+    "model": "GateWaitingPayload",
+    "reason": "a waiting gate names the exact activation it opened"
+  },
+  "examples/v3/invalid/LlmRouteEdgePayload__probe_without_read_at.json": {
+    "expect": "invalid",
+    "json_schema_rejects": true,
+    "model": "LlmRouteEdgePayload",
+    "reason": "the probe carries its read timestamp"
+  },
+  "examples/v3/invalid/PicksWaitingPayload__foreign_need.json": {
+    "expect": "invalid",
+    "json_schema_rejects": true,
+    "model": "PicksWaitingPayload",
+    "reason": "the need vocabulary is picks or voice_uploads"
+  },
+  "examples/v3/invalid/ReleaseFailedPayload__empty_reason.json": {
+    "expect": "invalid",
+    "json_schema_rejects": true,
+    "model": "ReleaseFailedPayload",
+    "reason": "a failure carries its reason"
+  },
+  "examples/v3/invalid/ReleasePartialPayload__overlapping_platforms.json": {
+    "expect": "invalid",
+    "json_schema_rejects": true,
+    "model": "ReleasePartialPayload",
+    "reason": "partial means disjoint succeeded and failed sides"
+  },
+  "examples/v3/invalid/ReleasePublishedPayload__no_platforms.json": {
+    "expect": "invalid",
+    "json_schema_rejects": true,
+    "model": "ReleasePublishedPayload",
+    "reason": "a published release names at least one platform"
+  },
+  "examples/v3/invalid/ReviewReadyPayload__no_episode.json": {
+    "expect": "invalid",
+    "json_schema_rejects": true,
+    "model": "ReviewReadyPayload",
+    "reason": "review readiness is episode-scoped"
+  },
   "examples/v3/invalid/SeasonRevisionNote__empty_note_key.json": {
     "expect": "invalid",
     "json_schema_rejects": true,
     "model": "SeasonRevisionNote",
     "reason": "a note key is never empty"
+  },
+  "examples/v3/invalid/SloBelowPayload__boundary_not_breached.json": {
+    "expect": "invalid",
+    "json_schema_rejects": true,
+    "model": "SloBelowPayload",
+    "reason": "slo.below fires only when the cross-multiplied boundary is breached"
+  },
+  "examples/v3/invalid/SummaryDailyPayload__unavailable_with_value.json": {
+    "expect": "invalid",
+    "json_schema_rejects": true,
+    "model": "SummaryDailyPayload",
+    "reason": "an unavailable metric carries its reason, never its value"
+  },
+  "examples/v3/invalid/TrackBlockedPayload__foreign_track.json": {
+    "expect": "invalid",
+    "json_schema_rejects": true,
+    "model": "TrackBlockedPayload",
+    "reason": "the track vocabulary is planning/production/release"
   },
   "examples/v3/invalid/TrackCancelledPayload__empty_reason.json": {
     "expect": "invalid",
@@ -28,6 +100,24 @@
     "json_schema_rejects": true,
     "model": "TrackRewoundPayload",
     "reason": "the fence after a rewind is never negative"
+  },
+  "examples/v3/invalid/TrackWaitStartedPayload__job_cause_in_route_variant.json": {
+    "expect": "invalid",
+    "json_schema_rejects": true,
+    "model": "TrackWaitStartedPayload",
+    "reason": "the route variant's cause is QUOTA_UNREADABLE or PACE_WEEK"
+  },
+  "examples/v3/invalid/TrackWaitStartedPayload__job_shape_missing_track.json": {
+    "expect": "invalid",
+    "json_schema_rejects": true,
+    "model": "TrackWaitStartedPayload",
+    "reason": "the per-job shape names its season and track"
+  },
+  "examples/v3/invalid/TrackWaitStartedPayload__route_with_season.json": {
+    "expect": "invalid",
+    "json_schema_rejects": true,
+    "model": "TrackWaitStartedPayload",
+    "reason": "the route variant names the route only"
   },
   "examples/v3/invalid/V3AmendmentConfirmCommand__short_impact_hash.json": {
     "expect": "invalid",
@@ -93,10 +183,70 @@
     "expect": "valid",
     "model": "AmendmentImpact"
   },
+  "examples/v3/valid/BudgetThresholdPayload.json": {
+    "canonical_sha256": "09971d811d3295a192ea2b9c1394c3e26782505847daed6c0fd88fc45d8d1ac7",
+    "expect": "valid",
+    "model": "BudgetThresholdPayload"
+  },
+  "examples/v3/valid/BufferLowPayload.json": {
+    "canonical_sha256": "559de0cda4e5fc52051d88852ff6b0e2510eb930738a93d91abce4747451c267",
+    "expect": "valid",
+    "model": "BufferLowPayload"
+  },
+  "examples/v3/valid/GateWaitingPayload.json": {
+    "canonical_sha256": "b2f7fe467e387d81bd9ea862032fde09d84ba04149dc37123a8efdc233fee772",
+    "expect": "valid",
+    "model": "GateWaitingPayload"
+  },
+  "examples/v3/valid/LlmRouteEdgePayload.json": {
+    "canonical_sha256": "9d5c348d8f298aabad3f814507e1b702e6927f0eb310582f3832fa274e46f54a",
+    "expect": "valid",
+    "model": "LlmRouteEdgePayload"
+  },
+  "examples/v3/valid/PicksWaitingPayload.json": {
+    "canonical_sha256": "9ccd876a9eeccbcfd99184493f4a989259481fcfa07eaef6a88e80b65d5fe9b2",
+    "expect": "valid",
+    "model": "PicksWaitingPayload"
+  },
+  "examples/v3/valid/ReleaseFailedPayload.json": {
+    "canonical_sha256": "560d2f4c107b642cac75fc1532d5bb21cfdf14d0a20408e05cb5aa03997db252",
+    "expect": "valid",
+    "model": "ReleaseFailedPayload"
+  },
+  "examples/v3/valid/ReleasePartialPayload.json": {
+    "canonical_sha256": "f419c51821dc66cfc83ce7c23dcc56031588fc46c2234c7a65ab90baa8d2bc59",
+    "expect": "valid",
+    "model": "ReleasePartialPayload"
+  },
+  "examples/v3/valid/ReleasePublishedPayload.json": {
+    "canonical_sha256": "06d8d05babd0bdb20e885489eca8562f5b3628efbe718231fa888ba3f76ac74d",
+    "expect": "valid",
+    "model": "ReleasePublishedPayload"
+  },
+  "examples/v3/valid/ReviewReadyPayload.json": {
+    "canonical_sha256": "1ff4dd6033e1184c24423f50b0e6fd58dafa90cea82d2a4145b9b9938e145d9a",
+    "expect": "valid",
+    "model": "ReviewReadyPayload"
+  },
   "examples/v3/valid/SeasonRevisionNote.json": {
     "canonical_sha256": "f9f7dfa4f37001bd914b10d2e7394bb0e0f54b4248adaec888ce681af9f9622f",
     "expect": "valid",
     "model": "SeasonRevisionNote"
+  },
+  "examples/v3/valid/SloBelowPayload.json": {
+    "canonical_sha256": "d891f0b1739973ce86d6e0cfa64ad94025646e21e2db61bb00bd4deb016a8b19",
+    "expect": "valid",
+    "model": "SloBelowPayload"
+  },
+  "examples/v3/valid/SummaryDailyPayload.json": {
+    "canonical_sha256": "700cc8e3307841d1850f7c867012ba06167fb048b9d611a931d7842fe5d9ef6a",
+    "expect": "valid",
+    "model": "SummaryDailyPayload"
+  },
+  "examples/v3/valid/TrackBlockedPayload.json": {
+    "canonical_sha256": "d15bf79e9d8d6dc0fceb06e99ec8af58b46e9e599590615b179029b02cbbe358",
+    "expect": "valid",
+    "model": "TrackBlockedPayload"
   },
   "examples/v3/valid/TrackCancelledPayload.json": {
     "canonical_sha256": "05857524d922f38daf55218cf65f02da432310bdb8ce91fdb1646836aaf9a10e",
@@ -107,6 +257,16 @@
     "canonical_sha256": "8c3a979ab10ed6b3164f02909bda59145275c7d14d0bf258837979b8062eadec",
     "expect": "valid",
     "model": "TrackRewoundPayload"
+  },
+  "examples/v3/valid/TrackWaitStartedPayload.json": {
+    "canonical_sha256": "8ee990127a01850582acbc9d486a912117c85cc8581227025b2175517a6b7ca0",
+    "expect": "valid",
+    "model": "TrackWaitStartedPayload"
+  },
+  "examples/v3/valid/TrackWaitStartedPayload__per_job.json": {
+    "canonical_sha256": "4c24bc1dae7f61fb7aa3dc110fa719ecca54fb6a15b1343124543e2c033c6a81",
+    "expect": "valid",
+    "model": "TrackWaitStartedPayload"
   },
   "examples/v3/valid/V3AmendmentConfirmCommand.json": {
     "canonical_sha256": "2f20d459bc9345646ede143e56daf377236eef6d00881143a13d20196901aa2e",

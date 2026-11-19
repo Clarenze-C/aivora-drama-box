@@ -28,8 +28,8 @@ def test_every_spec_payload_has_valid_and_invalid_examples() -> None:
     ) - set(V3_VALID_BUILDERS)
     assert {case[0] for case in invalid_cases()} >= set(CORE_PAYLOADS)
     assert (
-        len(CORE_PAYLOADS) == 62
-    )  # A1 §4: +V3DecisionCommand, +SeasonRevisionNote; A2 §6: +SeasonCostsV3; A3 §2.2: +V3ScopedStepInput, +TrackCancelledPayload, +TrackRewoundPayload; A4 §3.5: +V3AmendmentPlanRequest, +V3AmendmentConfirmCommand, +AmendmentImpact, +AmendmentAppliedPayload
+        len(CORE_PAYLOADS) == 75
+    )  # A1 §4: +V3DecisionCommand, +SeasonRevisionNote; A2 §6: +SeasonCostsV3; A3 §2.2: +V3ScopedStepInput, +TrackCancelledPayload, +TrackRewoundPayload; A4 §3.5: +V3AmendmentPlanRequest, +V3AmendmentConfirmCommand, +AmendmentImpact, +AmendmentAppliedPayload; A6a §8.4: +12 bot event payloads, +LlmRouteEdgePayload
 
 
 def test_generated_files_validate() -> None:
@@ -42,7 +42,7 @@ def test_committed_contracts_match_source() -> None:
 
 def test_version_file() -> None:
     assert (
-        (MODULE_ROOT / "contracts" / "VERSION").read_text().strip() == CONTRACT_VERSION == "2.17.0"
+        (MODULE_ROOT / "contracts" / "VERSION").read_text().strip() == CONTRACT_VERSION == "2.18.0"
     )
 
 

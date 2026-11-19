@@ -1,0 +1,94 @@
+{
+  "$id": "urn:microdrama:contracts:2.18.0:TrackBlockedPayload",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "``track.blocked``: the scope's track is blocked (overrun, reconcile, fence…).",
+  "properties": {
+    "blocked_at": {
+      "format": "date-time",
+      "title": "Blocked At",
+      "type": "string"
+    },
+    "blocked_kind": {
+      "maxLength": 60,
+      "minLength": 1,
+      "title": "Blocked Kind",
+      "type": "string"
+    },
+    "detail": {
+      "maxLength": 2000,
+      "minLength": 1,
+      "title": "Detail",
+      "type": "string"
+    },
+    "episode_id": {
+      "anyOf": [
+        {
+          "format": "uuid",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Episode Id"
+    },
+    "extension_id": {
+      "anyOf": [
+        {
+          "format": "uuid",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Extension Id"
+    },
+    "job_id": {
+      "anyOf": [
+        {
+          "format": "uuid",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Job Id"
+    },
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "description": "Unsupported/stale versions are rejected",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "season_id": {
+      "format": "uuid",
+      "title": "Season Id",
+      "type": "string"
+    },
+    "track": {
+      "enum": [
+        "planning",
+        "production",
+        "release"
+      ],
+      "title": "Track",
+      "type": "string"
+    }
+  },
+  "required": [
+    "season_id",
+    "track",
+    "blocked_kind",
+    "detail",
+    "blocked_at"
+  ],
+  "title": "TrackBlockedPayload",
+  "type": "object"
+}

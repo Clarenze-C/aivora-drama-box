@@ -1,0 +1,107 @@
+{
+  "$defs": {
+    "LlmRouteProbeBlock": {
+      "additionalProperties": false,
+      "properties": {
+        "error": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error"
+        },
+        "read_at": {
+          "format": "date-time",
+          "title": "Read At",
+          "type": "string"
+        },
+        "readable": {
+          "title": "Readable",
+          "type": "boolean"
+        },
+        "week_bp_per_day_left": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Week Bp Per Day Left"
+        }
+      },
+      "required": [
+        "readable",
+        "read_at"
+      ],
+      "title": "LlmRouteProbeBlock",
+      "type": "object"
+    }
+  },
+  "$id": "urn:microdrama:contracts:2.18.0:LlmRouteEdgePayload",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "GD3's ops edge records ``ops.llm_route_paused`` / ``ops.llm_route_resumed``:\nregistered here, command-audit appends on the transactional event log — **never bot\nevents** (the resumed edge is never a notification).",
+  "properties": {
+    "cause": {
+      "anyOf": [
+        {
+          "enum": [
+            "QUOTA_UNREADABLE",
+            "PACE_WEEK"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Cause"
+    },
+    "probe": {
+      "$ref": "#/$defs/LlmRouteProbeBlock"
+    },
+    "retry_at": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Retry At"
+    },
+    "route": {
+      "maxLength": 60,
+      "minLength": 1,
+      "title": "Route",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "description": "Unsupported/stale versions are rejected",
+      "title": "Schema Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "route",
+    "probe"
+  ],
+  "title": "LlmRouteEdgePayload",
+  "type": "object"
+}

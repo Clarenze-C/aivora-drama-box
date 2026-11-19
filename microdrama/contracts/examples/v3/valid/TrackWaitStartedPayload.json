@@ -1,0 +1,13 @@
+{
+  "cause": "QUOTA_UNREADABLE",
+  "edges": "rising",
+  "episode_id": null,
+  "extension_id": null,
+  "job_id": null,
+  "retry_at": "2026-11-19T03:30:00Z",
+  "revision": null,
+  "schema_version": "1.0",
+  "scope": "route:dramabox-llm",
+  "season_id": null,
+  "track": null
+}
