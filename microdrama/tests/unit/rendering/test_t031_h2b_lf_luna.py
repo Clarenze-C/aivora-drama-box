@@ -571,15 +571,28 @@ def test_l1_l2_shot_scoped_costume_change_stages_and_binds(
     world.comfy._client.bind_pod_endpoint(pod.pod_id, pod.endpoint_url)
 
     with db.transaction(readonly=True) as tx:
-        # The LF screen's samples carry no per-sample acquisition link; the
-        # staged, verified uploads name the acquisition dispatch binds under.
+        # The bind replay must bind under the acquisition the staging guard
+        # accepts: _SealedNativeInputs._scope (L-1/L-2) refuses any acquisition
+        # that does not own the dispatch slot's CURRENT canonical sample
+        # job/hold. Two generations qualify here (the screen generation and the
+        # full phase's own), so the former arbitrary VERIFIED-upload
+        # ``LIMIT 1`` pick could hand the replay the CLOSED screen acquisition
+        # and the guard would rightly refuse it - the A3 ship-head gate failed
+        # on exactly that (3020124, EffectDenied from _scope). Pick the
+        # slot-linked acquisition instead: the same slot -> sample -> job/hold
+        # row-set _scope itself requires.
         acquisition = tx.fetchone(
-            "SELECT a.* FROM benchmark_acquisitions a "
-            "JOIN benchmark_uploads u ON u.acquisition_id=a.acquisition_id "
-            "WHERE a.experiment_id=%s AND u.state='VERIFIED' LIMIT 1",
+            "SELECT a.* FROM benchmark_dispatch_slots d "
+            "JOIN benchmark_samples s ON s.experiment_id=d.experiment_id "
+            "  AND s.sample_id=d.sample_id "
+            "JOIN benchmark_acquisitions a ON a.acquisition_id=s.acquisition_id "
+            "WHERE d.experiment_id=%s AND s.job_id IS NOT NULL "
+            "  AND s.reservation_id IS NOT NULL",
             (plan.experiment_id,),
         )
-    assert acquisition is not None, "no acquisition staged the verified inputs"
+    assert acquisition is not None, (
+        "the dispatch slot holds no current canonical sample job/hold to replay the bind under"
+    )
     for shot_id, expected, other in (
         ("S01", "outfit_a", "outfit_b"),
         ("S08", "outfit_b", "outfit_a"),
