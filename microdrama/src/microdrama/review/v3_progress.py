@@ -165,6 +165,7 @@ class V3ProgressProjection:
     """Compute the V3 UI's read model from current rows. Construct once."""
 
     def __init__(self, db: Database, budget: BudgetService) -> None:
+        self.db = db  # public: the A5 routes run their scope checks on the same pool
         self._db = db
         self._budget = budget
 

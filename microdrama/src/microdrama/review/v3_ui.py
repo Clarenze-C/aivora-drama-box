@@ -18,7 +18,7 @@ authority reads, no tracer registry entries (note §11).
 from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 
 from microdrama.contracts.principals import Principal
@@ -108,11 +108,15 @@ def build_v3_ui_router(
     human_session: Dependency,
     auth: AuthService,
     csrf_token_for=None,
+    jobs: Any = None,
+    clock: Any = None,
 ) -> APIRouter:
     """The V3 operator shell. ``human_session`` is core's cookie dependency
     (CSRF checked on unsafe methods); pages redirect anonymous browsers to the
     login page; the JSON endpoint keeps the review module's bearer-first
-    refusal (a service credential is 403 before any body is read)."""
+    refusal (a service credential is 403 before any body is read). ``jobs`` and
+    ``clock`` (the recovery actions' existing services) are optional: without
+    them the recovery action routes answer NOT_AVAILABLE instead of half-working."""
     router = APIRouter(route_class=_refuse_non_human_route(auth), tags=["v3-ui"])
     review_principal = _review_principal(human_session, auth)
     page_principal = _page_principal(human_session)
@@ -189,6 +193,162 @@ def build_v3_ui_router(
         require_human_owner(principal)
         view = projection.season_view(principal, season_id)
         return _page(request, principal, season_id, "v3_episodes.html", view=view, title="Episodes")
+
+    # --- Recovery and waits (A-T7 visible recovery; note §6) --------------------------------------
+
+    def _scope_check(season_id: UUID, principal: Principal) -> None:
+        """Ownership + workflow check on one plain read (every A5 handler's gate)."""
+        from microdrama.core.workflow import require_workflow
+        from microdrama.review.scope import require_season_access
+
+        with projection.db.transaction(readonly=True) as tx:
+            require_season_access(tx, principal, season_id)
+            require_workflow(tx, season_id=season_id, expected="v3")
+
+    def _recovery_page(
+        request: Request,
+        principal: Principal,
+        season_id: UUID,
+        *,
+        error: dict[str, str] | None = None,
+        notice: str | None = None,
+    ) -> HTMLResponse:
+        from microdrama.core.v3_recovery import discover_recovery_candidates
+
+        _scope_check(season_id, principal)
+        with projection.db.transaction(readonly=True) as tx:
+            season_jobs = {
+                row["id"]
+                for row in tx.fetchall("SELECT id FROM jobs WHERE season_id = %s", (season_id,))
+            }
+            rows = [
+                {
+                    "job_id": candidate.job_id,
+                    "operation_id": candidate.operation_id,
+                    "job_status": candidate.job_status,
+                    "operation_kind": candidate.operation_kind,
+                    "operation_state": candidate.operation_state,
+                    "unresolved": candidate.unresolved,
+                    "needs_evidence": candidate.needs_evidence,
+                    "needs_settlement": candidate.needs_settlement,
+                    "needs_job_aftermath": candidate.needs_job_aftermath,
+                    "scope_classification": candidate.scope_classification or "—",
+                }
+                for candidate in discover_recovery_candidates(tx)
+                if candidate.job_id in season_jobs
+            ]
+        view = projection.season_view(principal, season_id)
+        return _page(
+            request,
+            principal,
+            season_id,
+            "v3_recovery.html",
+            view=view,
+            title="Recovery",
+            rows=rows,
+            notice=notice,
+            error=error,
+        )
+
+    @router.get("/ui/v3/seasons/{season_id}/recovery", response_class=HTMLResponse)
+    def recovery_page(
+        season_id: UUID,
+        request: Request,
+        principal: Annotated[Principal, Depends(page_principal)],
+    ) -> HTMLResponse:
+        require_human_owner(principal)
+        return _recovery_page(request, principal, season_id)
+
+    @router.post("/ui/v3/seasons/{season_id}/recovery/reconcile", response_class=HTMLResponse)
+    def recovery_reconcile(
+        season_id: UUID,
+        request: Request,
+        principal: Annotated[Principal, Depends(page_principal)],
+    ) -> HTMLResponse:
+        from microdrama.contracts.errors import MicrodramaError, NotAvailable
+        from microdrama.core.v3_recovery import run_recovery_pass
+
+        require_human_owner(principal)
+        _scope_check(season_id, principal)
+        try:
+            if jobs is None or clock is None:
+                raise NotAvailable(
+                    "the recovery arms are not wired in this composition; "
+                    "run_recovery_pass needs the job service"
+                )
+            with projection.db.transaction(readonly=True) as tx:
+                foreign = tx.fetchval(
+                    "SELECT 1 FROM jobs j JOIN seasons s ON s.id = j.season_id "
+                    "WHERE j.track IS NOT NULL AND j.season_id <> %s "
+                    "AND j.status IN ('CANCELLED', 'NEEDS_RECONCILIATION') LIMIT 1",
+                    (season_id,),
+                )
+                owned = tx.fetchval("SELECT 1 FROM jobs WHERE season_id = %s LIMIT 1", (season_id,))
+            if foreign is not None:
+                # the pass is global (an A3 fact): an owner's button must never
+                # settle another season's candidates — refuse visibly instead
+                raise NotAvailable(
+                    "another season has pending recovery; the pass is season-global "
+                    "here, so run it from that season or the scheduler"
+                )
+            if owned is None:
+                dispositions: list[str] = []
+            else:
+                dispositions = list(
+                    run_recovery_pass(projection.db, jobs=jobs, clock=clock, actor=principal)
+                )
+        except MicrodramaError as exc:
+            return _recovery_page(
+                request, principal, season_id, error={"code": exc.code, "message": exc.message}
+            )
+        notice = "; ".join(dispositions) if dispositions else "the pass found nothing to settle"
+        return _recovery_page(request, principal, season_id, notice=notice)
+
+    @router.post("/ui/v3/seasons/{season_id}/recovery/resolve", response_class=HTMLResponse)
+    def recovery_resolve(
+        season_id: UUID,
+        request: Request,
+        principal: Annotated[Principal, Depends(page_principal)],
+        job_id: Annotated[UUID, Form()],
+        resolution: Annotated[str, Form(max_length=16)],
+        evidence: Annotated[str, Form(min_length=1, max_length=2000)],
+    ) -> HTMLResponse:
+        from microdrama.contracts.errors import MicrodramaError, NotFound
+
+        require_human_owner(principal)
+        with projection.db.transaction(readonly=True) as tx:
+            from microdrama.review.scope import require_season_access
+
+            require_season_access(tx, principal, season_id)
+            job_season = tx.fetchval("SELECT season_id FROM jobs WHERE id = %s", (job_id,))
+            if job_season is None or str(job_season) != str(season_id):
+                raise NotFound(f"job {job_id} not found")  # a foreign scope learns nothing
+        try:
+            jobs.resolve_reconciliation(
+                job_id,
+                actor=principal,
+                resolution=resolution,
+                evidence=evidence,
+                worker_id=f"ui-resume:{principal.principal_id}",
+                lease_ms=600_000,
+            )
+        except MicrodramaError as exc:
+            return _recovery_page(
+                request, principal, season_id, error={"code": exc.code, "message": exc.message}
+            )
+        return _recovery_page(
+            request, principal, season_id, notice=f"job {job_id} resolved: {resolution}"
+        )
+
+    @router.get("/ui/v3/seasons/{season_id}/waits", response_class=HTMLResponse)
+    def waits_page(
+        season_id: UUID,
+        request: Request,
+        principal: Annotated[Principal, Depends(page_principal)],
+    ) -> HTMLResponse:
+        require_human_owner(principal)
+        view = projection.season_view(principal, season_id)
+        return _page(request, principal, season_id, "v3_waits.html", view=view, title="Waits")
 
     return router
 

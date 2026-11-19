@@ -222,6 +222,8 @@ def build_routers(services: Services, *, cookie_secure: bool = True) -> list[API
             human_session=human_session_dependency(auth),
             auth=auth,
             csrf_token_for=None,
+            jobs=services.jobs,
+            clock=services.clock,
         )
     )
     return routers
