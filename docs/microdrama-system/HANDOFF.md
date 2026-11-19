@@ -47,6 +47,14 @@ in `.scratch/a6a-outbox` and `.scratch/a6b-scheduler` on `ec6b96c`. Migration ra
 A6a 0040–49, A6b 0050–59. Their builds queue behind the z.ai peak cap (one job from 06:00 to 10:00Z).
 Merge order later: A4 (after review) → A5 → A6a → A6b, rebasing each onto the previous one; each report lists
 its "Shared-registry edits".
+**09:30Z update.** A5 hit the z.ai 5h limit at 07:02Z with P1–P7 committed (`dd5154c..93c69a8`). Its chain resumes
+the build when it next gets a slot (peak ends at 10:00Z; it may wait for the 12:55Z reset). A6a has been building
+since 07:54Z. A6b's chain was paused, still `waiting`, and handed to unit `a6b-pipeline2`, which resumes it only after
+A5 restarts. A4's second verify: unit 3,260/3,260; v3+contract 811/812. The one failure is the AT-8 timing flake
+`test_at8_isolation_two_processes_serve_their_own_queues` (QUEUED vs RUNNING at load 27; 3 of 5 runs pass alone; card #423).
+The orchestrator's override was blocked, and the operator chose a full re-run on a quiet host: unit `a4-verify-rerun`
+starts it after 21:00Z when no Drama Box build is running and load5 < 14, or at 02:00Z at the latest.
+If it flakes again, bring it to the operator.
 **C v0.5 is ACCEPTED and committed** (20/20 applied). Its cross-phase requests (B ×2, A4 adoption call,
 LOCK-ORDER ruling, V1-LOCKFIX build order, master errata, 2 cards) are in `phase-c-v05-REPORT.md` →
 handle them with LOCK-ORDER v1.4 and the B v0.5 job.
