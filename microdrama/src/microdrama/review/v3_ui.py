@@ -350,6 +350,23 @@ def build_v3_ui_router(
         view = projection.season_view(principal, season_id)
         return _page(request, principal, season_id, "v3_waits.html", view=view, title="Waits")
 
+    # --- Costs (A-T7's real-routes gate; A2's data API is the only source) ------------------------
+
+    @router.get("/ui/v3/seasons/{season_id}/costs", response_class=HTMLResponse)
+    def costs_page(
+        season_id: UUID,
+        request: Request,
+        principal: Annotated[Principal, Depends(page_principal)],
+    ) -> HTMLResponse:
+        require_human_owner(principal)
+        # A2's access-checked read is the only source (service credentials and
+        # foreign owners are NotFound before any financial detail, N2R2-7)
+        costs = projection.budget.season_costs(principal, season_id)
+        view = projection.season_view(principal, season_id)
+        return _page(
+            request, principal, season_id, "v3_costs.html", view=view, title="Costs", costs=costs
+        )
+
     return router
 
 

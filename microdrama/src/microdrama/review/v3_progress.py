@@ -167,6 +167,7 @@ class V3ProgressProjection:
     def __init__(self, db: Database, budget: BudgetService) -> None:
         self.db = db  # public: the A5 routes run their scope checks on the same pool
         self._db = db
+        self.budget = budget  # public: the Costs screen renders the same access-checked read
         self._budget = budget
 
     # --- the season view -----------------------------------------------------------------
