@@ -1,0 +1,66 @@
+{% extends "v3_base.html" %}
+{% block v3_content %}
+<section>
+  <h2>Waiting for you</h2>
+  {% if view.waiting_for_you %}
+  <ul>
+    {% for item in view.waiting_for_you %}
+    <li>
+      <a href="{{ item.decide_route }}">{{ item.gate.value }}</a>
+      {% if item.episode_id %}on episode {{ item.episode_id }}{% endif %}
+      — open since {{ item.opened_at }}
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="muted">Nothing needs your click right now.</p>
+  {% endif %}
+</section>
+
+<section>
+  <h2>Waits (quota / provider / budget)</h2>
+  {% if view.waits %}
+  <table class="v3-waits">
+    <thead><tr><th>Track</th><th>Kind</th><th>Retry at</th><th>Subject</th><th>Cause</th></tr></thead>
+    <tbody>
+      {% for wait in view.waits %}
+      <tr>
+        <td>{{ wait.track }}</td>
+        <td>{{ wait.wait_kind }}</td>
+        <td>{{ wait.effective_at or "—" }}</td>
+        <td>{{ wait.job_id or wait.operation_id or "scope" }}</td>
+        <td>{{ wait.cause or "" }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">Nothing is waiting on quota, a provider or budget.</p>
+  {% endif %}
+</section>
+
+<section>
+  <h2>Budget state</h2>
+  <p>
+    {{ view.budget.phase }} — committed {{ view.budget.committed_micro_usd | usd }}
+    (setup {{ view.budget.setup_committed_micro_usd | usd }}) against an effective cap of
+    {{ view.budget.effective_cap_micro_usd | usd }}; forecast {{ view.budget.forecast_micro_usd | usd }},
+    capacity left {{ view.budget.capacity_micro_usd | usd }}.
+    {% if view.budget.paid_dispatch_blocked %}<strong class="bad">paid dispatch is blocked</strong>{% endif %}
+  </p>
+</section>
+
+<section>
+  <h2>Today's releases</h2>
+  {% if view.today_releases %}
+  <ul>
+    {% for release in view.today_releases %}
+    <li>{{ release.platform }} / {{ release.release_slot }} — {{ release.state }}
+        at {{ release.local_time }} ({{ release.iana_zone }})</li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="muted">No releases scheduled today.</p>
+  {% endif %}
+</section>
+{% endblock %}

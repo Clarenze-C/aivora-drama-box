@@ -41,6 +41,8 @@ from microdrama.review import IntakeService, ReviewService, not_configured_relea
 from microdrama.review import build_router as build_review_router
 from microdrama.review.gate_conditions import ReleaseConditionsFn
 from microdrama.review.v3_api import build_v3_amendment_router, build_v3_router
+from microdrama.review.v3_progress import V3ProgressProjection
+from microdrama.review.v3_ui import build_v3_ui_router
 
 from .app import AppComponents
 
@@ -213,6 +215,15 @@ def build_routers(services: Services, *, cookie_secure: bool = True) -> list[API
                 human_session=human_session_dependency(auth),
             )
         )
+    # A5: the V3 UI shell — the typed progress read model behind every screen.
+    routers.append(
+        build_v3_ui_router(
+            V3ProgressProjection(services.db, services.budget),
+            human_session=human_session_dependency(auth),
+            auth=auth,
+            csrf_token_for=None,
+        )
+    )
     return routers
 
 
