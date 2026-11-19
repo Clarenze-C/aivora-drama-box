@@ -148,6 +148,10 @@ TABLE_RANKS: dict[str, tuple[int, int]] = {
     "v2_contract_documents": LEAF,  # L32
     "rate_limit_buckets": LEAF,  # L34
     "domain_events": LEAF,  # L2 rows (after the outbox advisory)
+    # LOCK-ORDER §4 L2: "A6a adds intent / attempt inserts only" to the outbox leaf
+    # family — classified as leaves so a ranked acquisition after one is a breach
+    "notification_intents": LEAF,
+    "notification_attempts": LEAF,
     **{
         table: LEAF
         for table in (
