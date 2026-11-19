@@ -16,7 +16,7 @@
         <td>{{ wait.wait_kind }}</td>
         <td>{{ wait.effective_at or "—" }}</td>
         <td>{{ wait.job_id or wait.operation_id or "scope" }}</td>
-        <td>{{ wait.cause or "" }}</td>
+        <td>{{ wait.cause or "" }}{% if wait.dismissed %} (dismissed — hidden only, never completed){% endif %}</td>
         <td>{{ wait.episode_id or wait.extension_id or "season" }}</td>
       </tr>
       {% endfor %}
