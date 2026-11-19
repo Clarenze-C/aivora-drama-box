@@ -505,7 +505,18 @@ def test_a_t16_populated_0027_upgrade_to_head(pg_server_dsn: str) -> None:
             jobs_before = tx.fetchall("SELECT * FROM jobs ORDER BY id")
 
         applied = migrate(dsn)
-        assert applied == ["0028", "0029", "0030", "0031", "0032", "0033", "0034", "0035", "0036", "0040"]
+        assert applied == [
+            "0028",
+            "0029",
+            "0030",
+            "0031",
+            "0032",
+            "0033",
+            "0034",
+            "0035",
+            "0036",
+            "0040",
+        ]
 
         with db.transaction(readonly=True) as tx:
             # every existing row compared and unchanged in its pre-existing columns
@@ -1613,7 +1624,6 @@ def test_a4_0036_amendments_and_supersessions_upgrade(pg_server_dsn: str) -> Non
     assert EXPECTED_TABLES <= _tables(dsn)
 
 
-
 def test_a6a_0040_notifications_upgrade(pg_server_dsn: str) -> None:
     """A-T16 (A6a part): 0040 applies on a populated database at the 0036 head.
 
@@ -1671,7 +1681,9 @@ def test_a6a_0040_notifications_upgrade(pg_server_dsn: str) -> None:
             conn.execute(
                 """INSERT INTO notification_attempts
                    (id, intent_id, attempt_no, state, possible_duplicate, outcome_at)
-                   VALUES (%s, %s, %s, %s, %s, """ + ("now()" if resolved else "NULL") + ")",
+                   VALUES (%s, %s, %s, %s, %s, """
+                + ("now()" if resolved else "NULL")
+                + ")",
                 (uuid.uuid4(), intent_id, no, state, duplicate),
             )
 
@@ -1702,14 +1714,18 @@ def test_a6a_0040_notifications_upgrade(pg_server_dsn: str) -> None:
                 "UPDATE notification_attempts SET attempt_no=9 WHERE intent_id=%s", (intent_id,)
             )
         with pytest.raises(psycopg.Error):
-            conn.execute("UPDATE notification_intents SET channel='email' WHERE id=%s", (intent_id,))
+            conn.execute(
+                "UPDATE notification_intents SET channel='email' WHERE id=%s", (intent_id,)
+            )
         # a terminal intent is never updated again
         conn.execute(
             "UPDATE notification_intents SET state='DELIVERED', delivered_at=now() WHERE id=%s",
             (intent_id,),
         )
         with pytest.raises(psycopg.Error):
-            conn.execute("UPDATE notification_intents SET state='PENDING' WHERE id=%s", (intent_id,))
+            conn.execute(
+                "UPDATE notification_intents SET state='PENDING' WHERE id=%s", (intent_id,)
+            )
         # the integer-numbers guard is attached to both tables (a runtime float probe
         # cannot fire here: every numeric column is a SQL integer, so a fractional
         # parameter is rounded by the assignment cast before any trigger sees it —

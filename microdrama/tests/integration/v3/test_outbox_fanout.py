@@ -39,7 +39,8 @@ def append_gate_waiting(db, *, activation: str = "act-1") -> Any:
             aggregate_type="season",
             aggregate_id=uid("season"),
             event_type="gate.waiting",
-            payload=gate_waiting_payload().model_dump(mode="json") | {"activation_id": str(uid(activation))},
+            payload=gate_waiting_payload().model_dump(mode="json")
+            | {"activation_id": str(uid(activation))},
             correlation_id=uuid4(),
             occurred_at=NOW,
         )
@@ -91,12 +92,18 @@ def test_fanout_calls_every_handler_inside_the_dispatch_transaction(db) -> None:
     event = append_gate_waiting(db)
     bot = DramaboxBotHandler()
     recorder = RecordingHandler()
-    dispatcher = OutboxDispatcher(db, transport="fanout-test", publish=_noop_publish, handlers=(bot, recorder))
+    dispatcher = OutboxDispatcher(
+        db, transport="fanout-test", publish=_noop_publish, handlers=(bot, recorder)
+    )
     assert dispatcher.dispatch_pending() == 1
     assert recorder.seen == [str(event.event_id)]
     with db.transaction(readonly=True) as tx:
-        intent = tx.fetchone("SELECT * FROM notification_intents WHERE event_id = %s", (event.event_id,))
-        assert intent is not None and intent["state"] == "PENDING" and intent["channel"] == "telegram"
+        intent = tx.fetchone(
+            "SELECT * FROM notification_intents WHERE event_id = %s", (event.event_id,)
+        )
+        assert (
+            intent is not None and intent["state"] == "PENDING" and intent["channel"] == "telegram"
+        )
         consumed = tx.fetchone(
             "SELECT 1 FROM event_consumptions WHERE consumer='dramabox_bot' AND event_id=%s",
             (event.event_id,),
@@ -119,15 +126,30 @@ def test_handler_raise_leaves_event_pending_and_handler1_idempotent(db) -> None:
         dispatcher.dispatch_pending()
     with db.transaction(readonly=True) as tx:
         # handler 1's intent committed with the earlier progress …
-        assert tx.fetchval("SELECT count(*) FROM notification_intents WHERE event_id=%s", (event.event_id,)) == 1
+        assert (
+            tx.fetchval(
+                "SELECT count(*) FROM notification_intents WHERE event_id=%s", (event.event_id,)
+            )
+            == 1
+        )
         # … but the failing event stays pending (no dispatch row)
-        assert tx.fetchone("SELECT 1 FROM event_dispatches WHERE event_id=%s", (event.event_id,)) is None
+        assert (
+            tx.fetchone("SELECT 1 FROM event_dispatches WHERE event_id=%s", (event.event_id,))
+            is None
+        )
 
     # re-dispatch with handler 2 healthy: exactly one intent, one consumption (idempotent)
-    dispatcher2 = OutboxDispatcher(db, transport="fanout-test", publish=_noop_publish, handlers=(bot, RecordingHandler()))
+    dispatcher2 = OutboxDispatcher(
+        db, transport="fanout-test", publish=_noop_publish, handlers=(bot, RecordingHandler())
+    )
     assert dispatcher2.dispatch_pending() == 1
     with db.transaction(readonly=True) as tx:
-        assert tx.fetchval("SELECT count(*) FROM notification_intents WHERE event_id=%s", (event.event_id,)) == 1
+        assert (
+            tx.fetchval(
+                "SELECT count(*) FROM notification_intents WHERE event_id=%s", (event.event_id,)
+            )
+            == 1
+        )
         assert (
             tx.fetchval(
                 "SELECT count(*) FROM event_consumptions WHERE consumer='dramabox_bot' AND event_id=%s",
@@ -144,13 +166,21 @@ def test_publish_raise_keeps_v1_semantics_with_handlers_registered(db) -> None:
         raise RuntimeError("publish failed")
 
     bot = DramaboxBotHandler()
-    dispatcher = OutboxDispatcher(db, transport="fanout-test", publish=publish_that_raises, handlers=(bot,))
+    dispatcher = OutboxDispatcher(
+        db, transport="fanout-test", publish=publish_that_raises, handlers=(bot,)
+    )
     with pytest.raises(RuntimeError, match="publish failed"):
         dispatcher.dispatch_pending()
     with db.transaction(readonly=True) as tx:
         # nothing for the failing event: no dispatch row, no handler effect
-        assert tx.fetchone("SELECT 1 FROM event_dispatches WHERE event_id=%s", (event.event_id,)) is None
-        assert tx.fetchone("SELECT 1 FROM notification_intents WHERE event_id=%s", (event.event_id,)) is None
+        assert (
+            tx.fetchone("SELECT 1 FROM event_dispatches WHERE event_id=%s", (event.event_id,))
+            is None
+        )
+        assert (
+            tx.fetchone("SELECT 1 FROM notification_intents WHERE event_id=%s", (event.event_id,))
+            is None
+        )
 
 
 # --- no backfill (spec §8.1: pre-registration events are not notified) ----------------------------
@@ -169,8 +199,14 @@ def test_events_dispatched_before_registration_are_never_notified(db) -> None:
     assert late.dispatch_pending() == 1
 
     with db.transaction(readonly=True) as tx:
-        assert tx.fetchone("SELECT 1 FROM notification_intents WHERE event_id=%s", (early.event_id,)) is None
-        assert tx.fetchone("SELECT 1 FROM notification_intents WHERE event_id=%s", (fresh.event_id,)) is not None
+        assert (
+            tx.fetchone("SELECT 1 FROM notification_intents WHERE event_id=%s", (early.event_id,))
+            is None
+        )
+        assert (
+            tx.fetchone("SELECT 1 FROM notification_intents WHERE event_id=%s", (fresh.event_id,))
+            is not None
+        )
 
 
 # --- the freeze (spec §8.1: the handler list is fixed at composition) ------------------------------
@@ -220,7 +256,9 @@ def test_bot_handler_ignores_non_bot_events(db) -> None:
             "llm.cancel_requested",
             {"invocation_id": str(uid("invocation")), "job_id": str(uid("job"))},
         ),
-        append_event_of(db, "amendment.applied", amendment_applied_payload().model_dump(mode="json")),
+        append_event_of(
+            db, "amendment.applied", amendment_applied_payload().model_dump(mode="json")
+        ),
         append_event_of(db, "track.cancelled", track_cancelled_payload().model_dump(mode="json")),
         append_event_of(
             db,
@@ -243,7 +281,10 @@ def test_bot_handler_ignores_non_bot_events(db) -> None:
     assert dispatcher.dispatch_pending() == len(ignored)
     with db.transaction(readonly=True) as tx:
         assert tx.fetchval("SELECT count(*) FROM notification_intents") == 0
-        assert tx.fetchval("SELECT count(*) FROM event_consumptions WHERE consumer='dramabox_bot'") == 0
+        assert (
+            tx.fetchval("SELECT count(*) FROM event_consumptions WHERE consumer='dramabox_bot'")
+            == 0
+        )
         assert tx.fetchval("SELECT count(*) FROM event_dispatches") == len(ignored)
 
 
