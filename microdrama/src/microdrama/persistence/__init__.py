@@ -20,6 +20,7 @@ from microdrama.persistence.assets import (
 from microdrama.persistence.db import (
     Database,
     IsolationLevel,
+    TickOwnership,
     Tx,
     get_row,
     insert_row,
@@ -34,6 +35,7 @@ __all__ = [
     "Database",
     "FilesystemObjectStore",
     "IsolationLevel",
+    "TickOwnership",
     "Tx",
     "asset_revision",
     "discover",

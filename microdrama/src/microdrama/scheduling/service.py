@@ -27,6 +27,9 @@ proposes work. The owning services stay the sole authority.
 
 from __future__ import annotations
 
+import os
+import platform
+import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -34,7 +37,26 @@ from uuid import uuid4
 
 from microdrama.contracts.jobs import EpisodeStepInput, SeasonStepInput
 from microdrama.core.workflow import require_workflow
-from microdrama.persistence.db import Tx
+from microdrama.persistence.db import Tx, jsonb
+
+#: The scheduler singleton's advisory key (A6b §3): the two-integer namespace,
+#: separate from every single-bigint caller by construction ("md_s" + "ched").
+SCHEDULER_LOCK_KEY = (0x6D645F73, 0x63686564)
+
+_TICK_HOST_RE = re.compile(r"^[a-z0-9][a-z0-9._\-]{0,80}$")
+
+
+def _tick_host() -> str:
+    """A hostname that always satisfies the scheduler_ticks CHECK."""
+    raw = (platform.node() or "unknown").lower()[:81]
+    cleaned = re.sub(r"[^a-z0-9._\-]", "-", raw) or "unknown"
+    if not cleaned[0].isalnum():
+        cleaned = "h" + cleaned[1:]
+    return cleaned[:80] if _TICK_HOST_RE.match(cleaned) else "unknown"
+
+
+class _LostOwnership(Exception):
+    """Raised inside a tick whose singleton ownership was lost (§3)."""
 
 
 @dataclass
@@ -103,39 +125,126 @@ def _accepted_render_assets(db, episode_id) -> set[str]:
 
 
 class TriggerScheduler:
-    """Fires the due schedules of one catalog against the composed world."""
+    """Fires the due schedules of one catalog against the composed world.
 
-    def __init__(self, world, catalog) -> None:
+    A6b §3: every invocation is one tick under the singleton advisory lock —
+    ``pg_try_advisory_lock(key1, key2)`` in the two-integer namespace on a
+    dedicated connection. A tick that loses the race skips immediately and
+    writes nothing (OQ-3). Ownership is re-checked before each independently
+    started action; loss stops new actions and the tick ends
+    ``ABORTED_LOST_OWNERSHIP``. The tick row records the explicit success
+    definition (N6-11): SUCCEEDED iff the tick ran to completion with no
+    trigger failure and no sweep-item failure.
+    """
+
+    def __init__(self, world, catalog, *, tick_lock=None) -> None:
         self.world = world
         self.catalog = catalog
+        self._tick_lock = tick_lock
 
     # --- public ---------------------------------------------------------------------------
 
     def fire(self, *, now: datetime | None = None, only: set[str] | None = None) -> FireReport:
         instant = now or self.world.fakes.clock.now()
         report = FireReport()
-        with self.world.db.transaction(readonly=True) as tx:
-            last_fired = load_last_fired(tx)
-        for schedule in self.catalog.due(instant, last_fired=last_fired):
-            if only is not None and schedule.schedule_id not in only:
-                continue
-            handler = getattr(self, f"_{schedule.schedule_id.replace('-', '_')}", None)
-            if handler is None:
-                report.skipped.append(schedule.schedule_id)
-                continue
-            # One schedule's failure never kills the timer: the error is
-            # recorded (skipped, with detail) and the next firing retries from
-            # durable state — semantic keys keep every effect single.
+        lock = (
+            self._tick_lock()
+            if self._tick_lock is not None
+            else self.world.db.try_advisory_lock(*SCHEDULER_LOCK_KEY)
+        )
+        with lock as ownership:
+            if not ownership.acquired:
+                # OQ-3: a skip writes nothing and confers no freshness.
+                report.skipped.append("scheduler-lock-held")
+                return report
+            tick_id = self._open_tick(instant)
             try:
-                handler(instant, report)
-            except Exception as exc:  # noqa: BLE001 - the timer must survive
-                report.skipped.append(schedule.schedule_id)
-                report.errors.append(f"{schedule.schedule_id}: {exc}")
-                continue
-            report.fired.append(schedule.schedule_id)
-            with self.world.db.transaction() as tx:
-                record_fired(tx, schedule.schedule_id, instant)
+                with self.world.db.transaction(readonly=True) as tx:
+                    last_fired = load_last_fired(tx)
+                for schedule in self.catalog.due(instant, last_fired=last_fired):
+                    if only is not None and schedule.schedule_id not in only:
+                        continue
+                    if not ownership.still_held():
+                        raise _LostOwnership(schedule.schedule_id)
+                    handler = getattr(self, f"_{schedule.schedule_id.replace('-', '_')}", None)
+                    if handler is None:
+                        report.skipped.append(schedule.schedule_id)
+                        continue
+                    # One schedule's failure never kills the tick: the error is
+                    # recorded (skipped, with detail) and counts against success;
+                    # the next firing retries from durable state — semantic keys
+                    # keep every effect single.
+                    try:
+                        handler(instant, report)
+                    except Exception as exc:  # noqa: BLE001 - the tick must survive
+                        report.skipped.append(schedule.schedule_id)
+                        report.errors.append(f"{schedule.schedule_id}: {exc}")
+                        continue
+                    report.fired.append(schedule.schedule_id)
+                    with self.world.db.transaction() as tx:
+                        record_fired(tx, schedule.schedule_id, instant)
+            except _LostOwnership as lost:
+                report.errors.append(
+                    f"ownership: lost before {lost.args[0]}; tick aborted, "
+                    "started actions finish through their canonical recovery"
+                )
+                self._close_tick(tick_id, instant, "ABORTED_LOST_OWNERSHIP", report)
+                return report
+            except Exception as exc:  # noqa: BLE001 - the tick row records the fault
+                report.errors.append(f"tick: {exc}")
+                self._close_tick(tick_id, instant, "FAILED", report)
+                return report
+            # N6-11: SUCCEEDED iff no trigger failure, no recovery failure and
+            # no sweep-item failure occurred anywhere in the tick.
+            self._close_tick(tick_id, instant, "FAILED" if report.errors else "SUCCEEDED", report)
         return report
+
+    # --- the tick row (§3 steps 2 and 6) ----------------------------------------------------
+
+    def _open_tick(self, instant: datetime) -> uuid4:
+        """Insert the RUNNING tick row and close orphaned RUNNING rows.
+
+        Under the singleton, any other RUNNING row has no live holder by
+        construction (N6-11): it is closed ABORTED_LOST_OWNERSHIP with an
+        error entry naming it, in the same transaction as the open.
+        """
+        tick_id = uuid4()
+        with self.world.db.transaction() as tx:
+            orphans = tx.fetchall(
+                "SELECT id FROM scheduler_ticks WHERE status = 'RUNNING' AND id <> %s",
+                (tick_id,),
+            )
+            tx.execute(
+                "INSERT INTO scheduler_ticks (id, started_at, host, pid, status) "
+                "VALUES (%s, %s, %s, %s, 'RUNNING')",
+                (tick_id, instant, _tick_host(), os.getpid()),
+            )
+            for row in orphans:
+                tx.execute(
+                    "UPDATE scheduler_ticks SET status = 'ABORTED_LOST_OWNERSHIP', "
+                    "finished_at = %s, errors = errors || %s::jsonb WHERE id = %s",
+                    (
+                        instant,
+                        jsonb([f"orphaned tick {row['id']}: no live holder under the singleton"]),
+                        row["id"],
+                    ),
+                )
+        return tick_id
+
+    def _close_tick(self, tick_id, instant: datetime, status: str, report: FireReport) -> None:
+        with self.world.db.transaction() as tx:
+            tx.execute(
+                "UPDATE scheduler_ticks SET status = %s, finished_at = %s, fired = %s, "
+                "errors = %s, report = %s WHERE id = %s",
+                (
+                    status,
+                    instant,
+                    jsonb(report.fired),
+                    jsonb(report.errors),
+                    jsonb(report.as_dict()),
+                    tick_id,
+                ),
+            )
 
     # --- enqueue helpers --------------------------------------------------------------------
 
@@ -867,4 +976,10 @@ class TriggerScheduler:
         }
 
 
-__all__ = ["FireReport", "TriggerScheduler", "load_last_fired", "record_fired"]
+__all__ = [
+    "FireReport",
+    "SCHEDULER_LOCK_KEY",
+    "TriggerScheduler",
+    "load_last_fired",
+    "record_fired",
+]

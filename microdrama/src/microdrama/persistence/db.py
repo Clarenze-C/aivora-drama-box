@@ -258,6 +258,77 @@ class Database:
         finally:
             conn.close()
 
+    @contextmanager
+    def try_advisory_lock(self, key1: int, key2: int) -> Iterator[TickOwnership]:
+        """``pg_try_advisory_lock(key1, key2)`` on a dedicated connection (A6b §3).
+
+        Yields an ownership handle exposing acquisition state and ``still_held()``.
+        Never blocks: losing the race yields ``acquired=False`` and the caller
+        skips. Released in ``finally`` only if acquired; the connection is closed
+        even if the unlock call fails (a dying connection releases the session
+        lock anyway). The two-integer key form is a separate advisory key space
+        by construction — ``classid = key1``, ``objid = key2``, ``objsubid = 2``
+        — disjoint from every single-bigint caller.
+        """
+        conn = psycopg.connect(self.dsn, autocommit=True)
+        ownership = TickOwnership(conn, key1, key2)
+        try:
+            try:
+                acquired = bool(
+                    conn.execute("SELECT pg_try_advisory_lock(%s, %s)", (key1, key2)).fetchone()[0]
+                )
+            except psycopg.Error:
+                acquired = False
+            ownership.acquired = acquired
+            yield ownership
+        finally:
+            if ownership.acquired:
+                try:
+                    conn.execute("SELECT pg_advisory_unlock(%s, %s)", (key1, key2))
+                except psycopg.Error:
+                    pass  # the close below ends the session, releasing the lock
+            conn.close()
+
+
+class TickOwnership:
+    """The scheduler singleton's ownership handle (A6b §3).
+
+    ``acquired`` is False when the try-lock lost the race (or its dedicated
+    connection failed before acquiring). ``still_held()`` proves the lock is
+    still held by THIS session — two-int encoding, exclusive mode, granted,
+    this backend — and treats any connection error as ownership lost. The
+    check runs on the dedicated connection itself: success proves the session
+    is alive.
+    """
+
+    _CHECK_SQL = (
+        "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' "
+        "AND classid = %s AND objid = %s AND objsubid = 2 "
+        "AND mode = 'ExclusiveLock' AND granted AND pid = pg_backend_pid())"
+    )
+
+    def __init__(self, conn: psycopg.Connection, key1: int, key2: int) -> None:
+        self._conn = conn
+        self._key1 = key1
+        self._key2 = key2
+        self.acquired: bool = False
+        try:
+            self.backend_pid: int | None = conn.info.backend_pid
+        except psycopg.Error:  # pragma: no cover - dead on arrival
+            self.backend_pid = None
+
+    def still_held(self) -> bool:
+        if not self.acquired:
+            return False
+        conn = self._conn
+        if conn is None or conn.closed:
+            return False
+        try:
+            row = conn.execute(self._CHECK_SQL, (self._key1, self._key2)).fetchone()
+        except psycopg.Error:
+            return False
+        return bool(row is not None and row[0])
+
 
 # --- small generic helpers -----------------------------------------------------------------
 
