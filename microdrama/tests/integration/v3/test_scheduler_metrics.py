@@ -43,8 +43,7 @@ SLO_WINDOW_START, SLO_WINDOW_END = metrics.summary_date_window(SLO_CLAIMED)
 def _owner_session(conn) -> tuple[UUID, UUID]:
     owner, session = uuid.uuid4(), uuid.uuid4()
     conn.execute(
-        "INSERT INTO owners (id, username, password_hash, active) "
-        "VALUES (%s, %s, 'x', true)",
+        "INSERT INTO owners (id, username, password_hash, active) VALUES (%s, %s, 'x', true)",
         (owner, f"s5-{owner.hex[:8]}"),
     )
     conn.execute(
@@ -202,17 +201,29 @@ def _amendment(conn, season_id: UUID) -> UUID:
     return amendment_id
 
 
-def _post(conn, episode_id: UUID, approval_id: UUID, *, scheduled_utc: datetime,
-          slot_kind: str = "FULL_EPISODE", state: str = "SCHEDULED"):
+def _post(
+    conn,
+    episode_id: UUID,
+    approval_id: UUID,
+    *,
+    scheduled_utc: datetime,
+    slot_kind: str = "FULL_EPISODE",
+    state: str = "SCHEDULED",
+):
     package_id = uuid.uuid4()
     conn.execute(
         "INSERT INTO release_packages (id, episode_id, version, package_hash, body, "
         "media_hashes, management_policy_hash, release_scope_hash, status) VALUES "
         "(%s, %s, (SELECT coalesce(max(version), 0) + 1 FROM release_packages "
         "WHERE episode_id = %s), %s, '{}'::jsonb, '[]'::jsonb, %s, %s, 'READY')",
-        (package_id, episode_id, episode_id,
-         uuid.uuid4().hex + uuid.uuid4().hex[:32].ljust(32, "0"),
-         "e" * 64, "f" * 64),
+        (
+            package_id,
+            episode_id,
+            episode_id,
+            uuid.uuid4().hex + uuid.uuid4().hex[:32].ljust(32, "0"),
+            "e" * 64,
+            "f" * 64,
+        ),
     )
     asset_id = uuid.uuid4()
     conn.execute(
@@ -220,8 +231,13 @@ def _post(conn, episode_id: UUID, approval_id: UUID, *, scheduled_utc: datetime,
         "media, descriptor, state, provenance, episode_id) VALUES "
         "(%s, 'VIDEO', %s, %s, 1, 'video/mp4', %s, '{}'::jsonb, 'ACCEPTED', "
         "'FAKE_SYNTHETIC', %s)",
-        (asset_id, f"renders/{asset_id}", "1" * 64,
-         jsonb({"media_type": "video/mp4", "duration_ms": 1000}), episode_id),
+        (
+            asset_id,
+            f"renders/{asset_id}",
+            "1" * 64,
+            jsonb({"media_type": "video/mp4", "duration_ms": 1000}),
+            episode_id,
+        ),
     )
     post_id = uuid.uuid4()
     conn.execute(
@@ -338,8 +354,7 @@ def test_buffer_counts_distinct_future_dates_of_bound_posts(db: Database) -> Non
         # a PAST date never counts
         _post(conn, ep1, approval, scheduled_utc=NOW - timedelta(days=1))
         # non-full-episode slot kinds never inflate the buffer
-        _post(conn, ep1, approval, scheduled_utc=NOW + timedelta(days=3),
-              slot_kind="PROMO_CUT")
+        _post(conn, ep1, approval, scheduled_utc=NOW + timedelta(days=3), slot_kind="PROMO_CUT")
         _post(conn, ep1, approval, scheduled_utc=NOW + timedelta(days=3), slot_kind="HOOK")
     with db.transaction(readonly=True) as tx:
         days = metrics.buffer_days_ahead(tx, local_today=CLAIMED)
@@ -418,8 +433,14 @@ def test_metric_payloads_carry_the_pinned_integer_fields(db: Database) -> None:
 # --- health (N6-11) -----------------------------------------------------------------------------
 
 
-def _tick(db: Database, *, status: str, finished_at: datetime | None,
-          errors: list[str] | None = None, started_at: datetime | None = None) -> None:
+def _tick(
+    db: Database,
+    *,
+    status: str,
+    finished_at: datetime | None,
+    errors: list[str] | None = None,
+    started_at: datetime | None = None,
+) -> None:
     with db.transaction() as tx:
         tx.execute(
             "INSERT INTO scheduler_ticks (id, started_at, finished_at, host, pid, status, "
@@ -453,8 +474,7 @@ def test_health_never_succeeded_and_skips_confer_nothing(db: Database) -> None:
         result = metrics.health(tx, now=NOW, interval_s=60)
     assert result["healthy"] is False and result["last_success_age_s"] is None
     # a FAILED tick is not a success; a skip wrote nothing at all
-    _tick(db, status="FAILED", finished_at=NOW - timedelta(seconds=10),
-          errors=["w01-research: x"])
+    _tick(db, status="FAILED", finished_at=NOW - timedelta(seconds=10), errors=["w01-research: x"])
     with db.transaction(readonly=True) as tx:
         result = metrics.health(tx, now=NOW, interval_s=60)
     assert result["healthy"] is False
@@ -462,9 +482,12 @@ def test_health_never_succeeded_and_skips_confer_nothing(db: Database) -> None:
 
 
 def test_health_counts_trigger_and_sweep_item_errors(db: Database) -> None:
-    _tick(db, status="SUCCEEDED", finished_at=NOW - timedelta(seconds=30),
-          errors=["w01-research: trigger failure",
-                  "w05-render-dispatch: shot sh1: item failure"])
+    _tick(
+        db,
+        status="SUCCEEDED",
+        finished_at=NOW - timedelta(seconds=30),
+        errors=["w01-research: trigger failure", "w05-render-dispatch: shot sh1: item failure"],
+    )
     with db.transaction(readonly=True) as tx:
         result = metrics.health(tx, now=NOW, interval_s=60)
     assert result["errors_24h"] == 2

@@ -15,7 +15,7 @@ and decimal rates are rendered for display only.
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -152,9 +152,7 @@ def health(tx: Tx, *, now: datetime, interval_s: int) -> dict[str, Any]:
     interval_s = int(interval_s)
     if interval_s < 1:
         raise ValueError(f"interval must be positive seconds, got {interval_s!r}")
-    last = tx.fetchval(
-        "SELECT max(finished_at) FROM scheduler_ticks WHERE status = 'SUCCEEDED'"
-    )
+    last = tx.fetchval("SELECT max(finished_at) FROM scheduler_ticks WHERE status = 'SUCCEEDED'")
     window_start = now - timedelta(hours=24)
     errors_24h = int(
         tx.fetchval(
