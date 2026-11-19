@@ -505,7 +505,18 @@ def test_a_t16_populated_0027_upgrade_to_head(pg_server_dsn: str) -> None:
             jobs_before = tx.fetchall("SELECT * FROM jobs ORDER BY id")
 
         applied = migrate(dsn)
-        assert applied == ["0028", "0029", "0030", "0031", "0032", "0033", "0034", "0035", "0036", "0050"]
+        assert applied == [
+            "0028",
+            "0029",
+            "0030",
+            "0031",
+            "0032",
+            "0033",
+            "0034",
+            "0035",
+            "0036",
+            "0050",
+        ]
 
         with db.transaction(readonly=True) as tx:
             # every existing row compared and unchanged in its pre-existing columns
@@ -1802,8 +1813,7 @@ def test_a6b_0050_scheduler_tables_upgrade(pg_server_dsn: str) -> None:
 
         # the partial PENDING index exists (the recovery pass's scan)
         indexed = conn.execute(
-            "SELECT count(*) FROM pg_indexes WHERE indexname = "
-            "'scheduler_effect_intents_pending'"
+            "SELECT count(*) FROM pg_indexes WHERE indexname = 'scheduler_effect_intents_pending'"
         ).fetchone()[0]
         assert indexed == 1
 
