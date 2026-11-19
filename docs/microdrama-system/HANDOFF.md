@@ -4,7 +4,48 @@
 
 Everything below this section is history. This section is the live state.
 
-### RESUME HERE: 18 Nov 18:20Z (Opus session 7cfbea7c ends; the next session drives with ai-chain)
+### RESUME HERE: 19 Nov 02:00Z (Opus session bd3ac012; Opus off pace, so this session only routed)
+
+**What happened overnight.**
+- A3 ship head `3020124`: the gate (`a3-gate2`) is **red**: 3,259 unit passed and 1 failed,
+  `test_t031_h2b_lf_luna.py::test_l1_l2_shot_scoped_costume_change_stages_and_binds`
+  (`EffectDenied: native staging requires the current canonical sample job/hold`). It was green at
+  `86f6e2e`, so an A3 fix commit turned it red. Contract, integration and pilot did not run.
+  **A3 is not accepted yet**, and the `a3r6-*` docs stay uncommitted.
+- A4 built `3020124..e8ceefd` (4.5 h). The chain stopped at verify (exit 4) on 1 contract failure:
+  `test_states_routes_jobs.py::test_job_specs` (`len(JOB_SPECS_BY_TYPE)` 30 vs `len(JOB_SPECS)`
+  23). A4's verify never ran `tests/unit`.
+- Opus review C is DONE. Review B is half written (`IN PROGRESS`): it hit the 5h limit, and the
+  pace rule then refused it 36 times.
+
+**Now running as systemd units** (scripts in `.scratch/orchestrator-scripts/`):
+
+| Unit | What it does | Log lines |
+|---|---|---|
+| `a4-verify-fix-chain` | Flash fixes both reds (`a4-verify-fix-brief.md`, falls back to `build`). Then it reopens `dramabox-a4` at verify: state backed up to `dramabox-a4.json.pre-a4vf`, verify set to pending, `after_build` set to the new head. Then it resumes the chain. `a4.toml` verify now includes the full `tests/unit` (timeout 7200 s). The review is still held until 20 Nov 10:40Z. | `[a4vf]`, `[a4-chain]` |
+| `a5-pipeline` | GLM drafts `a5-build-brief.md` and `chains/a5.toml` (`a5-brief-draft-brief.md`). It waits for A4's verify to pass, then creates worktree `.scratch/a5-ui` (`feat/a5-ui`) from A4's head and runs ai-chain `dramabox-a5`. The A5 review is also held until 20 Nov 10:40Z. | `[a5]` |
+| `v3-opus-review-b3` | Phase B Opus review under the normal pace rule, retried every 30 min for up to 60 h. On pace again around 20 Nov 01:00Z if no other session uses Opus. | `[opus-review]` |
+
+```bash
+journalctl -u a4-verify-fix-chain -o cat --no-pager | grep -E '^\['
+journalctl -u a5-pipeline -o cat --no-pager | grep -E '^\['
+journalctl -u v3-opus-review-b3 -o cat --no-pager | grep -E '^\[' | tail -2
+python3 ~/.claude/scripts/ai_chain.py status
+```
+
+**Next session, in order:**
+1. If `[a4vf]` says NEEDS RULING: read `a4-verify-fix-REPORT.md` and rule on it.
+   If the A4 verify passes, `tests/unit` is green at the A4 head, which covers A3's red too. Then
+   accept A3, using the same head for the gate (`a3-gate-sha.sh <sha>` for contract, integration
+   and pilot), and commit the `a3r6-*` docs.
+2. **A5 was pipelined on A4's pre-review head** (the "judgment call" in the 18 Nov notes, taken for
+   speed). If A4's review leads to a fix round, rebase `feat/a5-ui` onto A4's fixed head before
+   A5's fix round or merge.
+3. B review lands: run the 18 Nov list, item 2 (CUT/OPERATOR items, `DECISIONS.md`, the v0.5
+   briefs).
+4. LOCK-ORDER v1.4, then A6a → A6b → A6c, as in the 18 Nov list.
+
+### Previous resume: 18 Nov 18:20Z (Opus session 7cfbea7c ends; the next session drives with ai-chain)
 
 **Running as systemd units.** They survive the session. Scripts are in
 `/tmp/claude-0/-root-AIVORA/7cfbea7c-a093-43f5-8f49-a3e822a6adb3/scratchpad/keep/`, with a durable

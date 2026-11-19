@@ -10,11 +10,13 @@ safety_path = true
 size = "L"
 build_effort = "xhigh"
 fix_effort = "xhigh"
-verify_timeout_s = 5400
+# 19 Nov: full tests/unit added to verify (A4's first verify never ran it); it takes ~61 min under load.
+verify_timeout_s = 7200
 # Codex week was at 99% on 18 Nov (resets 20 Nov 10:31Z): hold the review until after the reset.
 review_not_before = "2026-11-20T10:40:00Z"
 verify = [
   "head -8 /root/AIVORA/drama-box/docs/microdrama-system/v3-workflow/a4-build-REPORT.md | grep -q 'A4: ALL PACKAGES DONE'",
   "cd microdrama && make lint",
+  "cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/a4-chain-verify-unit-basetemp tests/unit",
   "cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/a4-chain-verify-basetemp tests/integration/v3 tests/contract",
 ]
