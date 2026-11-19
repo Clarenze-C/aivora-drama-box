@@ -1,6 +1,6 @@
 # Drama Box v3 — series production workflow: MASTER SPEC
 
-**Version 0.4.6, 13 Nov 2026.** Author: Opus orchestrator. (v0.4.6 folds the two "as v0.1 §4.1/§4.2" clauses into §4.1/§4.2 and retires the v0.1/v0.3 snapshot files; no rule changes. v0.4.5 changed only the §6 "Voice by emotion" rule: one neutral voice reference per speaker, emotion carried by the prompt; DECISIONS "D2 revised again". v0.4.4 changed only the §10.0 schema-ownership sentence, per the A1 design note §3. v0.4.4 changes only the §10.0 schema-ownership sentence, per the A1 design note §3. v0.4.3 changed only the Botnoi catalogue clause in §4, from the operator's Botnoi facts; DECISIONS "D2 update". v0.4.2 changed only how LLM calls run: §1 rule 3, §4 bible note, §10.0 rows, §10.1, §16 A0 row; see [phase-A0-spec.md](phase-A0-spec.md) v0.2 §11. v0.4.1 changed the §10.0 `LlmService` row.)
+**Version 0.4.7, 19 Nov 2026.** Author: Opus orchestrator. (v0.4.7 adds §4.6.1 production failure controls: four phase D obligations R-6.5–R-6.8, tests V3-AT-35–38, open item O-13; DECISIONS "Production failure controls"; no other rule changes. v0.4.6 folds the two "as v0.1 §4.1/§4.2" clauses into §4.1/§4.2 and retires the v0.1/v0.3 snapshot files; no rule changes. v0.4.5 changed only the §6 "Voice by emotion" rule: one neutral voice reference per speaker, emotion carried by the prompt; DECISIONS "D2 revised again". v0.4.4 changed only the §10.0 schema-ownership sentence, per the A1 design note §3. v0.4.4 changes only the §10.0 schema-ownership sentence, per the A1 design note §3. v0.4.3 changed only the Botnoi catalogue clause in §4, from the operator's Botnoi facts; DECISIONS "D2 update". v0.4.2 changed only how LLM calls run: §1 rule 3, §4 bible note, §10.0 rows, §10.1, §16 A0 row; see [phase-A0-spec.md](phase-A0-spec.md) v0.2 §11. v0.4.1 changed the §10.0 `LlmService` row.)
 
 **Status: BINDING MASTER.**
 - Codex critique rounds 1–2 are applied: [codex-spec-critique.md](codex-spec-critique.md) (V3C-1..34) and
@@ -20,8 +20,8 @@
 **Precedence (MA14).** Where sources conflict, the higher one wins:
 1. The operator's latest dated instruction, recorded in [DECISIONS.md](DECISIONS.md).
 2. [DECISIONS.md](DECISIONS.md).
-3. [REQUIREMENTS.md](REQUIREMENTS.md): 68 R-IDs (R-1.1 … R-12.13, including R-3.7 and R-12.13 from its
-   preamble).
+3. [REQUIREMENTS.md](REQUIREMENTS.md): 72 R-IDs (R-1.1 … R-12.13, including R-3.7 and R-12.13 from its
+   preamble, and R-6.5–R-6.8 added in v0.4.7).
 4. **This master spec.**
 5. (v0.4.6) The v0.1 baseline is no longer a source: its two inherited clauses are folded into §4.1/§4.2.
 
@@ -448,6 +448,107 @@ has V4.
   - Implements the existing `ASRProvider` / `MediaReviewProvider` protocols (§10.3).
 - **Acceptance:** missing or rejected required clips block assembly. A diagnostic preview is marked
   non-approvable. Critical findings block Gate 2.
+
+### 4.6.1 Production failure controls (operator, 19 Nov 2026; R-6.5–R-6.8)
+
+Phase D builds all four controls from its first package. None is a post-pilot add-on. Reasons and
+sources: DECISIONS "Production failure controls".
+
+**(a) Root-cause ladder before any shot re-render (R-6.5).**
+- A QA finding or Gate 2 note that would repair `SHOT` first runs a recorded diagnosis. The rungs run
+  in this order and stop at the first hit:
+  1. **Shot plan:** does the compiled `ShotPlanV3` prompt ask for, or imply, the symptom? A hit
+     repairs the new target `SHOT_PLAN`: edit the shot's prompt text, then recompile.
+  2. **Keyframe:** re-inspect the bound keyframes with the T042a preflight inspector, for the
+     finding's dimension. If the still already shows the defect, repair the new target `KEYFRAME`:
+     regenerate the frame through C's image adapter, under the Nano Banana lock (§10.2).
+  3. **Render:** only then repair `SHOT`, with a re-render.
+- Each rung's verdict (hit, miss or `UNKNOWN`) and its evidence persist on the repair plan. An
+  `UNKNOWN` rung moves on to the next rung and is shown at Gate 2. It is never recorded as a
+  checked miss.
+- **Same inputs, same defect:** after one re-render, a further `SHOT` attempt whose prompt hash and
+  keyframe hashes are both unchanged is refused (a typed refusal). It goes to the operator with the
+  ladder evidence. The existing caps still apply: 3 attempts per shot and 2 final repair rounds
+  (`ProductionLimits`).
+- **A fix keeps the scene whole:** a `SHOT_PLAN` or `KEYFRAME` repair re-runs the keyframe
+  preflight against the shot's typed expectations (identity, wardrobe, props, location layout)
+  before any render. A fix that removes a required element is refused, even when the flagged
+  symptom is gone.
+- **Gate 2 notes describe symptoms, never causes:**
+  - The timecoded feedback gains a `VISUAL_GLITCH` category ("something looks or moves wrong").
+  - It also gains a `where_visible` field: `STILL`, `MOTION_ONLY` or `UNSURE`.
+  - The operator never picks a stage; the ladder does. `where_visible` is recorded as an
+    observation and never skips a rung.
+  - D registers the category, the field and the two new repair targets as an **explicit compatible
+    extension** of A's Gate 2 feedback contract and the frozen `RepairTarget` set, in the same way
+    as F's FD5.
+
+**(b) Systemic-failure stop (R-6.6).**
+- **Failure class:** every failed paid unit in D's lanes (keyframe repair, render, clip QA)
+  records one class:
+  - `AUTH`;
+  - `QUOTA`;
+  - `PROVIDER_DOWN` (5xx or timeouts);
+  - `TEMPLATE` (keyed by the route template hash);
+  - `DETECTOR_UNAVAILABLE` (a required check's coverage is `UNAVAILABLE`);
+  - `CONTENT` (one shot's QA finding).
+- **Trip rule (defaults, calibrated in P1):** either of these trips the stop:
+  - 3 consecutive failures of one non-`CONTENT` class, across at least 2 different shots;
+  - the same `check_id` failing on at least 3 different shots of one episode.
+- **Scope:**
+  - `AUTH`, `QUOTA`, `PROVIDER_DOWN` and `DETECTOR_UNAVAILABLE` stop every season that uses that
+    provider or detector.
+  - `TEMPLATE` and `CONTENT` stop only that season.
+- **On trip:**
+  - no new paid dispatch inside the scope;
+  - in-flight work finishes, or shuts down by the T031 shutdown rules;
+  - the scope enters side state `PAUSED_SYSTEMIC`, recording the class and evidence (registered in
+    the shared state registry);
+  - the bot sends its existing *blocked* event with a deep link;
+  - only the operator resumes.
+
+  Approved releases keep publishing (§2.2).
+- **Item-local failures never trip it.** A single shot's `CONTENT` failure parks that shot on the
+  repair path and then with the operator. The rest of the episode continues.
+- **Operator stop file:** one file, at a path given in the runbook. D's adapters check it before
+  every paid dispatch. While it exists, no season gets new paid work, with the same side state and
+  alert. Extending it to A's other paid workers is O-13.
+
+**(c) Structural-motion check: it flags, it never fixes (R-6.7).**
+- Clip QA computes dense optical flow on every rendered clip. It uses a classical method with no
+  model weights (OpenCV's, for example), so it needs no detector licence. It renders an overlay that
+  marks high-motion areas in red over the frames.
+- On shots where `ShotPlanV3` sets a locked or gentle camera, sustained motion outside the regions
+  the identity check gives for the characters is flagged as `structural_motion`: walls, door frames,
+  furniture or floors that bend. If no character regions exist, the whole frame is checked and
+  coverage is `PARTIAL`.
+- **Flag only:**
+  - its outcome is never `PASS`;
+  - it never starts a repair by itself;
+  - the overlay sits next to the clip at Gate 2 as a recorded human check;
+  - a flag the operator confirms goes through the ladder (a).
+- It runs on the VPS CPU under `systemd-run -p CPUQuota=45%`, or on the A40 inside the QA image, and
+  its time is metered (§11).
+
+**(d) One failure log across stages (R-6.8).**
+- **Today** QA failures live in three places, each in a different shape:
+  - clip and Gate 2 findings in `qa_findings` (with `feedback_events` and `repair_plans`);
+  - keyframe preflight verdicts in `domain_events`;
+  - C's candidate-image findings on the candidate (C §9).
+- **The view:** D adds one read-only view over all three, with one row per failure. Its fields:
+  - `stage_seen`: `CANDIDATE_IMAGE`, `KEYFRAME`, `CLIP`, `EPISODE` or `GATE2`;
+  - `where_visible`, `check_id` and the failure class;
+  - season, episode and shot;
+  - severity and outcome;
+  - the ladder verdicts and the repair plan;
+  - `stage_fixed`: the stage whose repair resolved the failure, set when the finding resolves.
+- **No source table changes.** Clip findings carry their shot. Episode-level findings map to shots
+  through the EDL time ranges, and from there to the shot's keyframe verdicts.
+- **Who reads it:**
+  - the stop (b) counts its failures from the view;
+  - the ladder (a) reads keyframe verdicts through it;
+  - a per-season report shows, for each stage, the failures seen there against the failures fixed
+    there.
 
 ### 4.7 Step 7: Edit
 
@@ -889,7 +990,7 @@ exercises neither flow.
 | A | V3-AT-1, 2, 13, 16 (as superseded, §19.2), 20, 21 |
 | B | V3-AT-3, 4, 18, 19 |
 | C | V3-AT-5, 6, 7, 15, 22, 23, 28 (Drama-side lock with a simulated competitor), **33** (new: every asset has a complete `ProvenanceRecord`; output inspection catches injected text/brand/likeness) |
-| D | V3-AT-8, 9, 24, 26 |
+| D | V3-AT-8, 9, 24, 26, **35, 36, 37, 38** (new in v0.4.7: the §4.6.1 failure controls) |
 | E | V3-AT-10, 25 (all derivatives; D supplies the binding evidence) |
 | F | V3-AT-11, 12, 29 (**the** 30-episode release simulation), 30 (amendment vs job vs publication race), 31 |
 | G | V3-AT-14, 17, 32 (composed restore), **34** (new: the all-gate end-to-end composition test), the cross-system Nano Banana lock with real ARISA (AT-28's live half), and LIVE §16.3 |
@@ -932,6 +1033,10 @@ rule: for V3-AT-8's voice, one neutral reference per speaker (§6, v0.4.5).
 | V3-AT-30 | Race amendment against job completion and publication; stale results and old approvals cannot release changed artifacts. |
 | V3-AT-31 | Extend during release and after completion, including changed cast; existing published hashes and authority remain intact. |
 | V3-AT-32 | Restore DB and objects together; resume scheduler/outbox/jobs without duplicate effects. Document notification ambiguity honestly. |
+| V3-AT-35 | Inject a fixture defect into the shot prompt, then into a keyframe, then into the render only. The ladder names `SHOT_PLAN`, `KEYFRAME` and `SHOT` in turn, and the first two cases use no render attempt before their fix. A third `SHOT` attempt with unchanged prompt and keyframe hashes is refused. A fix that removes a required prop is refused. |
+| V3-AT-36 | Simulated `AUTH` failures on 3 shots trip the stop: no new paid dispatch, `PAUSED_SYSTEMIC` on every season using that provider, one bot alert, and resume only by the operator. One shot's `CONTENT` failure does not trip it, and the rest of the episode renders. The stop file blocks the next paid dispatch. |
+| V3-AT-37 | A fixture clip with a bending door frame on a locked-camera shot gets a `structural_motion` flag and an overlay at Gate 2. The check never yields `PASS` and starts no repair on its own. |
+| V3-AT-38 | Failures injected at the candidate, keyframe, clip and Gate 2 stages each appear exactly once in the failure view with the right `stage_seen`. After a `KEYFRAME` repair resolves a clip finding, the view shows `stage_fixed = KEYFRAME`. |
 
 ### 15.2 Requirement ownership: every R-ID has exactly one accountable phase
 
@@ -941,12 +1046,12 @@ rule: for V3-AT-8's voice, one neutral reference per speaker (§6, v0.4.5).
 | A | R-11.2, R-11.3, R-11.4, R-11.5, R-11.6, R-12.6, R-12.7 |
 | B | R-1.1, R-1.2, R-1.3, R-1.4, R-2.1, R-2.2, R-2.3, R-2.4, R-2.5, R-3.1, R-3.2, R-3.3, R-3.4, R-3.5, R-3.6 |
 | C | R-4.1, R-4.2, R-4.3, R-4.4, R-4.5, R-4.6, R-4.7, R-4.8, R-4.9, R-4.10, R-4.11, R-12.1, R-12.2, R-12.3, R-12.4, R-12.5, R-12.9 |
-| D | R-5.1, R-5.2, R-5.3, R-5.4, R-5.5, R-6.1, R-6.2, R-6.3, R-6.4 |
+| D | R-5.1, R-5.2, R-5.3, R-5.4, R-5.5, R-6.1, R-6.2, R-6.3, R-6.4, R-6.5, R-6.6, R-6.7, R-6.8 |
 | E | R-7.1, R-7.2, R-7.3, R-7.4, R-7.5, R-7.6, R-7.7, R-12.8 |
 | F | R-3.7, R-8.1, R-8.2, R-8.3, R-9.1, R-9.2, R-10.1, R-10.2 |
 | G | R-11.1, R-12.10, R-12.11, R-12.13 |
 
-**Total: 68.** The union equals the full R-ID set with no duplicates (MA23b).
+**Total: 72** (68 + R-6.5–R-6.8 in v0.4.7). The union equals the full R-ID set with no duplicates (MA23b).
 
 Findings that need no phase owner are master-level decisions: V3C-1, V3C-2, V3R-12 (N44).
 
@@ -1026,6 +1131,7 @@ The proposed thresholds below are confirmed or adjusted by the operator from P1/
 | O-10 | Botnoi expressions | Resolved: V4 Studio only, so manual upload |
 | O-11 | Botnoi commercial basis | Resolved: `OPERATOR_ATTESTED` (DECISIONS, 11 Nov) |
 | O-12 | Speaking cap | Resolved: 5 per episode, ≤2 per shot |
+| O-13 | Operator stop file (§4.6.1 b) for paid work outside D's lanes (A's LLM, image, voice and music workers) | D's lanes honour it from D's first package; a later A package adopts it, when the operator decides |
 
 ### 19.2 Superseded v0.1 clauses (MA14)
 

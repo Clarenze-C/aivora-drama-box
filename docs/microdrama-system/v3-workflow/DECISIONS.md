@@ -335,3 +335,51 @@ review's BLOCKING and SHOULD findings.
 - **OC-C1 (keep, B):** C9b season-2 import stays in C.
 - **OC-C3 (keep, B):** the adopt-at-insert helper stays in C9.
 - **OC-O2:** answered by the three rulings above.
+
+## Production failure controls (operator, 19 Nov)
+
+The operator read two write-ups of unattended AI video production and asked for their lessons to
+be built into phase D from the start, not filed as cards. The write-ups:
+- goldrushcomputing.com/en/blog/unattended-batch-production: 100 Shorts produced unattended, with
+  next-morning bulk review;
+- mindstudio.ai/blog/ai-video-generation-system-multi-agent-workflows: a parallel multi-agent
+  catalogue-to-video pipeline.
+
+Rulings (SPEC-v3 v0.4.7 §4.6.1, R-6.5–R-6.8, V3-AT-35–38):
+- **Root-cause ladder (R-6.5).** A reviewer's guess at the failing stage is not adopted. Goldrush's
+  `redo_from` column failed:
+  - a ripple blamed on video came from the still-image prompt, after 5 useless re-renders;
+  - 3 of 4 later "video-only" issues came from the image prompt.
+
+  Their fix is adopted instead. The reviewer records the symptom and `where_visible`, and the
+  pipeline diagnoses: prompt, then still, then render.
+- **Systemic-failure stop (R-6.6).** Goldrush stops the whole batch on any failure, because most
+  failures are systemic. MindStudio parks failed items and keeps going. Both are adopted, split by
+  failure class: systemic classes stop paid work in their scope, and one shot's own failure parks
+  only that shot. The operator stop file covers D's lanes now. The other paid workers are O-13.
+- **Structural-motion check (R-6.7), flag only.** Optical flow caught warping pillars and
+  floorboards. But the agent misread it twice:
+  - it recommended dropping a clip whose red band was water running off a roof;
+  - it removed the floorboards to pass the metric, so the gate lost its beam.
+
+  So it flags for Gate 2, never fixes by itself, and every prompt or keyframe fix is re-checked
+  against the shot's required elements.
+- **One failure log (R-6.8).** Checked 19 Nov:
+  - clip and Gate 2 failures are fully logged in `qa_findings`;
+  - keyframe verdicts are only in `domain_events`;
+  - C puts candidate-image findings on the candidate.
+
+  One read-only view joins the three, and the stop and the ladder read from it.
+- **Already covered, no change:** Drama Box already matches the write-ups on these:
+  - no mid-run human checks; Gate 2 reviews finished episodes;
+  - each LLM call runs isolated;
+  - checks run before generation;
+  - job IDs are idempotent;
+  - the outbox has a dead-letter queue;
+  - calendar-bound publishing.
+- **Deliberately different:** MindStudio's automatic fallback to a second model is not adopted. The
+  "no silent provider fallback" rule stands (SPEC-v3 §10.1).
+- **Not adopted now:** Goldrush's rules file, where each correction is added with its reason. It
+  would conflict with the repair rule that "ambiguous local comments do not become global
+  preferences" (`SPEC.md`, the V2 spec) unless the operator approves each rule. Left for a later
+  decision.

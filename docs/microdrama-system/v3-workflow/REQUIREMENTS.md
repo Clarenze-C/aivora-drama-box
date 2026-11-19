@@ -125,6 +125,10 @@ metadata drafts **before** review, so the stepper shows Metadata = 8 and Review 
 | R-6.2 | Automatic QA per clip (identity, lipsync, Thai speech, wardrobe/prop continuity); bounded auto-retries; then **takes per shot**: 1 or 2–3 for picks (Q2). | PART (QA observers are mock) |
 | R-6.3 | Budget per episode is enforced. **Real cost is unknown until T031:** a 3–5 minute episode is about 36–60 clips plus retries, and the current policy cap is **US$10 per episode**. | Measured in T031 |
 | R-6.4 | Progress bar: clips rendered / accepted / retrying, out of N. | PART (progress model counts shots) |
+| R-6.5 | **Root-cause ladder:** before any shot re-render, check the shot prompt, then the keyframe, then the render. Fix the earliest stage that shows the defect. Never re-render with unchanged inputs twice. Gate 2 notes describe the symptom and where it is visible (still / motion only), never the stage (SPEC-v3 §4.6.1 a). | PART (the repair planner root-causes to the smallest scope, but every visual defect goes to a re-render) |
+| R-6.6 | **Systemic-failure stop:** repeated failures of one kind (login, quota, provider down, one template, the same check on 3 shots) stop new paid work and alert the bot; one shot's own failure only parks that shot. Includes an operator stop file (§4.6.1 b). | NEW (budget caps and quota pauses exist; no failure-streak stop, no stop switch) |
+| R-6.7 | **Structural-motion check:** optical-flow overlay on every clip flags walls, doors, furniture or floors that bend. It flags for Gate 2 and never fixes on its own (§4.6.1 c). | NEW |
+| R-6.8 | **One failure log:** every QA failure, from candidate images, keyframes, clips or Gate 2, is queryable in one place with the stage that saw it and the stage that fixed it (§4.6.1 d). | PART (logged in three places, in three shapes) |
 
 ## 7. Edit (auto)
 
