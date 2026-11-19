@@ -178,6 +178,18 @@ def build_v3_ui_router(
         view = projection.season_view(principal, season_id, selected_episode_id=episode)
         return _page(request, principal, season_id, "v3_home.html", view=view, title="V3 Home")
 
+    # --- the Episodes board (R-11.3): one mini-stepper row per episode --------------------------
+
+    @router.get("/ui/v3/seasons/{season_id}/episodes", response_class=HTMLResponse)
+    def episodes_board(
+        season_id: UUID,
+        request: Request,
+        principal: Annotated[Principal, Depends(page_principal)],
+    ) -> HTMLResponse:
+        require_human_owner(principal)
+        view = projection.season_view(principal, season_id)
+        return _page(request, principal, season_id, "v3_episodes.html", view=view, title="Episodes")
+
     return router
 
 

@@ -42,6 +42,21 @@
 
   {% block v3_content %}{% endblock %}
 
+  <section>
+    <h2>Stage notes</h2>
+    <ul>
+      {% for tab in view.tabs %}
+      <li data-tab-note="{{ tab.tab }}">
+        <strong>{{ tab.tab if tab.tab != 'launch' else 'L' }}. {{ tab.label }}</strong> —
+        {{ tab.status.value }}{% if tab.status_reason %} ({{ tab.status_reason }}){% endif %}.
+        {% if tab.primary_action.enabled %}{{ tab.primary_action.label }}{% else %}
+        {{ tab.primary_action.label }}: {{ tab.primary_action.disabled_reason }}{% endif %}
+        {% if tab.unavailable_reason %}<span class="muted">{{ tab.unavailable_reason }}.</span>{% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+  </section>
+
   {% if view.episodes %}
   <section>
     <h2>Selected episode</h2>
