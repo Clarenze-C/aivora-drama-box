@@ -29,6 +29,7 @@ import argparse
 import json
 import os
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
@@ -42,7 +43,7 @@ from microdrama.contracts.errors import MicrodramaError
 from microdrama.contracts.infra import Clock, IdGenerator
 from microdrama.contracts.providers import PodProvider
 from microdrama.core.clock import SystemClock, UuidIds
-from microdrama.core.events import append_event, list_events
+from microdrama.core.events import append_event, append_event_once, list_events
 from microdrama.persistence.db import Database, Tx, update_with_revision
 from microdrama.rendering.finality import (
     LeaseBillingFinality,
@@ -137,6 +138,9 @@ class Janitor:
         self._settings = settings
         self._config = config
         self._manager = PodManager(provider, clock, config, stop_attempts=config.stop_attempts)
+        # A6b §3: the scheduler's ownership guard (None when the janitor runs
+        # standalone); checked before each janitor item.
+        self._item_guard: Callable[[], None] | None = None
         # T045-FIX F-1: owned Pod ids the current sweep's orphan scan still sees
         # (None until a scan runs or when the scan failed - never an empty set,
         # which would claim the provider listed nothing).
@@ -153,8 +157,16 @@ class Janitor:
     def _lease_event(
         self, tx: Tx, lease_id: UUID, event_type: str, payload: dict[str, Any], now: datetime
     ) -> None:
-        append_event(
+        """Append a lease-lifecycle event through the append-once path (A6b §4,
+        N6R2-1): a deterministic ``event_id`` per (lease, event type) occurrence,
+        so a crashed sweep's replay returns the stored event instead of
+        double-incrementing the aggregate sequence. Every janitor lease event is
+        a once-per-lease occurrence (terminal states once, ``release_started``
+        guarded by its own scan, the podless contradiction guarded by
+        ``contradicted_at IS NULL``)."""
+        append_event_once(
             tx,
+            event_id=uuid5(RENDERING_NAMESPACE, f"janitor:lease:{lease_id}:{event_type}"),
             aggregate_type="pod_lease",
             aggregate_id=lease_id,
             event_type=event_type,
@@ -164,10 +176,33 @@ class Janitor:
         )
 
     def _evidence(
-        self, subject_key: str, event_type: str, payload: dict[str, Any], now: datetime
+        self,
+        subject_key: str,
+        event_type: str,
+        payload: dict[str, Any],
+        now: datetime,
+        *,
+        once: bool = False,
     ) -> None:
+        """Append janitor evidence. ``once=True`` marks a canonical-once
+        occurrence (a replay through the append-once path with a deterministic
+        ``event_id`` returns the stored event — N6R2-1); recurring observation
+        types (``action_failed`` per failure, ``billing_ingested`` per window)
+        keep generated ids, because each occurrence is a new observation."""
         aggregate_id = uuid5(RENDERING_NAMESPACE, f"janitor:{subject_key}")
         with self._db.transaction() as tx:
+            if once:
+                append_event_once(
+                    tx,
+                    event_id=uuid5(RENDERING_NAMESPACE, f"janitor:{subject_key}:{event_type}"),
+                    aggregate_type="janitor_action",
+                    aggregate_id=aggregate_id,
+                    event_type=event_type,
+                    payload=payload,
+                    correlation_id=aggregate_id,
+                    occurred_at=now,
+                )
+                return
             append_event(
                 tx,
                 aggregate_type="janitor_action",
@@ -180,16 +215,32 @@ class Janitor:
 
     # --- sweep -------------------------------------------------------------------------
 
-    def sweep(self) -> JanitorReport:
+    def _guard(self) -> None:
+        if self._item_guard is not None:
+            self._item_guard()
+
+    def sweep(self, *, guard: Callable[[], None] | None = None) -> JanitorReport:
+        """One full sweep. ``guard`` (A6b §3): called before each phase and each
+        janitor item; raising stops the sweep before the next independently
+        started action. The janitor's own transactions are unchanged."""
+        self._item_guard = guard
         now = self._now()
         report = JanitorReport(swept_at=now)
-        self._sweep_leases(now, report)
-        self._sweep_provider_orphans(now, report)
-        self._complete_absent_terminal_terminates(now, report)
-        self._sweep_unbound_holds(now, report)
-        self._sweep_billing_ingestion(now, report)
-        self._sweep_open_ownership(now, report)
-        self._sweep_terminal_leases(now, report)
+        for phase in (
+            self._sweep_leases,
+            self._sweep_provider_orphans,
+            self._complete_absent_terminal_terminates,
+            self._sweep_unbound_holds,
+            self._sweep_billing_ingestion,
+            self._sweep_open_ownership,
+            self._sweep_terminal_leases,
+        ):
+            # A6b §3 (N6-1): ownership is checked before each independently
+            # started action — each phase here, each lease/pod item inside the
+            # phases (the item guard). Raising stops the sweep before the next
+            # action starts; the components' transactions are unchanged (§8 #5).
+            self._guard()
+            phase(now, report)
         return report
 
     def _sweep_open_ownership(self, now: datetime, report: JanitorReport) -> None:
@@ -221,6 +272,7 @@ class Janitor:
                     "cause": "crash-between-terminate-and-close",
                 },
                 now,
+                once=True,
             )
             report.stopped_pods.append(
                 JanitorAction(
@@ -267,6 +319,7 @@ class Janitor:
         )
         report.lease_candidates = len(rows)
         for row in rows:
+            self._guard()
             cause = self._cause(row, now)
             if cause is None:
                 continue
@@ -650,6 +703,7 @@ class Janitor:
                 "pod_state": state.value,
             },
             now,
+            once=True,
         )
 
     def _stop_terminate_and_verify(
@@ -716,6 +770,7 @@ class Janitor:
         # their billing ingest on an unverified terminal terminate (below).
         self._present_owned_pod_ids = frozenset(pod.pod_id for pod in pods)
         for pod in pods:
+            self._guard()
             if pod.owned_tag != self._config.owned_tag:
                 continue  # defence in depth: never touch anything not exactly ours
             live = self._db_query(
@@ -789,6 +844,7 @@ class Janitor:
                             "pod_state": state.value,
                         },
                         now,
+                        once=True,
                     )
                 continue
             if pod.state is not PodState.RUNNING:
@@ -835,6 +891,7 @@ class Janitor:
                     "outcome": state.value,
                 },
                 now,
+                once=True,
             )
 
     def _complete_absent_terminal_terminates(self, now: datetime, report: JanitorReport) -> None:
@@ -929,6 +986,7 @@ class Janitor:
                     "terminate_verified_at": verified.isoformat(),
                 },
                 now,
+                once=True,
             )
 
     # --- phase 3: unbound lifecycle holds ---------------------------------------------------
@@ -980,6 +1038,7 @@ class Janitor:
                     "reserved_micro_usd": row["reserved_micro_usd"],
                 },
                 now,
+                once=True,
             )
 
     # --- phase 4: provider billing ingestion for unfinal leases (T045 R9) -------------------

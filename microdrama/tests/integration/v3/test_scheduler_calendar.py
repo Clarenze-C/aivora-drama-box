@@ -47,11 +47,13 @@ def _ns_world(db: Database) -> SimpleNamespace:
 
 
 class _Quiet(TriggerScheduler):
-    def _probe_a(self, now, report) -> None:
+    def _probe_a(self, tick_id, raw, instant, report) -> bool:
         report.actions.setdefault("probes", []).append("a")
+        return self._claim_only("probe-a", raw, tick_id, instant)
 
-    def _probe_b(self, now, report) -> None:
+    def _probe_b(self, tick_id, raw, instant, report) -> bool:
         report.actions.setdefault("probes", []).append("b")
+        return self._claim_only("probe-b", raw, tick_id, instant)
 
 
 def _firings(db: Database, trigger_id: str) -> list[dict]:

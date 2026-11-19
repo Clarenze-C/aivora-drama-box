@@ -27,7 +27,7 @@ from microdrama.config import Settings
 from microdrama.contracts.enums import ExecutionMode
 from microdrama.persistence import Database
 from microdrama.pipeline.world import build_pipeline_world
-from microdrama.scheduling import Schedule, ScheduleCatalog, TriggerScheduler
+from microdrama.scheduling import Schedule, ScheduleCatalog, TriggerScheduler, default_catalog
 from microdrama.scheduling.service import SCHEDULER_LOCK_KEY
 from microdrama.testing.fakes import FakeClock
 
@@ -81,10 +81,11 @@ def test_concurrent_ticks_exactly_one_runs_the_other_skips_without_writing(db_ds
     release = threading.Event()
 
     class Slow(TriggerScheduler):
-        def _slow_probe(self, now, report) -> None:
+        def _slow_probe(self, tick_id, raw, instant, report) -> bool:
             hold.set()
             release.wait(timeout=10)
             report.actions["slow-probe"] = {"held": True}
+            return True
 
     winner = Slow(_ns_world(db1), _catalog("slow-probe"))
     loser = TriggerScheduler(_ns_world(db2), _catalog("slow-probe"))
@@ -136,10 +137,11 @@ def test_skip_confers_no_tick_row_and_no_state(db, db_dsn) -> None:
 
 
 class _Failing(TriggerScheduler):
-    def _good_probe(self, now, report) -> None:
+    def _good_probe(self, tick_id, raw, instant, report) -> bool:
         report.actions["good"] = True
+        return True
 
-    def _bad_probe(self, now, report) -> None:
+    def _bad_probe(self, tick_id, raw, instant, report) -> bool:
         raise RuntimeError("probe failure must not kill the tick")
 
 
@@ -219,16 +221,18 @@ def test_lost_ownership_stops_subsequent_triggers(db) -> None:
     started = threading.Event()
 
     class Killer(TriggerScheduler):
-        def _killer_probe(self, now, report) -> None:
+        def _killer_probe(self, tick_id, raw, instant, report) -> bool:
             started.set()
             report.actions["killer"] = True
             own = lock.captured[-1]
             with db.transaction() as tx:
                 tx.execute("SELECT pg_terminate_backend(%s)", (own.backend_pid,))
             # the next still_held() must observe the dead backend
+            return True
 
-        def _never_probe(self, now, report) -> None:  # pragma: no cover - must not run
+        def _never_probe(self, tick_id, raw, instant, report) -> bool:  # pragma: no cover
             report.actions["never"] = True
+            return True
 
     scheduler = Killer(world, _catalog("killer-probe", "never-probe"), tick_lock=lock)
     report = scheduler.fire(now=NOW)
@@ -354,3 +358,170 @@ def test_first_fire_on_the_offline_world_writes_a_succeeded_tick(db, tmp_path) -
     assert row["fired"] == ["w12-workers-janitor"]
     assert {r["trigger_id"] for r in firings} == {"w12-workers-janitor"}
     assert legacy == [], "the fire path never writes schedule_state (OQ-1)"
+
+
+# --- S2/N6R2-5: the real render-dispatch takeover ------------------------------------------------
+
+_TAKEOVER_CHILD = textwrap.dedent(
+    """\
+    import sys, time
+    sys.path.insert(0, "src")
+    from datetime import UTC, datetime, timedelta
+    from microdrama.config import Settings
+    from microdrama.contracts.enums import ExecutionMode
+    from microdrama.persistence import Database
+    from microdrama.pipeline.world import build_pipeline_world
+    from microdrama.scheduling import TriggerScheduler, default_catalog
+    from microdrama.rendering import routing
+
+    db = Database(sys.argv[1], min_size=1, max_size=4).open()
+    settings = Settings(
+        execution_mode=ExecutionMode.OFFLINE_MOCK,
+        object_store_root=sys.argv[2],
+    )
+    world = build_pipeline_world(settings, db)
+    real = routing.RouterShotDispatch.dispatch_repair
+    dispatched = []
+
+    def slow(self, **kw):
+        job = real(self, **kw)
+        dispatched.append(kw["shot_id"])
+        print(f"DISPATCHED {kw['shot_id']}", flush=True)
+        if len(dispatched) == 1:
+            print("SLEEPING", flush=True)
+            time.sleep(30)  # A is mid-sweep, shot 1 committed, shot 2 not started
+        return job
+
+    routing.RouterShotDispatch.dispatch_repair = slow
+    scheduler = TriggerScheduler(world, default_catalog())
+    try:
+        report = scheduler.fire(
+            now=datetime.now(UTC), only={"w05-render-dispatch"}
+        )
+        print("FIRED " + ",".join(report.fired), flush=True)
+    except Exception as exc:  # noqa: BLE001 - the abort path prints and exits nonzero
+        print(f"ABORTED {type(exc).__name__}", flush=True)
+        raise SystemExit(3)
+    """
+)
+
+
+def test_real_render_dispatch_takeover_one_original_attempt(db, db_dsn, tmp_path):
+    """N6R2-5: A's lock backend dies while A remains alive mid-dispatch; B
+    recovers during A's in-flight sweep; exactly one original attempt/provider
+    operation per shot and no later action by A."""
+    import tests.integration.v3.test_scheduler_recovery as recovery
+
+    episode_id, _ = recovery._seed_rendering_episode_with_manifest(db)
+    # a SECOND shot so A has an action left to (not) start after the kill
+    from microdrama.contracts.hashing import canonical_hash
+    from microdrama.contracts.season import ShotManifest
+
+    with db.transaction() as tx:
+        row = tx.fetchone(
+            "SELECT body FROM shot_manifests WHERE episode_id = %s AND status = 'CURRENT'",
+            (episode_id,),
+        )
+        manifest = ShotManifest.model_validate(row["body"])
+        sh1 = manifest.shots[0]
+        shot2 = sh1.model_copy(update={"shot_id": "sh2", "sequence": 2})
+        manifest2 = ShotManifest(**{**manifest.model_dump(), "shots": [sh1, shot2]})
+        tx.execute(
+            "INSERT INTO shot_manifests (id, episode_id, script_id, version, body, "
+            "body_hash, status) VALUES (%s, %s, %s, 2, %s, %s, 'CURRENT')",
+            (
+                uuid.uuid4(),
+                episode_id,
+                manifest.script_id,
+                __import__("microdrama.persistence.db", fromlist=["jsonb"]).jsonb(manifest2),
+                canonical_hash(manifest2),
+            ),
+        )
+        tx.execute(
+            "UPDATE shot_manifests SET status = 'SUPERSEDED' WHERE episode_id = %s AND version = 1",
+            (episode_id,),
+        )
+
+    env = dict(os.environ)
+    env.update(
+        {
+            "MICRODRAMA_EXECUTION_MODE": "OFFLINE_MOCK",
+            "MICRODRAMA_PAID_REQUESTS_ENABLED": "false",
+            "MICRODRAMA_CLOUD_RESOURCES_ENABLED": "false",
+            "MICRODRAMA_PUBLIC_ACTIONS_ENABLED": "false",
+            "PYTHONPATH": os.path.join(os.getcwd(), "src"),
+        }
+    )
+    proc = subprocess.Popen(
+        [sys.executable, "-c", _TAKEOVER_CHILD, db_dsn, str(tmp_path / "objects-a")],
+        cwd=os.getcwd(),
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert proc.stdout is not None
+        assert proc.stdout.readline().strip() == "DISPATCHED sh1"
+        assert proc.stdout.readline().strip() == "SLEEPING"
+        # A holds the lock with sh1 committed; terminate the lock backend only
+        with db.transaction() as tx:
+            pid = tx.fetchval(
+                "SELECT pid FROM pg_locks WHERE locktype = 'advisory' "
+                "AND classid = %s AND objid = %s AND objsubid = 2 AND granted",
+                SCHEDULER_LOCK_KEY,
+            )
+        assert pid is not None, "A's dedicated lock connection must be findable"
+        with db.transaction() as tx:
+            tx.execute("SELECT pg_terminate_backend(%s)", (pid,))
+
+        # B (this process) recovers while A sleeps: the lock is free
+        settings = Settings(
+            execution_mode=ExecutionMode.OFFLINE_MOCK,
+            object_store_root=tmp_path / "objects-b",
+        )
+        world_b = build_pipeline_world(settings, db)
+        scheduler_b = TriggerScheduler(world_b, default_catalog())
+        report_b = scheduler_b.fire(
+            now=datetime.now(UTC) + timedelta(minutes=16), only={"w05-render-dispatch"}
+        )
+        assert "w05-render-dispatch" in report_b.fired
+        recovered = [
+            a for a in report_b.actions.get("recovery", []) if a.get("effect") == "render_dispatch"
+        ]
+        assert recovered and recovered[0]["completed"], (
+            f"B's recovery pass must re-enter A's unfinished dispatch: {report_b.actions}"
+        )
+        # the original attempt identities: one attempt per shot, no re-minting
+
+        stdout, stderr = proc.communicate(timeout=90)
+        # A wakes, refuses to start sh2, and aborts — no later action by A
+        assert "DISPATCHED sh2" not in stdout, f"A dispatched after losing ownership: {stdout}"
+
+        from microdrama.rendering.routing import RouterShotDispatch
+
+        port = RouterShotDispatch(
+            db,
+            world_b.comfy,
+            world_b.jobs,
+            world_b.router,
+            world_b.catalog,
+            manifest_for=lambda _e: manifest2,
+            bindings_for=world_b.references.render_request_bindings,
+        )
+        assert port.attempts_used(episode_number=1, shot_id="sh1") == 1
+        assert port.attempts_used(episode_number=1, shot_id="sh2") == 1
+        with db.transaction(readonly=True) as tx:
+            ops = tx.fetchval(
+                "SELECT count(*) FROM provider_operations po JOIN jobs j ON j.id = po.job_id "
+                "WHERE j.job_type = 'render.shot'"
+            )
+            leases = tx.fetchval(
+                "SELECT count(*) FROM pod_leases WHERE owner_episode_id = %s", (episode_id,)
+            )
+        assert ops == 2, f"one provider operation per shot, got {ops}"
+        assert leases == 1, "the pod lease keeps its one semantic key"
+    finally:
+        if proc.poll() is None:  # pragma: no cover - cleanup
+            proc.kill()
+            proc.wait(timeout=10)

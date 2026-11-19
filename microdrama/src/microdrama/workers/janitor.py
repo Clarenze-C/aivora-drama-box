@@ -23,6 +23,7 @@ import argparse
 import json
 import os
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -88,15 +89,27 @@ class WorkersJanitor:
         self._clock = clock
         self._ids = ids
 
-    def sweep(self, *, now: datetime | None = None) -> JanitorReport:
+    def sweep(
+        self, *, now: datetime | None = None, guard: Callable[[], None] | None = None
+    ) -> JanitorReport:
+        """One sweep over the queue's durable state. ``guard`` (A6b §3): called
+        before each independently started step; raising stops the sweep before
+        the next step starts (the step's own transactions are unchanged)."""
         instant = now or self._clock.now()
         steps: list[JanitorStep] = []
 
+        def _guard() -> None:
+            if guard is not None:
+                guard()
+
+        _guard()
         steps.append(self._step("requeue_expired", lambda: self._jobs.requeue_expired(now=instant)))
+        _guard()
         steps.append(self._step("expire_stale_holds", self._budget.expire_stale))
 
         depths: dict[str, int] = {}
         quarantined: list[dict[str, Any]] = []
+        _guard()
         try:
             with self._db.transaction(readonly=True) as tx:
                 for queue in QueueName:
