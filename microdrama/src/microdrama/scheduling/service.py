@@ -31,7 +31,7 @@ import os
 import platform
 import re
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
 
@@ -77,19 +77,28 @@ class FireReport:
         }
 
 
-def load_last_fired(tx: Tx) -> dict[str, datetime]:
-    rows = tx.fetchall("SELECT schedule_id, last_fired_at FROM schedule_state")
-    return {row["schedule_id"]: row["last_fired_at"] for row in rows}
+def _typed_period(period_key: str) -> int | str:
+    """The watermark comparison value: bucket keys compare as integers, calendar
+    keys as ISO dates (lexicographic order is date order)."""
+    return int(period_key) if period_key.isdigit() else period_key
 
 
-def record_fired(tx: Tx, schedule_id: str, now: datetime) -> None:
-    tx.execute(
-        "INSERT INTO schedule_state (schedule_id, last_fired_at, fired_count) "
-        "VALUES (%s, %s, 1) ON CONFLICT (schedule_id) DO UPDATE "
-        "SET last_fired_at = excluded.last_fired_at, "
-        "fired_count = schedule_state.fired_count + 1",
-        (schedule_id, now),
-    )
+def load_watermarks(tx: Tx) -> dict[str, tuple[int | str, str, datetime]]:
+    """Per trigger: (typed latest claimed period, its raw key, its fired_at).
+
+    The durable watermark (§5 N6-8): a candidate older than the watermark never
+    fires. Latest is by the typed period — the newest claimed period, with that
+    row's ``fired_at`` (the cutover transfers it verbatim, so V1 elapsed
+    eligibility continues from the real last firing).
+    """
+    rows = tx.fetchall("SELECT trigger_id, period_key, fired_at FROM scheduler_firings")
+    watermarks: dict[str, tuple[int | str, str, datetime]] = {}
+    for row in rows:
+        typed = _typed_period(row["period_key"])
+        current = watermarks.get(row["trigger_id"])
+        if current is None or typed >= current[0]:
+            watermarks[row["trigger_id"]] = (typed, row["period_key"], row["fired_at"])
+    return watermarks
 
 
 def _manifest_loader(db):
@@ -159,13 +168,25 @@ class TriggerScheduler:
                 return report
             tick_id = self._open_tick(instant)
             try:
+                # §5 one-time cutover: under the singleton, inside the first
+                # tick, transfer each live schedule_state watermark verbatim.
+                # Idempotent; schedule_state is never written again (OQ-1).
+                self._cutover_schedule_state(tick_id)
                 with self.world.db.transaction(readonly=True) as tx:
-                    last_fired = load_last_fired(tx)
+                    watermarks = load_watermarks(tx)
+                last_fired = {trigger_id: wm[2] for trigger_id, wm in watermarks.items()}
                 for schedule in self.catalog.due(instant, last_fired=last_fired):
                     if only is not None and schedule.schedule_id not in only:
                         continue
                     if not ownership.still_held():
                         raise _LostOwnership(schedule.schedule_id)
+                    raw = self.catalog.raw_period(schedule, instant)
+                    typed = _typed_period(raw)
+                    watermark = watermarks.get(schedule.schedule_id)
+                    if watermark is not None and typed <= watermark[0]:
+                        # Already claimed this period, or older than the durable
+                        # watermark (clock rollback — N6-8): nothing is due.
+                        continue
                     handler = getattr(self, f"_{schedule.schedule_id.replace('-', '_')}", None)
                     if handler is None:
                         report.skipped.append(schedule.schedule_id)
@@ -181,8 +202,8 @@ class TriggerScheduler:
                         report.errors.append(f"{schedule.schedule_id}: {exc}")
                         continue
                     report.fired.append(schedule.schedule_id)
-                    with self.world.db.transaction() as tx:
-                        record_fired(tx, schedule.schedule_id, instant)
+                    self._claim(tick_id, schedule, raw, instant)
+                    watermarks[schedule.schedule_id] = (typed, raw, instant)
             except _LostOwnership as lost:
                 report.errors.append(
                     f"ownership: lost before {lost.args[0]}; tick aborted, "
@@ -198,6 +219,93 @@ class TriggerScheduler:
             # no sweep-item failure occurred anywhere in the tick.
             self._close_tick(tick_id, instant, "FAILED" if report.errors else "SUCCEEDED", report)
         return report
+
+    # --- the durable period identity (§4 claim rule, §5) --------------------------------------
+
+    #: effect modes by trigger (§4's table). The INTENTS sweeps commit their
+    #: claim with their first intent row (P4); every enqueue schedule and the
+    #: summary commit claim+effects in one ATOMIC transaction (P4/P7).
+    _EFFECT_MODES = frozenset(
+        {
+            "w05-render-dispatch",
+            "w05-render-poll",
+            "w12-workers-janitor",
+            "w12-gpu-janitor",
+            "llm-reconciler",
+        }
+    )
+
+    def _effect_mode(self, schedule_id: str) -> str:
+        return "INTENTS" if schedule_id in self._EFFECT_MODES else "ATOMIC"
+
+    def _period_start(self, schedule, now: datetime) -> datetime:
+        from microdrama.scheduling.registry import CalendarTrigger
+
+        trigger = schedule.interval
+        if isinstance(trigger, CalendarTrigger):
+            return self.catalog.calendar_period_start(
+                self.catalog.raw_period(schedule, now), trigger
+            )
+        bucket = int(self.catalog.raw_period(schedule, now))
+        return datetime.fromtimestamp(bucket * trigger.interval.total_seconds(), tz=UTC)
+
+    def _claim(self, tick_id, schedule, raw: str, instant: datetime) -> None:
+        """Insert the durable firing row (the claim rule, §4): ON CONFLICT on the
+        (trigger, raw period) identity does nothing — the loser of a claim race
+        skips with no effects."""
+        with self.world.db.transaction() as tx:
+            tx.execute(
+                "INSERT INTO scheduler_firings (id, trigger_id, trigger_kind, period_key, "
+                "period_start, fired_at, tick_id, effect_mode) VALUES (%s, %s, %s, %s, %s, "
+                "%s, %s, %s) ON CONFLICT (trigger_id, period_key) DO NOTHING",
+                (
+                    uuid4(),
+                    schedule.schedule_id,
+                    self._trigger_kind(schedule),
+                    raw,
+                    self._period_start(schedule, instant),
+                    instant,
+                    tick_id,
+                    self._effect_mode(schedule.schedule_id),
+                ),
+            )
+
+    def _cutover_schedule_state(self, tick_id) -> None:
+        """§5: the one-time provenance-preserving transfer of every live
+        schedule_state watermark into scheduler_firings ('CUTOVER' rows,
+        fired_at verbatim). The presence of any firing row for a schedule marks
+        its leg done; schedule_state is read here for the last time."""
+        with self.world.db.transaction() as tx:
+            rows = tx.fetchall(
+                "SELECT ss.schedule_id, ss.last_fired_at FROM schedule_state ss "
+                "WHERE NOT EXISTS (SELECT 1 FROM scheduler_firings f "
+                "WHERE f.trigger_id = ss.schedule_id)"
+            )
+            by_id = {s.schedule_id: s for s in self.catalog.schedules}
+            for row in rows:
+                schedule = by_id.get(row["schedule_id"])
+                if schedule is None:
+                    continue
+                raw = self.catalog.raw_period(schedule, row["last_fired_at"])
+                tx.execute(
+                    "INSERT INTO scheduler_firings (id, trigger_id, trigger_kind, period_key, "
+                    "period_start, fired_at, tick_id, effect_mode) VALUES (%s, %s, %s, %s, "
+                    "%s, %s, %s, 'CUTOVER') ON CONFLICT (trigger_id, period_key) DO NOTHING",
+                    (
+                        uuid4(),
+                        schedule.schedule_id,
+                        self._trigger_kind(schedule),
+                        raw,
+                        self._period_start(schedule, row["last_fired_at"]),
+                        row["last_fired_at"],
+                        tick_id,
+                    ),
+                )
+
+    def _trigger_kind(self, schedule) -> str:
+        from microdrama.scheduling.registry import CalendarTrigger
+
+        return "calendar" if isinstance(schedule.interval, CalendarTrigger) else "interval"
 
     # --- the tick row (§3 steps 2 and 6) ----------------------------------------------------
 
@@ -975,11 +1083,42 @@ class TriggerScheduler:
             "failures": len(sweep.failures),
         }
 
+    def _llm_reconciler(self, now: datetime, report: FireReport) -> None:
+        """The two-minute LLM reconciliation trigger (A6b §4; A0 §5.3, N6-6).
 
-__all__ = [
-    "FireReport",
-    "SCHEDULER_LOCK_KEY",
-    "TriggerScheduler",
-    "load_last_fired",
-    "record_fired",
-]
+        Runs ``LlmReconciler.reconcile_due()`` under A0's audited own-worker
+        contract (RESUME under its own identity and lease; in-flight operations
+        never requeued; UNKNOWN left to the operator) with A3's fence on
+        adoption. The intent row and the per-action ownership checks arrive with
+        P5; until the composed world carries a reconciler the trigger claims its
+        bucket and records that the sweep is not composed.
+        """
+        reconciler = getattr(self.world, "llm_reconciler", None)
+        if reconciler is None:
+            report.actions["llm-reconciler"] = {"composed": False}
+            return
+        actions = reconciler.reconcile_due()
+        report.actions["llm-reconciler"] = {
+            "actions": [
+                {
+                    "job_id": str(a.job_id),
+                    "invocation_id": a.invocation_id,
+                    "action": a.action,
+                }
+                for a in actions
+            ]
+        }
+
+    def _v3_daily_summary(self, now: datetime, report: FireReport) -> None:
+        """The 09:00 Bangkok daily summary (A6b §4-§5; A-T14 e).
+
+        P7 replaces this interim body with the real emission: one firing
+        transaction claiming the period and appending ``summary.daily`` (plus
+        ``buffer.low`` / ``slo.below`` while breaching) on the same caller
+        transaction, per the A6a payload pin (OQ-5). Until the pin is recorded,
+        the trigger only claims its period so the calendar identity is durable.
+        """
+        report.actions["v3-summary"] = {"emission": "pending the A6a pin (OQ-5)"}
+
+
+__all__ = ["FireReport", "SCHEDULER_LOCK_KEY", "TriggerScheduler", "load_watermarks"]

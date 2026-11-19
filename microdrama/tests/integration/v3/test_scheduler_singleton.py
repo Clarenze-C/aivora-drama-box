@@ -129,6 +129,7 @@ def test_skip_confers_no_tick_row_and_no_state(db, db_dsn) -> None:
             assert report.fired == [] and report.skipped
             with db.transaction(readonly=True) as tx:
                 assert tx.fetchval("SELECT count(*) FROM scheduler_ticks") == 0
+                assert tx.fetchval("SELECT count(*) FROM scheduler_firings") == 0
                 assert tx.fetchval("SELECT count(*) FROM schedule_state") == 0
     finally:
         blocker.close()
@@ -331,7 +332,8 @@ def test_backend_death_flips_still_held_false(db) -> None:
 
 def test_first_fire_on_the_offline_world_writes_a_succeeded_tick(db, tmp_path) -> None:
     """The composed offline world: the tick opens, fires the due V1 schedules
-    (state still schedule_state at this package) and closes SUCCEEDED."""
+    and claims their durable periods (P3: scheduler_firings, never
+    schedule_state) and closes SUCCEEDED."""
     settings = Settings(
         execution_mode=ExecutionMode.OFFLINE_MOCK, object_store_root=tmp_path / "objects"
     )
@@ -346,7 +348,9 @@ def test_first_fire_on_the_offline_world_writes_a_succeeded_tick(db, tmp_path) -
     assert report.fired == ["w12-workers-janitor"]
     with db.transaction(readonly=True) as tx:
         row = tx.fetchone("SELECT status, fired FROM scheduler_ticks")
-        state = tx.fetchall("SELECT schedule_id FROM schedule_state")
+        firings = tx.fetchall("SELECT trigger_id FROM scheduler_firings")
+        legacy = tx.fetchall("SELECT schedule_id FROM schedule_state")
     assert row["status"] == "SUCCEEDED"
     assert row["fired"] == ["w12-workers-janitor"]
-    assert {r["schedule_id"] for r in state} == {"w12-workers-janitor"}
+    assert {r["trigger_id"] for r in firings} == {"w12-workers-janitor"}
+    assert legacy == [], "the fire path never writes schedule_state (OQ-1)"

@@ -8,16 +8,24 @@ events. Core invariants stay in the tested services.
 
 from __future__ import annotations
 
-from .registry import SCHEDULES_VERSION, Schedule, ScheduleCatalog, default_catalog
-from .service import FireReport, TriggerScheduler, load_last_fired, record_fired
+from .registry import (
+    SCHEDULES_VERSION,
+    CalendarTrigger,
+    IntervalTrigger,
+    Schedule,
+    ScheduleCatalog,
+    default_catalog,
+)
+from .service import FireReport, TriggerScheduler, load_watermarks
 
 __all__ = [
     "SCHEDULES_VERSION",
+    "CalendarTrigger",
     "FireReport",
+    "IntervalTrigger",
     "Schedule",
     "ScheduleCatalog",
     "TriggerScheduler",
     "default_catalog",
-    "load_last_fired",
-    "record_fired",
+    "load_watermarks",
 ]
