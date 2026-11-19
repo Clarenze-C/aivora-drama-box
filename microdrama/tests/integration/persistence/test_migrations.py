@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shutil
+from datetime import UTC, datetime
 import subprocess
 import tempfile
 import threading
@@ -125,6 +126,9 @@ EXPECTED_TABLES = {
     # A4 (0036)
     "amendments",
     "approval_supersessions",
+    # A6a (0040)
+    "notification_intents",
+    "notification_attempts",
 }
 
 
@@ -193,6 +197,7 @@ def test_v2_contract_document_migration_and_json_readback(pg_server_dsn: str) ->
         "0034",
         "0035",
         "0036",
+        "0040",
     ]
     with psycopg.connect(dsn) as conn:
         assert conn.execute("SELECT to_regclass('approved_slot_metadata')").fetchone()[0]
@@ -280,6 +285,7 @@ def test_season_story_ledger_migration_preserves_existing_document(pg_server_dsn
         "0034",
         "0035",
         "0036",
+        "0040",
     ]
     ledger = v2_season_story_ledger()
     ledger_body = ledger.model_dump(mode="json")
@@ -355,6 +361,7 @@ def test_pre_0019_backup_restore_recovers_checkpoint(pg_server_dsn: str, tmp_pat
         "0034",
         "0035",
         "0036",
+        "0040",
     ]
     restored_dsn = _fresh_db(pg_server_dsn)
     subprocess.run(
@@ -498,7 +505,7 @@ def test_a_t16_populated_0027_upgrade_to_head(pg_server_dsn: str) -> None:
             jobs_before = tx.fetchall("SELECT * FROM jobs ORDER BY id")
 
         applied = migrate(dsn)
-        assert applied == ["0028", "0029", "0030", "0031", "0032", "0033", "0034", "0035", "0036"]
+        assert applied == ["0028", "0029", "0030", "0031", "0032", "0033", "0034", "0035", "0036", "0040"]
 
         with db.transaction(readonly=True) as tx:
             # every existing row compared and unchanged in its pre-existing columns
@@ -659,7 +666,7 @@ def test_a2_0032_upgrade_on_populated_v1(pg_server_dsn: str) -> None:
                 tx.fetchone("SELECT * FROM budget_accounts WHERE id = %s", (account_id,))
             )
 
-        assert migrate(dsn) == ["0032", "0033", "0034", "0035", "0036"]
+        assert migrate(dsn) == ["0032", "0033", "0034", "0035", "0036", "0040"]
 
         with db.transaction(readonly=True) as tx:
             account_after = dict(
@@ -842,7 +849,7 @@ def test_a2_0033_mutex_steps_and_step_attribution(pg_server_dsn: str) -> None:
                 (charge_id, account_id, reservation_id, uuid.uuid4(), jsonb({"kind": "ACCRUAL"})),
             )
 
-        assert migrate(dsn) == ["0033", "0034", "0035", "0036"]
+        assert migrate(dsn) == ["0033", "0034", "0035", "0036", "0040"]
 
         with db.transaction(readonly=True) as tx:
             assert (
@@ -1042,7 +1049,7 @@ def test_a2_0034_cap_amendments_and_runtime_role(pg_server_dsn: str, runtime_log
                 (account_id, season_id, episode_id),
             )
 
-        assert migrate(dsn) == ["0034", "0035", "0036"]
+        assert migrate(dsn) == ["0034", "0035", "0036", "0040"]
 
         with db.transaction(readonly=True) as tx:
             assert all(state == "APPLIED" for _, _, state in status(dsn))
@@ -1219,7 +1226,7 @@ def test_a3_0035_fence_input_and_stale_artifacts_upgrade(pg_server_dsn: str) -> 
         with db.transaction(readonly=True) as tx:
             jobs_before = [dict(r) for r in tx.fetchall("SELECT * FROM jobs ORDER BY id")]
 
-        assert migrate(dsn) == ["0035", "0036"]
+        assert migrate(dsn) == ["0035", "0036", "0040"]
 
         with db.transaction(readonly=True) as tx:
             jobs_after = [dict(r) for r in tx.fetchall("SELECT * FROM jobs ORDER BY id")]
@@ -1478,7 +1485,7 @@ def test_a4_0036_amendments_and_supersessions_upgrade(pg_server_dsn: str) -> Non
                 for t in ("seasons", "episodes", "approval_events", "jobs")
             }
 
-        assert migrate(dsn) == ["0036"]
+        assert migrate(dsn) == ["0036", "0040"]
 
         with db.transaction(readonly=True) as tx:
             after = {
@@ -1602,5 +1609,124 @@ def test_a4_0036_amendments_and_supersessions_upgrade(pg_server_dsn: str) -> Non
                 with pytest.raises(psycopg.Error):
                     with conn.transaction():
                         conn.execute(f"TRUNCATE {table}")  # noqa: S608
+
+    assert EXPECTED_TABLES <= _tables(dsn)
+
+
+
+def test_a6a_0040_notifications_upgrade(pg_server_dsn: str) -> None:
+    """A-T16 (A6a part): 0040 applies on a populated database at the 0036 head.
+
+    Every existing row survives compared; both notification tables land with the
+    catalog guards (immutable identity columns, TRUNCATE refusal, integer numbers);
+    an intent is unique per (event_id, channel); an attempt's outcome is final once
+    written; a terminal intent (DELIVERED / DEAD_LETTER) is never updated again; at
+    most one possible_duplicate attempt exists per intent (the global ambiguous-retry
+    cap, as a partial unique index); the flag is provable from history (an earlier
+    AMBIGUOUS attempt of the same intent).
+    """
+    dsn = _fresh_db(pg_server_dsn)
+    assert migrate(dsn, target="0036")[-1] == "0036"
+    with Database(dsn) as db:
+        with db.transaction() as tx:
+            from microdrama.core.events import append_event
+
+            event = append_event(
+                tx,
+                aggregate_type="season",
+                aggregate_id=uuid.uuid4(),
+                event_type="gate.waiting",
+                payload={"gate": "STORY_LOCK"},
+                correlation_id=uuid.uuid4(),
+                occurred_at=datetime.now(tz=UTC),
+            )
+        with db.transaction(readonly=True) as tx:
+            before = [dict(r) for r in tx.fetchall("SELECT * FROM domain_events ORDER BY 1")]
+
+        assert migrate(dsn) == ["0040"]
+
+        with db.transaction(readonly=True) as tx:
+            after = [dict(r) for r in tx.fetchall("SELECT * FROM domain_events ORDER BY 1")]
+            assert after == before
+            assert tx.fetchval("SELECT count(*) FROM notification_intents") == 0
+            assert tx.fetchval("SELECT count(*) FROM notification_attempts") == 0
+
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        intent_id = uuid.uuid4()
+        conn.execute(
+            """INSERT INTO notification_intents (id, event_id, channel, state)
+               VALUES (%s, %s, 'telegram', 'PENDING')""",
+            (intent_id, event.event_id),
+        )
+        # unique per (event_id, channel) — a second telegram intent for the same event
+        with pytest.raises(psycopg.errors.UniqueViolation):
+            conn.execute(
+                """INSERT INTO notification_intents (id, event_id, channel, state)
+                   VALUES (%s, %s, 'telegram', 'PENDING')""",
+                (uuid.uuid4(), event.event_id),
+            )
+
+        def _attempt(no: int, state: str = "CLAIMED", duplicate: bool = False) -> None:
+            resolved = state != "CLAIMED"
+            conn.execute(
+                """INSERT INTO notification_attempts
+                   (id, intent_id, attempt_no, state, possible_duplicate, outcome_at)
+                   VALUES (%s, %s, %s, %s, %s, """ + ("now()" if resolved else "NULL") + ")",
+                (uuid.uuid4(), intent_id, no, state, duplicate),
+            )
+
+        # the flag requires an earlier AMBIGUOUS attempt of the same intent
+        with pytest.raises(psycopg.errors.CheckViolation):
+            _attempt(1, duplicate=True)
+        _attempt(1, state="AMBIGUOUS")
+        _attempt(2, duplicate=True)  # the one flagged retry
+        with pytest.raises(psycopg.errors.UniqueViolation):  # and only one, ever
+            _attempt(3, duplicate=True)
+
+        # an outcome is final: resolve attempt 2, then try to touch it
+        conn.execute(
+            """UPDATE notification_attempts SET state='DELIVERED', provider_message_id=7,
+                   sent_at=now(), outcome_at=now()
+               WHERE intent_id=%s AND attempt_no=2""",
+            (intent_id,),
+        )
+        with pytest.raises(psycopg.Error):
+            conn.execute(
+                "UPDATE notification_attempts SET error_detail='x' "
+                "WHERE intent_id=%s AND attempt_no=2",
+                (intent_id,),
+            )
+        # identity columns are immutable on both tables
+        with pytest.raises(psycopg.Error):
+            conn.execute(
+                "UPDATE notification_attempts SET attempt_no=9 WHERE intent_id=%s", (intent_id,)
+            )
+        with pytest.raises(psycopg.Error):
+            conn.execute("UPDATE notification_intents SET channel='email' WHERE id=%s", (intent_id,))
+        # a terminal intent is never updated again
+        conn.execute(
+            "UPDATE notification_intents SET state='DELIVERED', delivered_at=now() WHERE id=%s",
+            (intent_id,),
+        )
+        with pytest.raises(psycopg.Error):
+            conn.execute("UPDATE notification_intents SET state='PENDING' WHERE id=%s", (intent_id,))
+        # the integer-numbers guard is attached to both tables (a runtime float probe
+        # cannot fire here: every numeric column is a SQL integer, so a fractional
+        # parameter is rounded by the assignment cast before any trigger sees it —
+        # the guard matters for jsonb columns, of which these tables have none)
+        triggers = {
+            row[0]
+            for row in conn.execute(
+                "SELECT tgname FROM pg_trigger WHERE tgrelid IN ("
+                " 'notification_intents'::regclass, 'notification_attempts'::regclass)"
+                " AND NOT tgisinternal"
+            ).fetchall()
+        }
+        for table in ("notification_intents", "notification_attempts"):
+            assert f"{table}_integer_numbers" in triggers
+            assert f"{table}_no_truncate" in triggers
+            with pytest.raises(psycopg.Error):
+                with conn.transaction():
+                    conn.execute(f"TRUNCATE {table}")  # noqa: S608
 
     assert EXPECTED_TABLES <= _tables(dsn)
