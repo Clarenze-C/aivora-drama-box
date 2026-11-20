@@ -58,6 +58,48 @@ If it flakes again, bring it to the operator.
 **C v0.5 is ACCEPTED and committed** (20/20 applied). Its cross-phase requests (B ×2, A4 adoption call,
 LOCK-ORDER ruling, V1-LOCKFIX build order, master errata, 2 cards) are in `phase-c-v05-REPORT.md` →
 handle them with LOCK-ORDER v1.4 and the B v0.5 job.
+**20:40Z update (Opus session 4c1e37ef, routing only).** All four builds are done, and all four chains stopped at verify
+(exit 4). A4, A5 and A6a each have the same single red: the AT-8 flake (A5: unit 3,324 green, v3+contract 868/869;
+A6a: 3,279 green, 858/859). A6b's red was a false red: its marker check read `head -8` but the marker sits on
+line 9, so `a6b.toml` now reads `head -12`. Unit `v3-verify-queue` (`v3-verify-queue.sh`) waits for `a4-verify-rerun`'s
+verify to end, then reopens and re-runs verify for A5 → A6a → A6b one at a time (load5 < 14 and no Drama Box build, at most
+30 min of waiting each; state backed up to `*.json.pre-rerun`). Each chain then waits for its review at 20 Nov 10:40Z.
+Log: `journalctl -u v3-verify-queue -o cat | grep '^\['`. If AT-8 flakes again on the quiet host → operator.
+**01:35Z 20 Nov update: OPERATOR RULING (20 Nov): when AT-8 is the ONLY red in a verify, waive it (card #423)
+and advance the chain to review.** Quiet-host re-runs: A4 green (unit 3,260, v3+contract 812/812) and A5 green (3,324;
+869/869), both waiting for review. A6a failed AT-8 again (858/859, load5 8 at start). An A/B run of AT-8 alone at
+load ~22 failed 3/6 on the A4 head and passed 6/6 on A6a, so the flake is about load and not caused by A6a. Unit
+`at8-advance-a6a` (`at8-advance.sh`) checked that the last command's only red was AT-8, marked verify done with
+`at8_waived`, backed the state up to `*.pre-at8`, and resumed the chain. A6a is now waiting for review. Unit
+`at8-advance-a6b` does the same for A6b if its verify (running since 00:42Z) ends red on AT-8 alone; any other red
+leaves it stopped for the operator. All four reviews open 20 Nov 10:40Z (Codex reset 10:31Z). A3 can now be
+accepted on the A4 head `ec6b96c` (unit green): unit `a3-gate-ec6b96c` runs `a3-gate-sha.sh ec6b96c` once A6b's
+verify ends. Result is the last line of `.scratch/a2-gate/.scratch/gate/a3-keyids.log`. If the gate is green (or AT-8
+is its only red, per the ruling), accept A3 and commit the `a3r6-*` docs.
+**09:50Z 20 Nov update.** All four chains are at review with verify passed (A6a and A6b with AT-8 waived), and they wake
+at 10:40Z. Codex allows 2 jobs at once, so 2 reviews start and the other 2 retry every 30 min (up to 24 tries). Units
+`at8v2-{a4,a5,a6a,a6b}` (`at8-advance-v2.sh`) apply the same AT-8 waiver to the post-fix verify (`verify2`). **The A3 gate
+is RED (`check=2`, pilot not run), and the red is NOT AT-8:**
+`tests/integration/pipeline/test_scheduler_driven_path.py::test_scheduler_and_workers_drive_release_with_only_the_two_gates`
+(a job ended FAILED; 712/713; unit 3,260 and contract 478 green). Run alone it is intermittent: ec6b96c passed 2/2, A5
+failed 1 of 2 runs, A6a and A6b passed. Card #450. Chain verifies never run `tests/integration/pipeline`. **A3 acceptance
+waits on an operator call.**
+**10:25Z 20 Nov update: ROOT CAUSE FOUND.** The operator chose one re-run of integration + pilot. In that re-run (unit
+`a3-gate-rerun`) the pilot passed and integration went red on a different test (`test_t047_v2_composed_acceptance`, `ffmpeg
+failed:` with empty stderr). `/var/log/aivora-critical-monitor.log` shows the CPU watchdog killed the test's ffmpeg at
+02:37:04Z (first gate run), 09:45:04Z (the A5 single-test red) and 10:18:04Z (this re-run). It kills the top-CPU process
+once the host stays at or above 500% CPU. So both A3 reds and card #450 come from the host, not the code. AT-8 is a
+separate problem: the watchdog never killed a python process. Card #451 has the fix (cap gate and verify runs at one core,
+or limit ffmpeg threads). Unit `a3-gate-rerun2` re-runs integration + pilot under `CPUQuota=100%`; if it is green → accept A3.
+**10:50Z 20 Nov update.** `a3-gate-rerun2` (CPUQuota=100%) finished: pilot green, integration 702 passed + 11 setup ERRORs, all
+from one fixture's `ffmpeg failed:`. The watchdog killed the capped ffmpeg at 10:35:04Z, so the cap does NOT help: the
+watchdog kills the top single process. Card #451's CPUQuota fix is therefore wrong; the real fix is an operator-installed
+watchdog exemption for test ffmpeg. Across the 3 integration runs at ec6b96c the reds are disjoint sets (1, 1 and 11 tests),
+each matching a logged kill, and every test passed in at least 2 of the 3 runs. Unit 3,260, contract 478, pilot green ×2.
+**A3 acceptance → operator** (recommendation: accept). **A3 ACCEPTED by the operator (20 Nov ~11:00Z) on this
+evidence** at the A4 head `ec6b96c`; the `a3r6-*` docs are committed with this update. Card #451's CPUQuota fix is superseded
+by the watchdog exemption (operator). Reviews: at 10:40Z only `dramabox-a6b:review` got a Codex slot; a4, a5
+and a6a got exit 75 and retry every 30 min (next try ~11:10Z).
 3. **C v0.5** (done, see above): (unit `c-spec-v05`, GLM, `phase-c-v05-brief.md`). The operator ruled on C's
    CUT/OPERATOR items on 19 Nov (DECISIONS "Phase C": OC-O1 B, OC-C2 A, OC-C4 A, OC-C1/OC-C3 kept).
    On `PHASE C v0.5: DONE`, read `phase-c-v05-REPORT.md` and commit the spec.
