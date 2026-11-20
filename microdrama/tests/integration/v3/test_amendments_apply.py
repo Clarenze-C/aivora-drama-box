@@ -18,6 +18,7 @@ from microdrama.core.v3_amendments import (
     DependencyProviderRegistry,
     ReferencesDependencyProvider,
     V3AmendmentService,
+    effective_approval,
 )
 from microdrama.persistence import Database
 from microdrama.persistence.db import insert_row, jsonb
@@ -167,6 +168,7 @@ def _decide(
     entity: tuple[str, uuid.UUID],
     season_id: uuid.UUID,
     episode_id: uuid.UUID | None = None,
+    extension_id: uuid.UUID | None = None,
     action: str = "APPROVE",
     package_hash: str = "b" * 64,
     media_hashes: list[str] | None = None,
@@ -187,6 +189,7 @@ def _decide(
                 "gate_type": gate,
                 "season_id": resolved["season_id"],
                 "episode_id": episode_id,
+                "extension_id": extension_id,
                 "binding_sha256": "b" * 64,
                 "content_revision": 0,
                 "decision_revision": 0,
@@ -212,6 +215,7 @@ def _decide(
                 "command_hash": "c" * 64,
                 "feedback": jsonb([]),
                 "activation_id": activation_id,
+                "extension_id": extension_id,
             },
         )
         insert_row(
@@ -265,8 +269,16 @@ def _confirm_command(
     return V3AmendmentConfirmCommand.model_validate(payload)
 
 
-def _queued_job(db: Database, scope: dict, episode_id: uuid.UUID, key: str) -> uuid.UUID:
-    job_id = uuid.uuid4()
+def _queued_job(
+    db: Database,
+    scope: dict,
+    episode_id: uuid.UUID | None,
+    key: str,
+    *,
+    extension_id: uuid.UUID | None = None,
+    job_id: uuid.UUID | None = None,
+) -> uuid.UUID:
+    job_id = job_id or uuid.uuid4()
     with db.transaction() as tx:
         insert_row(
             tx,
@@ -287,6 +299,7 @@ def _queued_job(db: Database, scope: dict, episode_id: uuid.UUID, key: str) -> u
                 "status": "QUEUED",
                 "season_id": scope["season_id"],
                 "episode_id": episode_id,
+                "extension_id": extension_id,
                 "track": "production",
                 "logical_work_id": f"a4-{key}",
             },
@@ -520,12 +533,12 @@ def test_confirm_rolls_back_everything_on_failure(db, world, monkeypatch) -> Non
     # inject a failure AFTER step 2 (the supersessions are written): the fence sweep
     # raises, and everything — bumps, supersessions, the amendments row, the
     # idempotency record, the events — must roll back
-    from microdrama.core.v3_tracks import TrackService
+    from microdrama.core import v3_amendments
 
     def boom(*args: Any, **kwargs: Any) -> None:
         raise RuntimeError("injected failure after the supersessions")
 
-    monkeypatch.setattr(TrackService, "_sweep_cancellable", boom)
+    monkeypatch.setattr(v3_amendments, "_cancel_closure_jobs", boom)
     with pytest.raises(RuntimeError, match="injected failure"):
         service.confirm(scope["principal"], scope["season_id"], _confirm_command(scope, impact))
     with db.transaction(readonly=True) as tx:
@@ -584,3 +597,173 @@ def test_confirm_with_rewind_uses_the_a3_primitive(db, world) -> None:
         assert rewound is not None
         applied = tx.fetchone("SELECT * FROM domain_events WHERE event_type = 'amendment.applied'")
         assert applied is not None
+
+
+# --- A4 fix round: the four BLOCKING findings ------------------------------------------------------
+
+
+def _open_extension(db: Database, scope: dict) -> uuid.UUID:
+    extension_id = uuid.uuid4()
+    with db.transaction() as tx:
+        insert_row(
+            tx,
+            "season_extensions",
+            {
+                "id": extension_id,
+                "season_id": scope["season_id"],
+                "planning_state": "PLANNED",
+                "episode_start": 1,
+                "episode_end": 2,
+                "content_revision": 0,
+                "revision": 0,
+            },
+        )
+    return extension_id
+
+
+def _plan(service, scope: dict, *, episode_id=None, extension_id=None):
+    payload: dict[str, Any] = {
+        "season_id": str(scope["season_id"]),
+        "changed_roots": [{"kind": "character", "id": str(_root())}],
+        "reason": "apply test",
+    }
+    if episode_id is not None:
+        payload["episode_id"] = str(episode_id)
+    if extension_id is not None:
+        payload["extension_id"] = str(extension_id)
+    return service.plan(
+        scope["principal"], scope["season_id"], V3AmendmentPlanRequest.model_validate(payload)
+    )
+
+
+def test_season_mark_fences_season_level_jobs_only_not_the_whole_season(db, world) -> None:
+    """F1: the season mark's sweep is NOT cancel_season's cascade — the season
+    scope fences its OWN level (episode_id/extension_id NULL) plus exactly the
+    marked episodes; queued work of unmarked episodes and extensions survives."""
+    scope = _seed(db, world, episodes=3)
+    ep1, ep2, _ep3 = scope["episode_ids"]
+    extension_id = _open_extension(db, scope)
+    season_job = _queued_job(db, scope, None, "season-level")
+    ep1_job = _queued_job(db, scope, ep1, "ep1-in-closure")
+    ep2_job = _queued_job(db, scope, ep2, "ep2-outside")
+    extension_job = _queued_job(db, scope, None, "ext-outside", extension_id=extension_id)
+    root = _root()
+    service = _service(world, {"dep-d1": [str(root)]}, {"dep-d1": ep1})
+    impact = _plan(service, scope)
+    result = service.confirm(
+        scope["principal"], scope["season_id"], _confirm_command(scope, impact)
+    )
+    assert set(result.body["cancelled_jobs"]) == {str(season_job), str(ep1_job)}
+    with db.transaction(readonly=True) as tx:
+        statuses = {
+            r["id"]: r["status"]
+            for r in tx.fetchall(
+                "SELECT id, status FROM jobs WHERE season_id = %s", (scope["season_id"],)
+            )
+        }
+        assert statuses[season_job] == "CANCELLED"  # the season's own level
+        assert statuses[ep1_job] == "CANCELLED"  # the closure's marked episode
+        assert statuses[ep2_job] == "QUEUED"  # outside the closure: valid work survives
+        assert statuses[extension_job] == "QUEUED"  # outside the closure: survives
+
+
+def test_invalidation_takes_definitive_non_acceptance_retry_waits(db, world) -> None:
+    """F2: a RETRY_WAIT post with no submitted_at and no external_id (a
+    definitive non-acceptance, states.py §"RETRY_WAIT only after a definitive
+    non-acceptance") is a queued submission — its superseded approval's
+    invalidation takes it; the submitted in-flight retry stays untouched."""
+    scope = _seed(db, world, episodes=1)
+    episode_id = scope["episode_ids"][0]
+    retry_unsubmitted = _queued_post(db, scope, episode_id, state="RETRY_WAIT", submitted=False)
+    root = _root()
+    service = _service(world, {"dep-d1": [str(root)]}, {"dep-d1": episode_id})
+    impact = _plan(service, scope)
+    result = service.confirm(
+        scope["principal"], scope["season_id"], _confirm_command(scope, impact)
+    )
+    with db.transaction(readonly=True) as tx:
+        row = tx.fetchone(
+            "SELECT state, blocker FROM platform_posts WHERE id = %s", (retry_unsubmitted,)
+        )
+        assert row["state"] == "CANCELLED"
+        assert row["blocker"].startswith("amendment ")
+    assert str(retry_unsubmitted) in result.body["invalidated_posts"]
+
+
+def test_extension_amendment_supersedes_the_seasons_approvals_too(db, world) -> None:
+    """F3: an extension amendment marks and bumps BOTH the season and the
+    extension — the supersession set must collect both scopes' approvals, or
+    the season's gates stay effective (authority readers keep answering them)
+    under a season scope the amendment just invalidated."""
+    from microdrama.contracts.enums import GateType
+
+    scope = _seed(db, world, episodes=1)
+    extension_id = _open_extension(db, scope)
+    extension_approval = _decide(
+        db,
+        owner=scope["owner_id"],
+        gate="STORY_LOCK",
+        entity=("season", scope["season_id"]),
+        season_id=scope["season_id"],
+        extension_id=extension_id,
+    )
+    root = _root()
+    service = _service(world, {"dep-x": [str(root)]}, {"dep-x": None})
+    impact = _plan(service, scope, extension_id=extension_id)
+    assert {s.kind for s in impact.closure.affected_scopes} == {"season", "extension"}
+    assert {str(a) for a in impact.closure.superseded_approvals} == {
+        str(scope["approvals"]["season"]),
+        str(extension_approval),
+    }
+    result = service.confirm(
+        scope["principal"], scope["season_id"], _confirm_command(scope, impact)
+    )
+    amendment_id = uuid.UUID(result.body["amendment_id"])
+    with db.transaction(readonly=True) as tx:
+        assert {
+            str(r["approval_event_id"])
+            for r in tx.fetchall(
+                "SELECT approval_event_id FROM approval_supersessions WHERE amendment_id = %s",
+                (amendment_id,),
+            )
+        } == {str(scope["approvals"]["season"]), str(extension_approval)}
+        assert (
+            effective_approval(tx, gate=GateType.STORY_LOCK, season_id=scope["season_id"]) is None
+        )  # the season's authority falls with its bumped scope
+        assert (
+            effective_approval(
+                tx,
+                gate=GateType.STORY_LOCK,
+                season_id=scope["season_id"],
+                extension_id=extension_id,
+            )
+            is None
+        )
+
+
+def test_closure_sweep_cancels_jobs_in_global_id_order(db, world) -> None:
+    """F4 (LO-1): jobs is a key-ordered rank — a multi-episode closure must
+    lock its jobs in GLOBAL id order, not per-scope. The lower-id episode is
+    swept second here: ep_lo owns the HIGH job id, ep_hi the LOW one, so the
+    old per-scope order takes job_high before job_low and the enforced tracer
+    raises; the closure-ordered sweep takes them ascending."""
+    scope = _seed(db, world, episodes=2)
+    ep_lo, ep_hi = sorted(scope["episode_ids"], key=str)
+    job_high = uuid.UUID("ffffff00-0000-0000-0000-0000000b0b0a")
+    job_low = uuid.UUID("00000000-0000-0000-0000-0000000b0b0a")
+    _queued_job(db, scope, ep_lo, "lo-owns-high", job_id=job_high)
+    _queued_job(db, scope, ep_hi, "hi-owns-low", job_id=job_low)
+    root = _root()
+    service = _service(
+        world,
+        {"dep-a": [str(root)], "dep-b": [str(root)]},
+        {"dep-a": ep_lo, "dep-b": ep_hi},
+    )
+    impact = _plan(service, scope, episode_id=ep_lo)
+    result = service.confirm(
+        scope["principal"], scope["season_id"], _confirm_command(scope, impact)
+    )
+    assert result.body["cancelled_jobs"] == [str(job_low), str(job_high)]  # ascending
+    with db.transaction(readonly=True) as tx:
+        assert tx.fetchval("SELECT status FROM jobs WHERE id = %s", (job_low,)) == "CANCELLED"
+        assert tx.fetchval("SELECT status FROM jobs WHERE id = %s", (job_high,)) == "CANCELLED"

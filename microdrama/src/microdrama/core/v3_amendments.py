@@ -329,6 +329,52 @@ def _effective_episode_approval(tx: Tx, season_id: UUID, episode_id: UUID) -> UU
     return None if row is None else row["id"]
 
 
+def _cancel_closure_jobs(
+    tx: Tx,
+    jobs_service: Any,
+    *,
+    season_id: UUID,
+    marks: list[dict[str, Any]],
+    amendment_id: UUID,
+    now: Any,
+) -> list[UUID]:
+    """§7.3 step 3's job fence, A3 §6.1's amendment-consumer shape: one
+    closure-scoped selection, then ``cancel_in`` per job in GLOBAL id order —
+    ``jobs`` is a key-ordered LOCK-ORDER rank, so per-scope sweeps could lock a
+    higher id before a lower one (LO-1). The season mark fences the season's
+    OWN level only (``episode_id IS NULL AND extension_id IS NULL``), never
+    ``cancel_season``'s cascading whole-season sweep: episodes and extensions
+    outside the confirmed closure keep their valid queued and running work.
+    NEEDS_RECONCILIATION is never selected (§6.1)."""
+    from microdrama.core.v3_tracks import CANCELLABLE_STATUSES
+
+    season_marked = any(mark["kind"] == "season" for mark in marks)
+    extension_ids = sorted(mark["id"] for mark in marks if mark["kind"] == "extension")
+    episode_ids = sorted(mark["id"] for mark in marks if mark["kind"] == "episode")
+    scopes: list[str] = []
+    params: list[Any] = [season_id, list(CANCELLABLE_STATUSES)]
+    if season_marked:
+        scopes.append("(episode_id IS NULL AND extension_id IS NULL)")
+    if extension_ids:
+        scopes.append("extension_id = ANY(%s)")
+        params.append(extension_ids)
+    if episode_ids:
+        scopes.append("episode_id = ANY(%s)")
+        params.append(episode_ids)
+    if not scopes:
+        return []
+    rows = tx.fetchall(
+        "SELECT id FROM jobs WHERE track IS NOT NULL AND season_id = %s "
+        f"AND status = ANY(%s) AND ({' OR '.join(scopes)}) ORDER BY id",  # noqa: S608
+        tuple(params),
+    )
+    cancelled: list[UUID] = []
+    for row in rows:
+        jobs_service.cancel_in(tx, row["id"], reason=f"amendment {amendment_id}", now=now)
+        cancelled.append(row["id"])
+    return cancelled
+
+
 def _rewind_edges_key(scope_kind: str, rewind_to: str) -> tuple[str, str] | None:
     """The §6.1 chain a rewind target belongs to for this scope kind (the target
     sets are disjoint, so the target + scope kind pick the chain unambiguously)."""
@@ -443,12 +489,17 @@ def compute_impact(
     for row in episode_rows:
         affected.append(AffectedScopeModel(kind="episode", id=row["episode_id"]))
 
-    # 3. superseded approvals: each marked scope's currently-effective APPROVEs
-    superseded = (
-        _effective_season_gate_approvals(tx, season_id, extension_id=extension_id)
-        if season_marked
-        else []
-    )
+    # 3. superseded approvals: each marked scope's currently-effective APPROVEs.
+    # An extension amendment marks BOTH the season and the extension (step 2's
+    # affected scopes), so BOTH scopes' approvals are collected — the season's
+    # own gates would otherwise stay effective under a bumped season scope.
+    superseded: list[UUID] = []
+    if season_marked:
+        superseded.extend(_effective_season_gate_approvals(tx, season_id))
+        if extension_id is not None:
+            superseded.extend(
+                _effective_season_gate_approvals(tx, season_id, extension_id=extension_id)
+            )
     for row in episode_rows:
         approval_id = _effective_episode_approval(tx, season_id, row["episode_id"])
         if approval_id is not None:
@@ -726,7 +777,8 @@ class V3AmendmentService:
         posts = (
             tx.fetchall(
                 "SELECT p.id FROM platform_posts p JOIN episodes e ON e.id = p.episode_id "
-                "WHERE e.season_id = %s AND p.state IN ('RELEASE_APPROVED','SCHEDULED') "
+                "WHERE e.season_id = %s AND p.state IN "
+                "('RELEASE_APPROVED','SCHEDULED','RETRY_WAIT') "
                 "AND p.submitted_at IS NULL AND p.external_id IS NULL "
                 "AND p.approval_event_id = ANY(%s) ORDER BY p.id FOR UPDATE OF p",
                 (season_id, superseded),
@@ -841,36 +893,30 @@ class V3AmendmentService:
             )
 
         # §5 step 10 (§7.3 step 3): fence — the queued-submission invalidation (a
-        # legal ReleaseState edge: RELEASE_APPROVED/SCHEDULED → CANCELLED, the same
-        # edge cancel_slot takes; published and in-flight posts are untouched) and,
-        # when the rewind did not already sweep, the §6.1 cancellation sweep per
-        # marked scope (queued continuations carry the work-scope columns). The
-        # posts write itself lives in publishing (its owning module — the core
-        # boundary keeps every posts ``state`` edge there); deferred import:
-        # publishing.metadata imports this module.
+        # legal ReleaseState edge: RELEASE_APPROVED/SCHEDULED/RETRY_WAIT →
+        # CANCELLED, the same edge cancel_slot takes; published and in-flight
+        # posts are untouched) and, when the rewind did not already sweep, the
+        # §6.1 cancellation sweep over exactly the closure (queued continuations
+        # carry the work-scope columns). The posts write itself lives in
+        # publishing (its owning module — the core boundary keeps every posts
+        # ``state`` edge there); deferred import: publishing.metadata imports
+        # this module.
         from microdrama.publishing.service import invalidate_amendment_submissions
 
         invalidated_posts: list[UUID] = invalidate_amendment_submissions(
             tx, [post["id"] for post in posts], amendment_id=amendment_id, now=now
         )
         if command.rewind_to is None:
-            for mark in sorted(
-                marks,
-                key=lambda m: (
-                    0 if m["kind"] == "season" else 1 if m["kind"] == "extension" else 2,
-                    str(m["id"]),
-                ),
-            ):
-                cancelled_jobs.extend(
-                    self._tracks._sweep_cancellable(
-                        tx,
-                        season_id=season_id,
-                        episode_id=mark["id"] if mark["kind"] == "episode" else None,
-                        extension_id=mark["id"] if mark["kind"] == "extension" else None,
-                        reason=f"amendment {amendment_id}",
-                        now=now,
-                    )
+            cancelled_jobs.extend(
+                _cancel_closure_jobs(
+                    tx,
+                    self._jobs,
+                    season_id=season_id,
+                    marks=marks,
+                    amendment_id=amendment_id,
+                    now=now,
                 )
+            )
 
         # §5 step 11 (§7.3 step 4): the event — published media is never in it
         append_event(
