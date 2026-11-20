@@ -43,22 +43,32 @@ SLO_GATE_STATES = ("RELEASING",)
 
 _EFFECTIVE_EPISODE_FINAL = """
   CROSS JOIN LATERAL (                  -- A4's effective_approval rule, as SQL (N6R2-3):
-    SELECT ae.id, ae.action, ae.created_at FROM approval_events ae
-    WHERE ae.entity_type = 'episode' AND ae.entity_id = e.id   -- EPISODE_FINAL decision;
-      AND ae.gate_type = 'EPISODE_FINAL'                       -- none -> not approved
-      AND NOT EXISTS (SELECT 1 FROM approval_supersessions sup
-                      WHERE sup.approval_event_id = ae.id)
-    ORDER BY ae.created_at DESC LIMIT 1) ea
+    SELECT ae.id, ae.action, ae.created_at
+    FROM gate_activation_events gae     -- the scope's LATEST DECIDED activation
+    JOIN gate_activations ga ON ga.id = gae.activation_id      -- fact, ordered by the
+    JOIN approval_events ae ON ae.id = gae.approval_event_id  -- persisted monotonic seq
+    WHERE ga.gate_type = 'EPISODE_FINAL'                       -- (A1V2-1, A4's reader
+      AND ga.season_id = s.id                                 -- order — timestamps are
+      AND ga.episode_id = e.id                                -- NOT authority); none ->
+      AND ga.extension_id IS NULL                             -- not approved. Supersession
+      AND gae.kind = 'DECIDED'                                -- is judged on the SELECTED
+    ORDER BY gae.seq DESC LIMIT 1) ea
 """
+# (the latest DECIDED fact is selected first; supersession is judged on THAT
+#  decision — pre-filtering superseded candidates away would resurrect an older
+#  approval, which A4's reader never does)
 
 
 def slo_approved_count(tx: Tx, *, window_start: datetime, window_end: datetime) -> int:
     """Distinct V3 episodes under an effective EPISODE_FINAL APPROVE whose
-    approval's own timestamp falls inside the window. Reapproving one episode
-    counts once; a superseded approval drops out; supersede → reapprove restores
-    the episode under the replacement approval's timestamp; cancelled episode
-    scopes and cancelled season ancestors are excluded without any
-    production-state change."""
+    approval's own timestamp falls inside the window. Authority is A4's reader:
+    the scope's latest DECIDED EPISODE_FINAL fact (by the persisted seq) is
+    selected first, then judged — an APPROVE that a supersession row
+    invalidates answers NOT approved (an older live approval is never
+    resurrected); supersede → reapprove restores the episode under the
+    replacement approval's timestamp. Reapproving one episode counts once;
+    cancelled episode scopes and cancelled season ancestors are excluded without
+    any production-state change."""
     return int(
         tx.fetchval(
             "SELECT count(DISTINCT e.id) FROM episodes e "
@@ -70,6 +80,8 @@ def slo_approved_count(tx: Tx, *, window_start: datetime, window_end: datetime) 
             "AND st.cancelled_at IS NULL "
             "AND et.cancelled_at IS NULL "
             "AND ea.action = 'APPROVE' "
+            "AND NOT EXISTS (SELECT 1 FROM approval_supersessions sup "
+            "                WHERE sup.approval_event_id = ea.id) "
             "AND ea.created_at >= %s AND ea.created_at < %s",
             (window_start, window_end),
         )
@@ -85,9 +97,11 @@ def slo_below(count: int, window_days: int = SLO_WINDOW_DAYS) -> bool:
 def buffer_days_ahead(tx: Tx, *, local_today: date) -> int:
     """Current approved full-episode obligations ahead of today, in days:
     distinct future Bangkok dates of scheduled posts bound to the episode's
-    effective approval. Stale-bound posts (a superseded approval) never count;
-    a replacement post bound to the current effective approval does; promo/hook
-    slot kinds never inflate the buffer; cancelled scopes are excluded."""
+    effective approval (A4's reader: latest DECIDED fact selected first, then
+    judged — an ineffective latest decision binds nothing, so a stale-bound or
+    resurrected approval's posts never count). A replacement post bound to the
+    current effective approval does; promo/hook slot kinds never inflate the
+    buffer; cancelled scopes are excluded."""
     return int(
         tx.fetchval(
             "SELECT count(DISTINCT (p.scheduled_utc AT TIME ZONE 'Asia/Bangkok')::date) "
@@ -104,6 +118,9 @@ def buffer_days_ahead(tx: Tx, *, local_today: date) -> int:
             "AND et.release_state IN ('UNSCHEDULED','SCHEDULED') "
             "AND p.state IN ('RELEASE_APPROVED','SCHEDULED') "
             "AND p.slot_kind = 'FULL_EPISODE' "
+            "AND ea.action = 'APPROVE' "
+            "AND NOT EXISTS (SELECT 1 FROM approval_supersessions sup "
+            "                WHERE sup.approval_event_id = ea.id) "
             "AND (p.scheduled_utc AT TIME ZONE 'Asia/Bangkok')::date > %s "
             "AND p.approval_event_id = ea.id",
             (local_today,),

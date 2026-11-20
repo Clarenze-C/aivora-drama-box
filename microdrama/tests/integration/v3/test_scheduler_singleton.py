@@ -247,6 +247,43 @@ def test_lost_ownership_stops_subsequent_triggers(db) -> None:
     assert any("ownership" in e for e in row["errors"])
 
 
+def test_ownership_lost_after_the_final_action_never_closes_succeeded(db) -> None:
+    """N6-1: the singleton lost during the tick's final action → the tick closes
+    ABORTED_LOST_OWNERSHIP, never SUCCEEDED over (a successor's) orphan-abort
+    status."""
+    import contextlib
+
+    class _ScriptedOwnership:
+        acquired = True
+        backend_pid = None
+        checks = 0
+
+        def still_held(self) -> bool:
+            self.checks += 1
+            # the pre-trigger check passes; the post-final-action check trips
+            return self.checks <= 1
+
+    @contextlib.contextmanager
+    def _lock():
+        yield _ScriptedOwnership()
+
+    class _Ok(TriggerScheduler):
+        def _ok_probe(self, tick_id, raw, instant, report) -> bool:
+            report.actions["ok"] = True
+            return True
+
+    scheduler = _Ok(_ns_world(db), _catalog("ok-probe"), tick_lock=_lock)
+    report = scheduler.fire(now=NOW)
+    assert report.fired == ["ok-probe"]
+    assert any("ownership" in e for e in report.errors), report.errors
+    with db.transaction(readonly=True) as tx:
+        row = tx.fetchone("SELECT status, fired, errors FROM scheduler_ticks")
+    assert row["status"] == "ABORTED_LOST_OWNERSHIP", (
+        "a tick that lost the singleton during its final action never closes SUCCEEDED"
+    )
+    assert row["fired"] == ["ok-probe"]
+
+
 # --- S2: real process death -------------------------------------------------------------------
 
 _CHILD_HOLDS_LOCK = textwrap.dedent(
@@ -481,6 +518,12 @@ def test_real_render_dispatch_takeover_one_original_attempt(db, db_dsn, tmp_path
             object_store_root=tmp_path / "objects-b",
         )
         world_b = build_pipeline_world(settings, db)
+        # B's fake ComfyUI is a fresh server (HB-13: the server lives with its
+        # pod/world), so its per-process prompt-id counter would re-mint A's
+        # fake-prompt-0001 for B's first submit and collide on
+        # provider_operations_external_idx. A real provider mints globally
+        # unique ids across processes; offset B's counter to model that.
+        world_b.comfy._client.state._counter = 1000
         scheduler_b = TriggerScheduler(world_b, default_catalog())
         report_b = scheduler_b.fire(
             now=datetime.now(UTC) + timedelta(minutes=16), only={"w05-render-dispatch"}

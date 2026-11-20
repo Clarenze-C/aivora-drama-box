@@ -65,6 +65,15 @@ class _TerminalRecovery(Exception):
     UNKNOWN provider operation). Retryable failures use any other exception."""
 
 
+#: A0's boundary table via the note's §4 llm_reconcile row: UNKNOWN/vanished
+#: gateway work and an invocation nobody can name are TERMINAL (operator-owned);
+#: an unreachable gateway is RETRYABLE (no change, the next period re-finds it).
+#: None of them may ever be completed away — each is an unresolved outcome.
+_LLM_TERMINAL_OUTCOMES = ("UNKNOWN_OPERATOR", "VANISHED_UNKNOWN", "SKIPPED_NO_EXTERNAL_ID")
+_LLM_RETRYABLE_OUTCOMES = ("UNREACHABLE",)
+_LLM_UNRESOLVED_OUTCOMES = _LLM_TERMINAL_OUTCOMES + _LLM_RETRYABLE_OUTCOMES
+
+
 @dataclass
 class FireReport:
     fired: list[str] = field(default_factory=list)
@@ -228,6 +237,12 @@ class TriggerScheduler:
                     if fired_now:
                         report.fired.append(schedule.schedule_id)
                         watermarks[schedule.schedule_id] = (typed, raw, instant)
+                # N6-1: ownership is re-checked after the FINAL action too — a
+                # tick that lost the singleton during its last action closes
+                # ABORTED_LOST_OWNERSHIP, never SUCCEEDED over the successor's
+                # orphan-abort of this row.
+                if not ownership.still_held():
+                    raise _LostOwnership("tick-close")
                 # N6-11: SUCCEEDED iff no trigger failure, no recovery failure and
                 # no sweep-item failure occurred anywhere in the tick.
                 self._close_tick(
@@ -372,36 +387,59 @@ class TriggerScheduler:
     #: recovery identity (§4's table) WITHOUT reclaiming the firing. The sweep
     #: effects are global re-scans: a later COMPLETED period durably covers an
     #: earlier unfinished obligation (supersede), else the pass re-runs the
-    #: sweep and completes the original intent.
-    def _recover_gpu_janitor_sweep(self, row, instant: datetime) -> dict:
-        sweep = self.world.gpu_janitor.sweep()
+    #: sweep and completes the original intent. Every adapter runs its sweep
+    #: under the ownership guard (§3 N6-1: loss stops the next item) and feeds
+    #: item failures into the tick's ``errors`` — a returned nonzero ``failures``
+    #: count keeps the intent's retry obligation (N6-11).
+    def _recover_gpu_janitor_sweep(self, row, instant: datetime, report: FireReport) -> dict:
+        sweep = self.world.gpu_janitor.sweep(guard=self._ownership_guard())
+        for failure in sweep.failures:
+            report.errors.append(
+                f"recovery gpu_janitor_sweep: {failure.subject} {failure.action}: {failure.detail}"
+            )
         return {
             "stopped_pods": len(sweep.stopped_pods),
             "orphan_pods": len(sweep.orphan_pods),
             "failures": len(sweep.failures),
         }
 
-    def _recover_workers_janitor_sweep(self, row, instant: datetime) -> dict:
-        sweep = self.world.workers_janitor.sweep(now=instant)
+    def _recover_workers_janitor_sweep(self, row, instant: datetime, report: FireReport) -> dict:
+        sweep = self.world.workers_janitor.sweep(now=instant, guard=self._ownership_guard())
+        for step in sweep.failures:
+            report.errors.append(f"recovery workers_janitor_sweep: {step.name}: {step.error}")
         return {"steps": len(sweep.steps), "failures": len(sweep.failures)}
 
-    def _recover_render_dispatch(self, row, instant: datetime) -> dict:
-        # re-enters at the original attempt identities (§4 recovery table)
-        report = FireReport()
+    def _recover_render_dispatch(self, row, instant: datetime, report: FireReport) -> dict:
+        # re-enters at the original attempt identities (§4 recovery table); the
+        # sweep itself appends each shot's failure to the tick's errors
         dispatched, leases, failures = self._render_dispatch_sweep(instant, report)
         return {"shots": dispatched, "leases": leases, "failures": failures}
 
-    def _recover_render_poll(self, row, instant: datetime) -> dict:
-        report = FireReport()
-        self._render_poll_sweep(instant, report)
-        return dict(report.actions["w05"])
+    def _recover_render_poll(self, row, instant: datetime, report: FireReport) -> dict:
+        # the sweep appends each operation's failure to the tick's errors; its
+        # own return tuple IS the summary (the action map is the trigger's)
+        polled, resolved, accepted, failures = self._render_poll_sweep(instant, report)
+        return {
+            "polled": polled,
+            "resolved": resolved,
+            "assets_accepted": accepted,
+            "failures": failures,
+        }
 
-    def _recover_llm_reconcile(self, row, instant: datetime) -> dict:
+    def _recover_llm_reconcile(self, row, instant: datetime, report: FireReport) -> dict:
         reconciler = getattr(self.world, "llm_reconciler", None)
         if reconciler is None:
             return {"composed": False}
-        actions = reconciler.reconcile_due()
-        return {"actions": [a.action for a in actions]}
+        actions = reconciler.reconcile_due(guard=self._ownership_guard())
+        unresolved = self._llm_unresolved(actions)
+        for action in unresolved:
+            report.errors.append(self._llm_error_line(action))
+        kind = self._llm_failure_kind(unresolved)
+        return {
+            "actions": [a.action for a in actions],
+            "failures": len(unresolved),
+            **({"failure_kind": kind} if kind else {}),
+        }
 
     _RECOVERY_ACTIONS = {
         "gpu_janitor_sweep": _recover_gpu_janitor_sweep,
@@ -460,11 +498,29 @@ class TriggerScheduler:
                 )
                 continue
             try:
-                summary = action(self, row, instant)
+                summary = action(self, row, instant, report)
+            except _LostOwnership:
+                # loss of the singleton aborts the tick — not a sweep failure;
+                # the intent stays PENDING for the next pass
+                raise
             except Exception as exc:  # noqa: BLE001 - one obligation's failure is one error
                 kind = "TERMINAL" if isinstance(exc, _TerminalRecovery) else "RETRYABLE"
                 self._finish_intent(row["id"], instant, state="FAILED", failure_kind=kind)
                 report.errors.append(f"recovery {row['trigger_id']}/{row['effect']}: {exc}")
+                continue
+            # a sweep that RETURNED with item failures keeps the retry
+            # obligation open (N6-11): the intent is FAILED — never completed —
+            # and the unfinished work counts against the tick's success
+            item_failures = int(summary.get("failures", 0) or 0)
+            if item_failures:
+                kind = summary.get("failure_kind") or "RETRYABLE"
+                self._finish_intent(
+                    row["id"], instant, state="FAILED", failure_kind=kind, summary=summary
+                )
+                report.errors.append(
+                    f"recovery {row['trigger_id']}/{row['effect']}: "
+                    f"{item_failures} sweep item(s) still failing — obligation kept open"
+                )
                 continue
             self._finish_intent(
                 row["id"], instant, state="COMPLETED", summary={"recovered": True, **summary}
@@ -1241,9 +1297,14 @@ class TriggerScheduler:
     def _render_dispatch_sweep(self, instant: datetime, report: FireReport) -> tuple[int, int, int]:
         """The multi-transaction dispatch flow (§4): read-only manifest scan,
         pod-lease claim, ensure_pod, per-shot router dispatch — ownership
-        checked before each independently started action. Recovered dispatches
-        re-enter at the original attempt identity: attempts_used re-finds every
-        dispatched shot, so a re-entered sweep never mints attempt n+1."""
+        checked before each independently started action. ensure_pod re-enters
+        unless the lease is already ACTIVE with its pod bound (binding +
+        activation are then the durable proof, valid across processes); a
+        bound-but-CLAIMED lease means the verify/activate tail never ran and is
+        re-ensured before any paid dispatch. The attempt identity comes from the
+        scan — attempts_used re-finds every dispatched shot, and the dispatch
+        number is NEVER recomputed from a later racy read, so a re-entered (or
+        racing) sweep never mints attempt n+1."""
         from microdrama.contracts.season import ShotManifest
         from microdrama.rendering.leases import PodLeaseClaimRequest
         from microdrama.rendering.routing import RouterShotDispatch
@@ -1274,13 +1335,13 @@ class TriggerScheduler:
             if manifest_row is None:
                 continue
             manifest = ShotManifest.model_validate(manifest_row["body"])
-            pending = []
+            pending: list[tuple[Any, int]] = []
             for shot in manifest.shots:
                 used = dispatch_port.attempts_used(
                     episode_number=int(episode["episode_number"]), shot_id=shot.shot_id
                 )
                 if used == 0:
-                    pending.append(shot)
+                    pending.append((shot, used))
             if not pending:
                 continue
             # The owned pod precedes every dispatch (pilot rule: one episode owns
@@ -1294,25 +1355,34 @@ class TriggerScheduler:
                     host_ram_gb=32,
                 )
             )
-            if handle.lease.pod_id is None:
-                # an OWNED pod exists before any paid dispatch (pilot rule); a
-                # recovered sweep over a lease that already carries its pod does
-                # not re-verify it — the durable binding is the proof, and the
-                # re-entry must work across processes (N6R2-5's takeover).
+            # An OWNED, verified, ACTIVE pod exists before any paid dispatch.
+            # ensure_pod re-enters whenever the durable state does NOT prove the
+            # verify/activate tail ran: a podless lease (the full acquire) or a
+            # bound-but-CLAIMED lease — a crash between the pod binding and
+            # verification leaves exactly that, and the durable binding alone is
+            # not proof (paid dispatch must never run against an unverified
+            # CLAIMED lease). Only a lease already ACTIVE with its pod bound is
+            # carried as-is: binding + activation are then the durable proof,
+            # and the re-entry must work across processes (N6R2-5's takeover).
+            from microdrama.contracts.enums import LeaseState
+
+            if handle.lease.pod_id is None or handle.lease.lease_state != LeaseState.ACTIVE:
                 self._check_ownership(f"w05-render-dispatch:pod:{episode['id']}")
                 self.world.leases.ensure_pod(handle.lease.lease_id)
             leases += 1
-            for shot in pending:
+            for shot, scanned_used in pending:
                 self._check_ownership(f"w05-render-dispatch:shot:{shot.shot_id}")
-                used = dispatch_port.attempts_used(
-                    episode_number=int(episode["episode_number"]), shot_id=shot.shot_id
-                )
+                # N6-1: the ORIGINAL identity from the scan. Never recompute
+                # attempts_used + 1 here — a takeover that commits attempt n
+                # between the scan and this dispatch must find this dispatch
+                # deduped onto the same (episode, shot, attempt) key, never a
+                # second paid attempt n+1.
                 try:
                     dispatch_port.dispatch_repair(
                         episode_id=episode["id"],
                         episode_number=int(episode["episode_number"]),
                         shot_id=shot.shot_id,
-                        attempt_number=used + 1,
+                        attempt_number=scanned_used + 1,
                     )
                     dispatched += 1
                 except Exception as exc:  # noqa: BLE001 - one shot's failure is one item
@@ -1483,6 +1553,23 @@ class TriggerScheduler:
 
         return guard
 
+    @staticmethod
+    def _llm_unresolved(actions) -> list:
+        """The reconcile actions whose outcome leaves work unresolved."""
+        return [a for a in actions if a.action in _LLM_UNRESOLVED_OUTCOMES]
+
+    @staticmethod
+    def _llm_failure_kind(unresolved) -> str | None:
+        """TERMINAL while any operator-owned outcome is present (A0's table),
+        else RETRYABLE for the unreachable gateway, else None (all resolved)."""
+        if any(a.action in _LLM_TERMINAL_OUTCOMES for a in unresolved):
+            return "TERMINAL"
+        return "RETRYABLE" if unresolved else None
+
+    @staticmethod
+    def _llm_error_line(action) -> str:
+        return f"llm-reconciler: job {action.job_id} invocation {action.invocation_id}: {action.action}"
+
     def _llm_reconciler(self, tick_id, raw: str, instant: datetime, report: FireReport) -> bool:
         """The two-minute LLM reconciliation trigger (A6b §4; A0 §5.3, N6-6).
 
@@ -1511,14 +1598,19 @@ class TriggerScheduler:
                 for a in actions
             ]
         }
-        terminal = [
-            a for a in actions if a.action in ("UNKNOWN_OPERATOR", "SKIPPED_NO_EXTERNAL_ID")
-        ]
+        # Unresolved reconciliation is never completed away (A0's boundary
+        # table): VANISHED_UNKNOWN/UNKNOWN_OPERATOR/SKIPPED_NO_EXTERNAL_ID are
+        # TERMINAL, UNREACHABLE RETRYABLE — every unresolved outcome enters the
+        # tick's errors (N6-11), so unresolved work can never look like success.
+        unresolved = self._llm_unresolved(actions)
+        for action in unresolved:
+            report.errors.append(self._llm_error_line(action))
+        failure_kind = self._llm_failure_kind(unresolved)
         self._finish_intent(
             intent_id,
             instant,
-            state="FAILED" if terminal else "COMPLETED",
-            failure_kind="TERMINAL" if terminal else None,
+            state="FAILED" if unresolved else "COMPLETED",
+            failure_kind=failure_kind,
             summary={"actions": [a.action for a in actions]},
         )
         return True
@@ -1552,12 +1644,11 @@ class TriggerScheduler:
                 return self._fire_atomic("v3-daily-summary", raw, tick_id, instant, lambda tx: None)
             buffer_gate = metrics.gate_active(tx, states=metrics.BUFFER_GATE_STATES)
             slo_gate = metrics.gate_active(tx, states=metrics.SLO_GATE_STATES)
-            local_today = instant.astimezone(
-                __import__("zoneinfo", fromlist=["ZoneInfo"]).ZoneInfo(trigger.tz)
-            ).date()
-            days_ahead = (
-                metrics.buffer_days_ahead(tx, local_today=local_today) if buffer_gate else None
-            )
+            # N6-8: every measurement window is bounded by the CLAIMED date —
+            # the buffer's "today" is the claimed summary date, never the
+            # execution date (a Wed-before-09:00 catch-up runs for Tuesday and
+            # must not measure against Wednesday's boundary).
+            days_ahead = metrics.buffer_days_ahead(tx, local_today=claimed) if buffer_gate else None
             window_start, window_end = metrics.summary_date_window(claimed)
             approved_count = (
                 metrics.slo_approved_count(tx, window_start=window_start, window_end=window_end)

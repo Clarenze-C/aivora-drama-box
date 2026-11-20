@@ -475,6 +475,33 @@ def test_gated_scope_reports_unavailable_and_alerts_nothing(db, tmp_path) -> Non
     assert _events(db, "slo.below") == []
 
 
+def test_catchup_summary_measures_the_buffer_against_the_claimed_date(db, tmp_path) -> None:
+    """N6-8: a Wed 08:00 catch-up claims Tuesday's period, so every measurement
+    window — the buffer's boundary included — is computed from the CLAIMED date:
+    a post scheduled for Wednesday is one day ahead of Tuesday and must count.
+    Measuring from the execution date (Wednesday) would drop it and change the
+    counts and alerts."""
+    import tests.integration.v3.test_scheduler_metrics as s5
+
+    wed_noon_bangkok = datetime(2026, 11, 18, 5, 0, tzinfo=UTC)  # Wed 12:00 Bangkok
+    with __import__("psycopg").connect(db.dsn) as conn:
+        season = s5._v3_season(conn)  # RELEASING: the buffer gate is active
+        episode = s5._episode(conn, season, approved=True)
+        approval = s5._approve(conn, episode)
+        s5._post(conn, episode, approval, scheduled_utc=wed_noon_bangkok)
+    scheduler = TriggerScheduler(_summary_world(db, tmp_path), default_catalog())
+    report = scheduler.fire(now=WED_08, only={"v3-daily-summary"})
+    assert "v3-daily-summary" in report.fired
+    payload = _events(db, "summary.daily")[0]["payload"]
+    assert payload["summary_date"] == "2026-11-17", "the catch-up claims Tuesday"
+    assert payload["buffer"]["days_ahead"] == 1, (
+        "Wednesday's post is ahead of the CLAIMED Tuesday; the execution-date "
+        "boundary (Wednesday) would wrongly answer 0"
+    )
+    assert _events(db, "buffer.low")[0]["payload"]["days_ahead"] == 1
+    assert season  # the scope was seeded
+
+
 def test_empty_reporting_scope_emits_nothing(db, tmp_path) -> None:
     """No non-cancelled V3 season: the pin's season_ids >= 1 cannot be met, so
     the period claims without emitting (recorded interpretation)."""

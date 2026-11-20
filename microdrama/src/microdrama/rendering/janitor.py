@@ -999,6 +999,9 @@ class Janitor:
             (LEASE_OPERATION_KIND, STOP_OPERATION_KIND, grace_before),
         )
         for row in rows:
+            # A6b §3 (N6-1): each hold's release is an independently started
+            # action — ownership checked before it; loss stops the later items.
+            self._guard()
             if row["operation_kind"] == LEASE_OPERATION_KIND:
                 bound = self._db_query(
                     "SELECT 1 AS present FROM pod_leases WHERE reservation_id = %s",
@@ -1095,6 +1098,10 @@ class Janitor:
         )
         settle_lag = getattr(self._finality, "settle_lag", DEFAULT_SETTLE_LAG)
         for row in pods:
+            # A6b §3 (N6-1): each pod's billing ingest is an independently
+            # started (provider-calling) action — ownership checked before it;
+            # loss stops the later items.
+            self._guard()
             pod_id = row["pod_id"]
             if not row["account_ref"]:
                 report.failures.append(
@@ -1343,6 +1350,10 @@ class Janitor:
             (now,),
         )
         for row in rows:
+            # A6b §3 (N6-1): each terminal lease's settlement is an
+            # independently started action — ownership checked before it; loss
+            # stops the later items.
+            self._guard()
             try:
                 outcome = self._finality.settle_lease(
                     self._db,

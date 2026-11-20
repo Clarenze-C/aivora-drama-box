@@ -889,6 +889,336 @@ def test_lost_ownership_mid_janitor_sweep_stops_items(db, tmp_path) -> None:
     assert state == "COMPLETED"
 
 
+# --- the A6b fix round: ownership, attempt identity and failure classification -------------------
+
+
+def test_recovered_sweep_over_a_bound_unverified_lease_re_ensures_the_pod(db, tmp_path) -> None:
+    """A crash between the pod binding and verification leaves a CLAIMED lease
+    with a persisted pod id; the dispatch sweep must re-enter ensure_pod (verify
+    + activate) before any paid dispatch — the durable binding alone is not
+    proof the tail ran."""
+    from microdrama.rendering.leases import PodLeaseClaimRequest
+
+    world = _world(db, tmp_path)
+    episode_id, _shot = _seed_rendering_episode_with_manifest(db)
+    # the crashed sweep's durable state: the lease claimed, the pod bound, the
+    # verify/activate tail never run (ensure_pod records the binding BEFORE
+    # verification — T031 defect 7's ordering)
+    handle = world.leases.claim(
+        PodLeaseClaimRequest(
+            episode_id=episode_id,
+            semantic_key=f"pod.lease:{episode_id}:render",
+            gpu_type="FAKE-GPU-24GB",
+            host_ram_gb=32,
+        )
+    )
+    manager = world.leases._manager
+    real_verify = manager.verify
+
+    def crash_after_binding(*args, **kwargs):  # pragma: no cover - fault injection
+        raise RuntimeError("crash between pod binding and verification")
+
+    manager.verify = crash_after_binding
+    try:
+        with pytest.raises(RuntimeError):
+            world.leases.ensure_pod(handle.lease.lease_id)
+    finally:
+        manager.verify = real_verify
+    with db.transaction(readonly=True) as tx:
+        row = tx.fetchone(
+            "SELECT lease_state, pod_id FROM pod_leases WHERE id = %s",
+            (handle.lease.lease_id,),
+        )
+    assert row["lease_state"] == "CLAIMED" and row["pod_id"] is not None
+
+    scheduler = TriggerScheduler(world, default_catalog())
+    report = scheduler.fire(now=INSTANT, only={"w05-render-dispatch"})
+    assert "w05-render-dispatch" in report.fired
+    with db.transaction(readonly=True) as tx:
+        row = tx.fetchone(
+            "SELECT lease_state, pod_id FROM pod_leases WHERE id = %s",
+            (handle.lease.lease_id,),
+        )
+        jobs = tx.fetchval("SELECT count(*) FROM jobs WHERE job_type = 'render.shot'")
+    assert row["lease_state"] == "ACTIVE", (
+        "the recovered sweep re-enters ensure_pod: a bound-but-unverified lease "
+        "is verified and activated before the paid dispatch"
+    )
+    assert jobs == 1, "the dispatch still happens — after the verified, active pod"
+
+
+def test_dispatch_reuses_the_scanned_attempt_identity_never_a_racy_reread(
+    db, tmp_path, monkeypatch
+) -> None:
+    """N6-1: the attempt number comes from the pending scan, never from an
+    attempts_used re-read at dispatch time — a takeover that commits attempt 1
+    between A's scan and A's dispatch must find A's dispatch land on the SAME
+    attempt-1 identity, never mint attempt 2 (the double-paid window)."""
+    import microdrama.rendering.routing as routing_module
+
+    world = _world(db, tmp_path)
+    _seed_rendering_episode_with_manifest(db)
+    real_cls = routing_module.RouterShotDispatch
+    reads = {"n": 0}
+    dispatched: list[int] = []
+
+    class _TakeoverReadPort:
+        """The first attempts_used read is A's scan (nothing dispatched yet);
+        every later read observes the takeover's already-committed attempt."""
+
+        def __init__(self, *args, **kwargs):
+            self._real = real_cls(*args, **kwargs)
+
+        def attempts_used(self, **kwargs):
+            reads["n"] += 1
+            used = self._real.attempts_used(**kwargs)
+            return used if reads["n"] == 1 else used + 1
+
+        def dispatch_repair(self, **kwargs):
+            dispatched.append(kwargs["attempt_number"])
+            return self._real.dispatch_repair(**kwargs)
+
+    monkeypatch.setattr(routing_module, "RouterShotDispatch", _TakeoverReadPort)
+    scheduler = TriggerScheduler(world, default_catalog())
+    report = scheduler.fire(now=INSTANT, only={"w05-render-dispatch"})
+    assert "w05-render-dispatch" in report.fired
+    assert dispatched == [1], (
+        f"the original scanned identity (attempt 1) is reused, never recomputed "
+        f"from a racy read: dispatched={dispatched}"
+    )
+    with db.transaction(readonly=True) as tx:
+        keys = [
+            r["semantic_key"]
+            for r in tx.fetchall("SELECT semantic_key FROM jobs WHERE job_type = 'render.shot'")
+        ]
+    assert len(keys) == 1 and keys[0].endswith("attempt1")
+
+
+def _seed_unbound_holds(world, db: Database, episode_id: UUID, count: int) -> list[UUID]:
+    """``count`` ACTIVE pod-lease reservations bound to no lease, reserved
+    through the real budget service (consistent accounting): the janitor's
+    unbound-hold loop items (crash between reserve and use)."""
+    from microdrama.contracts.cost import (
+        BudgetReservationRequest,
+        ExposureCeilings,
+        exposure_units,
+    )
+    from microdrama.contracts.enums import (
+        BudgetCategory,
+        BudgetScopeKind,
+        PriceUnit,
+        QueueName,
+    )
+    from microdrama.testing.fakes import fake_price_quote
+
+    with db.transaction() as tx:
+        account_id = tx.fetchval(
+            "SELECT id FROM budget_accounts WHERE episode_id = %s LIMIT 1", (episode_id,)
+        )
+        if account_id is None:
+            season_id = tx.fetchval("SELECT season_id FROM episodes WHERE id = %s", (episode_id,))
+            account_id = uuid.uuid4()
+            insert_row(
+                tx,
+                "budget_accounts",
+                {
+                    "id": account_id,
+                    "scope_kind": "EPISODE",
+                    "season_id": season_id,
+                    "episode_id": episode_id,
+                    "cap_micro_usd": 10_000_000,
+                },
+            )
+            for category in BudgetCategory:
+                insert_row(
+                    tx,
+                    "budget_category_allocations",
+                    {
+                        "account_id": account_id,
+                        "category": category.value,
+                        "allocated_micro_usd": 10_000_000
+                        if category is BudgetCategory.GPU_GENERATION
+                        else 0,
+                    },
+                )
+    ids = []
+    for _ in range(count):
+        quote = fake_price_quote(PriceUnit.GPU_SECOND)
+        ceilings = ExposureCeilings(timeout_ms=60_000, max_units=1)
+        reservation = world.budget.reserve(
+            BudgetReservationRequest(
+                request_id=uuid.uuid4(),
+                semantic_key=f"unbound:{uuid.uuid4().hex}",
+                scope_kind=BudgetScopeKind.EPISODE,
+                episode_id=episode_id,
+                category=BudgetCategory.GPU_GENERATION,
+                queue=QueueName.PRODUCTION,
+                provider="fake-pods",
+                operation_kind="pod.lease",
+                price=quote,
+                ceilings=ceilings,
+                worst_case_micro_usd=quote.unit_price_micro_usd
+                * exposure_units(PriceUnit.GPU_SECOND, ceilings),
+                expires_at=quote.as_of + timedelta(days=90),
+            )
+        )
+        ids.append(reservation.id)
+    # created_at is server clock-forced at reserve time; the unbound-hold
+    # grace compares against the world clock (INSTANT, fixed at module import).
+    # A full-suite run may execute this test long after import, so backdate the
+    # holds explicitly past the grace window regardless of when the run lands.
+    with db.transaction() as tx:
+        tx.execute(
+            "UPDATE reservations SET created_at = %s WHERE id = ANY(%s)",
+            (INSTANT - timedelta(hours=1), ids),
+        )
+    return ids
+
+
+def _reservation_states(db: Database, ids: list[UUID]) -> set[str]:
+    with db.transaction(readonly=True) as tx:
+        return {
+            r["state"]
+            for r in tx.fetchall("SELECT state FROM reservations WHERE id = ANY(%s)", (ids,))
+        }
+
+
+def test_recovery_adapter_stops_items_when_ownership_is_lost(db, tmp_path) -> None:
+    """§3 N6-1 inside the RECOVERY adapters: the recovered gpu-janitor sweep runs
+    under the ownership guard — the singleton lost after the first janitor item
+    stops the sweep (no later item starts) and aborts the tick with the
+    obligation still recoverable."""
+    import contextlib
+
+    world = _world(db, tmp_path)
+    episode_id = _v1_episode(db)
+    first, second = _seed_unbound_holds(world, db, episode_id, 2)
+    _seed_obligation(db, trigger="w12-gpu-janitor", effect="gpu_janitor_sweep", period="900001")
+
+    class _DbTrippingOwnership:
+        """Ownership observed as held until the first item's effect is durable —
+        then the (successor's) takeover makes every later check fail."""
+
+        acquired = True
+        backend_pid = None
+
+        def still_held(self) -> bool:
+            with db.transaction(readonly=True) as tx:
+                released = tx.fetchval(
+                    "SELECT count(*) FROM reservations WHERE id = %s AND state = 'RELEASED'",
+                    (first,),
+                )
+            return not bool(released)
+
+    @contextlib.contextmanager
+    def _lock():
+        yield _DbTrippingOwnership()
+
+    scheduler = TriggerScheduler(world, ScheduleCatalog(()), tick_lock=_lock)
+    report = scheduler.fire(now=INSTANT)
+    assert any("ownership" in e for e in report.errors)
+    with db.transaction(readonly=True) as tx:
+        status = tx.fetchval("SELECT status FROM scheduler_ticks ORDER BY started_at DESC")
+        intent = tx.fetchone(
+            "SELECT state FROM scheduler_effect_intents WHERE trigger_id = 'w12-gpu-janitor'"
+        )
+    states = _reservation_states(db, [first, second])
+    assert status == "ABORTED_LOST_OWNERSHIP"
+    assert states == {"RELEASED", "ACTIVE"}, (
+        "the one started item finishes its release; no later item starts after the loss"
+    )
+    assert intent["state"] == "PENDING", "the unfinished recovery stays recoverable"
+
+
+def test_janitor_unbound_hold_loop_stops_items_when_ownership_is_lost(db, tmp_path) -> None:
+    """§3 N6-1 for the janitor's own loops: the item guard runs before EVERY
+    unbound-hold release (and every billing-ingest and terminal-settlement
+    item, which carry the same guard) — ownership lost during one item's action
+    stops the later items."""
+    from microdrama.scheduling.service import _LostOwnership
+
+    world = _world(db, tmp_path)
+    episode_id = _v1_episode(db)
+    first, second = _seed_unbound_holds(world, db, episode_id, 2)
+
+    def guard() -> None:
+        # trips once the FIRST hold's release is durable: the next
+        # independently started janitor item must not begin
+        with db.transaction(readonly=True) as tx:
+            released = tx.fetchval(
+                "SELECT count(*) FROM reservations WHERE id = %s AND state = 'RELEASED'",
+                (first,),
+            )
+        if released:
+            raise _LostOwnership("ownership lost after the first unbound-hold item")
+
+    with pytest.raises(_LostOwnership):
+        world.gpu_janitor.sweep(guard=guard)
+    assert _reservation_states(db, [first, second]) == {"RELEASED", "ACTIVE"}, (
+        "one item finished; the later hold's release never started after the loss"
+    )
+
+
+def test_recovery_with_sweep_item_failures_keeps_the_retry_obligation(
+    db, tmp_path, monkeypatch
+) -> None:
+    """A recovered sweep that RETURNS with item failures (no exception) must not
+    be completed away: the intent goes FAILED/RETRYABLE, the item errors reach
+    the tick's errors (N6-11) and the tick can never close SUCCEEDED."""
+    from microdrama.rendering.janitor import JanitorAction, JanitorReport
+
+    world = _world(db, tmp_path)
+    _, intent_id = _seed_obligation(
+        db, trigger="w12-gpu-janitor", effect="gpu_janitor_sweep", period="900001"
+    )
+    failing = JanitorReport(
+        swept_at=INSTANT,
+        stopped_pods=[],
+        orphan_pods=[],
+        failures=[
+            JanitorAction(
+                subject="pod:pod-stuck",
+                action="stop",
+                outcome="failed",
+                detail="transient provider error",
+            )
+        ],
+    )
+    monkeypatch.setattr(world.gpu_janitor, "sweep", lambda **kwargs: failing)
+    scheduler = TriggerScheduler(world, ScheduleCatalog(()))
+    report = scheduler.fire(now=INSTANT)
+    assert any("recovery w12-gpu-janitor/gpu_janitor_sweep" in e for e in report.errors), (
+        "nonzero item failures keep the recovery obligation open and count against success"
+    )
+    assert any("pod-stuck" in e for e in report.errors), "the item's own error is not discarded"
+    row = _intent(db, intent_id)
+    assert row["state"] == "FAILED"
+    assert row["failure_kind"] == "RETRYABLE"
+    assert row["summary"]["failures"] == 1
+    with db.transaction(readonly=True) as tx:
+        status = tx.fetchval("SELECT status FROM scheduler_ticks ORDER BY started_at DESC")
+    assert status == "FAILED", "unfinished recovery work counts against success (N6-11)"
+
+
+def test_render_poll_recovery_completes_without_failing_every_tick(db, tmp_path) -> None:
+    """A PENDING render_poll obligation recovered through fire() completes the
+    intent with the sweep's own summary (no missing action-map key): the tick
+    stays green and later ticks do not find the obligation re-failing."""
+    world = _world(db, tmp_path)
+    _, intent_id = _seed_obligation(
+        db, trigger="w05-render-poll", effect="render_poll", period="900001"
+    )
+    scheduler = TriggerScheduler(world, ScheduleCatalog(()))
+    first = scheduler.fire(now=INSTANT)
+    assert first.errors == []
+    row = _intent(db, intent_id)
+    assert row["state"] == "COMPLETED", "a healthy recovered poll sweep completes its intent"
+    assert row["summary"]["polled"] == 0
+    # the next tick must not find a retryable obligation failing again
+    second = scheduler.fire(now=INSTANT + timedelta(minutes=1))
+    assert second.errors == []
+
+
 # --- S7/N6-12: the reconciler fence race ----------------------------------------------------------
 
 
@@ -978,5 +1308,78 @@ def test_reconciler_fence_race_quarantines_never_installs(db, tmp_path) -> None:
             f"the stale result must NOT be installed as current content: "
             f"status={job['status']} continuations={installed}"
         )
+    finally:
+        JOB_SPECS_BY_TYPE.pop(fence._TEST_TYPE, None)
+
+
+def test_unresolved_llm_outcomes_fail_the_tick_and_keep_the_obligation(db, tmp_path) -> None:
+    """A0's boundary table via note §4: an unreachable gateway (RETRYABLE — no
+    change, next tick) and a vanished invocation (TERMINAL — operator) are never
+    completed away: each unresolved outcome enters the tick's errors (N6-11),
+    the intent stays FAILED with its kind, and the tick closes FAILED."""
+    import tests.integration.v3.test_fence as fence
+
+    from microdrama.contracts.enums import QueueName
+    from microdrama.contracts.jobs import JOB_SPECS_BY_TYPE, JobSpec
+    from microdrama.core.jobs import NeedsReconciliation
+    from microdrama.llm.gateway_client import GatewayTransportError
+
+    spec = JobSpec(
+        fence._TEST_TYPE,
+        QueueName.PRODUCTION,
+        "v3sched",
+        fence.V3ScopedStepInput,
+        True,
+        description="a6b fix-round unresolved-outcome probe",
+    )
+    JOB_SPECS_BY_TYPE[fence._TEST_TYPE] = spec
+    try:
+        world = _world(db, tmp_path)
+        jobs = []
+        for _ in (1, 2):
+            scope = fence._seed_scope(db, world)
+            enq = fence._enqueue(db, world, scope, revision=0)
+            claimed = world.jobs.claim("production", worker_id="w-a6b-fix", lease_ms=300_000)
+            assert claimed is not None and claimed.id == enq.job_id
+            op_id = fence._begin_op(db, world, enq.job_id)  # a SUBMITTED llm.subscription
+            invocation = fence._seed_invocation(db, enq.job_id, op_id, scope)
+            with db.transaction() as tx:
+                tx.execute(
+                    "UPDATE provider_operations SET external_id = %s WHERE id = %s",
+                    (invocation, op_id),
+                )
+            world.jobs.finish(
+                enq.job_id,
+                worker_id="w-a6b-fix",
+                outcome=NeedsReconciliation(detail="mid-poll crash"),
+            )
+            jobs.append((enq.job_id, invocation))
+        unreachable_inv = jobs[0][1]
+        vanished_inv = jobs[1][1]
+
+        class _SplitGateway:
+            """UNREACHABLE for one invocation; vanished (no record) for the other."""
+
+            def get_status(self, invocation_id):  # pragma: no cover - scripted probe
+                if invocation_id == unreachable_inv:
+                    raise GatewayTransportError("gateway unreachable (scripted)", not_sent=True)
+                return None
+
+        world.llm_reconciler._client = _SplitGateway()
+        scheduler = TriggerScheduler(world, default_catalog())
+        report = scheduler.fire(now=INSTANT, only={"llm-reconciler"})
+        assert "llm-reconciler" in report.fired
+        assert any("UNREACHABLE" in e for e in report.errors), report.errors
+        assert any("VANISHED_UNKNOWN" in e for e in report.errors), report.errors
+        with db.transaction(readonly=True) as tx:
+            status = tx.fetchval("SELECT status FROM scheduler_ticks ORDER BY started_at DESC")
+            intent = tx.fetchone(
+                "SELECT state, failure_kind FROM scheduler_effect_intents "
+                "WHERE trigger_id = 'llm-reconciler'"
+            )
+        assert status == "FAILED", "unresolved reconciliation can never look like success"
+        assert intent["state"] == "FAILED"
+        assert intent["failure_kind"] == "TERMINAL", "vanished work is operator-owned"
+        assert vanished_inv  # both scripted candidates were reconciled, not skipped
     finally:
         JOB_SPECS_BY_TYPE.pop(fence._TEST_TYPE, None)

@@ -338,6 +338,30 @@ def test_cancellation_excludes_without_production_state_change(db: Database) -> 
     assert seasons == [season]
 
 
+def test_authority_never_resurrects_an_older_approval(db: Database) -> None:
+    """A4's reader rule (the note's binding arbiter): the scope's LATEST DECIDED
+    EPISODE_FINAL fact is selected first — by the persisted monotonic ``seq`` —
+    and supersession is judged on THAT decision, never by pre-filtering
+    superseded candidates away. Pre-filtering would resurrect the older APPROVE
+    and corrupt both the SLO count and the buffer binding."""
+    with psycopg.connect(db.dsn) as conn:
+        season = _v3_season(conn)
+        episode = _episode(conn, season, approved=True)
+        older = _approve(conn, episode)  # the older APPROVE
+        amendment = _amendment(conn, season)
+        _approve(conn, episode, superseded_by=amendment)  # the LATEST decision, invalidated
+        # a post still bound to the older approval: with the older approval
+        # resurrected it would count toward the buffer
+        _post(conn, episode, older, scheduled_utc=datetime.now(UTC) + timedelta(days=2))
+    with db.transaction(readonly=True) as tx:
+        count = metrics.slo_approved_count(
+            tx, window_start=SLO_WINDOW_START, window_end=SLO_WINDOW_END
+        )
+        days = metrics.buffer_days_ahead(tx, local_today=CLAIMED)
+    assert count == 0, "a superseded latest decision answers NOT approved — no resurrection"
+    assert days == 0, "nothing binds while the scope has no effective approval"
+
+
 # --- buffer scope (N6-9, N6R2-3) ---------------------------------------------------------------
 
 
