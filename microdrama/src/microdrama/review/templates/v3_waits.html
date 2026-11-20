@@ -1,0 +1,29 @@
+{% extends "v3_base.html" %}
+{% block v3_content %}
+<section>
+  <h2>Quota / provider / budget waits</h2>
+  {% if view.waits %}
+  <p class="hint">Several waits show together. One job resuming never clears another's wait;
+     a dismissed alert is hidden, never completed.</p>
+  <table class="v3-waits">
+    <thead>
+      <tr><th>Track</th><th>Kind</th><th>Retry at</th><th>Subject</th><th>Cause</th><th>Scope</th></tr>
+    </thead>
+    <tbody>
+      {% for wait in view.waits %}
+      <tr data-wait-kind="{{ wait.wait_kind }}">
+        <td>{{ wait.track }}</td>
+        <td>{{ wait.wait_kind }}</td>
+        <td>{{ wait.effective_at or "—" }}</td>
+        <td>{{ wait.job_id or wait.operation_id or "scope" }}</td>
+        <td>{{ wait.cause or "" }}{% if wait.dismissed %} (dismissed — hidden only, never completed){% endif %}</td>
+        <td>{{ wait.episode_id or wait.extension_id or "season" }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">Nothing is waiting on quota, a provider or budget.</p>
+  {% endif %}
+</section>
+{% endblock %}

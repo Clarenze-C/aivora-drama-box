@@ -1,0 +1,59 @@
+{% extends "v3_base.html" %}
+{% block v3_content %}
+<section>
+  <h2>Amendment impact</h2>
+
+  {# SPEC §12.6: the cost comes FIRST — nothing reads past this section before it #}
+  <div data-impact="cost">
+    <h3>Estimated cost</h3>
+    <p><strong>{{ impact.cost_estimate.estimated_micro_usd | usd }}</strong>
+       over {{ impact.cost_estimate.units.values() | sum }} invalidated unit(s),
+       {{ impact.cost_estimate.affected_scopes }} affected scope(s),
+       {{ impact.cost_estimate.superseded_approvals }} superseded approval(s).</p>
+    <ul>
+      {% for provider, count in impact.cost_estimate.units.items() %}
+      <li>{{ provider }}: {{ count }} unit(s) at
+          {{ impact.cost_estimate.unit_price_micro_usd.get(provider, 0) | usd }} each</li>
+      {% endfor %}
+    </ul>
+  </div>
+
+  <div data-impact="closure">
+    <h3>What this amendment closes</h3>
+    <p>Invalidated units:</p>
+    <ul>
+      {% for unit in impact.closure.invalidated %}
+      <li>{{ unit.provider }} / {{ unit.unit_kind }} <code>{{ unit.unit_id }}</code>
+          {% if unit.episode_id %}(episode {{ unit.episode_id }}){% else %}(season-level){% endif %}</li>
+      {% else %}
+      <li class="muted">none — the closure is empty; confirming still advances the fence once</li>
+      {% endfor %}
+    </ul>
+    <p>Affected scopes:
+      {% for scope in impact.closure.affected_scopes %}{{ scope.kind }} {{ scope.id }}{% if not loop.last %}, {% endif %}{% endfor %}</p>
+    <p>Superseded approvals:
+      {% for approval in impact.closure.superseded_approvals %}{{ approval }}{% if not loop.last %}, {% endif %}{% else %}none{% endfor %}</p>
+  </div>
+
+  <div data-impact="binding">
+    <h3>The exact impact you are confirming</h3>
+    <p>impact sha256: <code>{{ impact.impact_sha256 }}</code></p>
+    <p>scope revision: {{ impact.scope_revision }} ·
+       scope content revision: {{ impact.scope_content_revision }}</p>
+  </div>
+
+  <form method="post" action="/ui/v3/seasons/{{ season_id }}/amendments/confirm">
+    <input type="hidden" name="csrf_token" value="{{ csrf or '' }}">
+    <input type="hidden" name="root_kind" value="{{ form.root_kind }}">
+    <input type="hidden" name="root_id" value="{{ form.root_id }}">
+    <input type="hidden" name="reason" value="{{ form.reason }}">
+    {% if form.episode_id %}<input type="hidden" name="episode_id" value="{{ form.episode_id }}">{% endif %}
+    <input type="hidden" name="impact_sha256" value="{{ impact.impact_sha256 }}">
+    <input type="hidden" name="expected_revision" value="{{ impact.scope_revision }}">
+    <input type="hidden" name="idempotency_key" value="{{ key }}">
+    <button type="submit" class="danger">Confirm amendment</button>
+  </form>
+  <p class="hint">A stale impact or a moved revision is refused — re-open the impact screen
+     and confirm the fresh impact.</p>
+</section>
+{% endblock %}

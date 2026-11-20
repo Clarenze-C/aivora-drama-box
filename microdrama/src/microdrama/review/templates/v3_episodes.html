@@ -1,0 +1,32 @@
+{% extends "v3_base.html" %}
+{% block v3_content %}
+<section>
+  <h2>Episodes</h2>
+  {% if view.episodes %}
+  <table>
+    <thead>
+      <tr><th>Episode</th><th>Production</th><th>Release</th><th>Steps 5–9</th><th></th></tr>
+    </thead>
+    <tbody>
+      {% for row in view.episodes %}
+      <tr data-board-episode="{{ row.episode_id }}">
+        <td>Episode {{ row.episode_number }}{% if row.cancelled %} (cancelled){% endif %}</td>
+        <td>{{ row.production_state }}</td>
+        <td>{{ row.release_state }}</td>
+        <td>
+          {% for status in row.mini %}
+          <span class="chip" data-mini-status="{{ status.value }}" title="step {{ loop.index + 4 }}">{{ status.value }}</span>
+          {% endfor %}
+        </td>
+        <td>
+          <a href="/ui/v3/seasons/{{ season_id }}?episode={{ row.episode_id }}">select</a>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">No episodes yet — STORY LOCK creates them.</p>
+  {% endif %}
+</section>
+{% endblock %}

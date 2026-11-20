@@ -1,0 +1,56 @@
+{% extends "v3_base.html" %}
+{% block v3_content %}
+<section>
+  <h2>Recovery — blocked and unknown units</h2>
+  {% if notice %}<div class="blockers" data-testid="recovery-notice">{{ notice }}</div>{% endif %}
+  {% if rows %}
+  <table>
+    <thead>
+      <tr>
+        <th>Job</th><th>Status</th><th>Operation</th><th>State</th>
+        <th>Classification</th><th>Aftermath</th><th>Act</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in rows %}
+      <tr data-recovery-job="{{ row.job_id }}">
+        <td>{{ row.job_id }}</td>
+        <td>{{ row.job_status }}</td>
+        <td>{% if row.operation_id %}{{ row.operation_kind }} / {{ row.operation_id }}{% else %}<span class="muted">no provider operation</span>{% endif %}</td>
+        <td>{% if row.operation_state %}{{ row.operation_state }}{% if row.unresolved %} (unresolved){% endif %}{% else %}—{% endif %}</td>
+        <td>{{ row.scope_classification }}</td>
+        <td>
+          {% if row.needs_evidence %}evidence {% endif %}
+          {% if row.needs_settlement %}settlement {% endif %}
+          {% if row.needs_job_aftermath %}aftermath {% endif %}
+          {% if not row.needs_evidence and not row.needs_settlement and not row.needs_job_aftermath %}—{% endif %}
+        </td>
+        <td>
+          {% if row.job_status == 'NEEDS_RECONCILIATION' %}
+          <form method="post" action="/ui/v3/seasons/{{ season_id }}/recovery/resolve" class="inline">
+            <input type="hidden" name="csrf_token" value="{{ csrf or '' }}">
+            <input type="hidden" name="job_id" value="{{ row.job_id }}">
+            <input type="hidden" name="evidence" value="operator resolved from the recovery screen">
+            <select name="resolution" title="RESUME is a worker action — the browser cannot dispatch work">
+              <option>SUCCEEDED</option>
+              <option>FAILED</option>
+            </select>
+            <button type="submit" class="secondary">Resolve</button>
+          </form>
+          {% else %}
+          <span class="muted">no UI action</span>
+          {% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <form method="post" action="/ui/v3/seasons/{{ season_id }}/recovery/reconcile" class="inline">
+    <input type="hidden" name="csrf_token" value="{{ csrf or '' }}">
+    <button type="submit">Run recovery pass (reconcile)</button>
+  </form>
+  {% else %}
+  <p class="muted">No blocked or unknown units — nothing to recover.</p>
+  {% endif %}
+</section>
+{% endblock %}

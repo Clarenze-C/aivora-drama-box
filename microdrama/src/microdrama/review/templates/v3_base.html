@@ -1,0 +1,89 @@
+{% extends "base.html" %}
+{% block content %}
+<style>
+.v3-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+.v3-tab { display: flex; flex-direction: column; gap: 3px; border: 1px solid var(--line);
+          border-radius: 8px; padding: 8px 10px; min-width: 118px; background: var(--card);
+          text-decoration: none; color: var(--fg); }
+.v3-tab[data-tab-status="waiting_for_you"] { border-color: var(--warn); }
+.v3-tab[data-tab-status="blocked"] { border-color: var(--bad); }
+.v3-tab[data-tab-status="locked"], .v3-tab[data-tab-status="done"] { border-color: var(--ok); }
+.v3-tab progress { width: 100%; height: 6px; }
+.v3-badge { background: var(--warn); color: #fff; }
+.v3-icon { font-size: 15px; }
+.v3-waits td, .v3-waits th { font-size: 13px; }
+</style>
+<div data-progress-endpoint="/ui/v3/seasons/{{ season_id }}/progress.json{% if view.selected_episode_id %}?episode={{ view.selected_episode_id }}{% endif %}"
+     data-season-id="{{ season_id }}"
+     data-episode-id="{{ view.selected_episode_id or '' }}">
+  <div id="v3-poll-status" class="alert" hidden aria-live="polite"></div>
+
+  <nav class="v3-tabs" aria-label="Season steps">
+    {% for tab in view.tabs %}
+    <a class="v3-tab"
+       data-tab-key="{{ tab.tab }}"
+       data-tab-status="{{ tab.status.value }}"
+       href="{{ tab.primary_action.route if tab.primary_action.enabled else '/ui/v3/seasons/' ~ season_id ~ '?tab=' ~ tab.tab ~ (('&episode=' ~ view.selected_episode_id) if view.selected_episode_id) }}"
+       title="{{ tab.label }}{% if tab.status_reason %} — {{ tab.status_reason }}{% endif %}">
+      <span class="v3-tab-name">{{ tab.tab if tab.tab != 'launch' else 'L' }}. {{ tab.label }}</span>
+      <span class="v3-icon" data-icon="{{ tab.status.value }}">
+        {%- if tab.status.value == 'done' -%}✓
+        {%- elif tab.status.value == 'locked' -%}🔒
+        {%- elif tab.status.value == 'waiting_for_quota' -%}⏳
+        {%- elif tab.status.value == 'blocked' -%}⚠
+        {%- elif tab.status.value == 'running' -%}●
+        {%- elif tab.status.value == 'waiting_for_you' -%}👆
+        {%- else -%}·{%- endif -%}
+      </span>
+      <progress max="10000" {% if tab.progress.progress_bp is not none %}value="{{ tab.progress.progress_bp }}"{% endif %}
+                aria-label="{{ tab.label }} progress"></progress>
+      <span class="v3-badge chip" {% if not tab.waiting_for_you %}hidden{% endif %}>waiting for you</span>
+    </a>
+    {% endfor %}
+  </nav>
+
+  {% block v3_content %}{% endblock %}
+
+  <section>
+    <h2>Stage notes</h2>
+    <ul>
+      {% for tab in view.tabs %}
+      <li data-tab-note="{{ tab.tab }}">
+        <strong>{{ tab.tab if tab.tab != 'launch' else 'L' }}. {{ tab.label }}</strong> —
+        {{ tab.status.value }}{% if tab.status_reason %} ({{ tab.status_reason }}){% endif %}.
+        {% if tab.primary_action.enabled %}{{ tab.primary_action.label }}{% else %}
+        {{ tab.primary_action.label }}: {{ tab.primary_action.disabled_reason }}{% endif %}
+        {% if tab.unavailable_reason %}<span class="muted">{{ tab.unavailable_reason }}.</span>{% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+  </section>
+
+  {% if view.episodes %}
+  <section>
+    <h2>Selected episode</h2>
+    <form method="get" action="/ui/v3/seasons/{{ season_id }}" class="inline">
+      <label for="v3-episode">Tabs 5–9 act on</label>
+      <select id="v3-episode" name="episode">
+        {% for row in view.episodes %}
+        <option value="{{ row.episode_id }}" {% if view.selected_episode_id == row.episode_id %}selected{% endif %}>
+          Episode {{ row.episode_number }}{% if row.cancelled %} (cancelled){% endif %} — {{ row.production_state }}
+        </option>
+        {% endfor %}
+      </select>
+      <button type="submit" class="secondary">Switch</button>
+    </form>
+  </section>
+  {% endif %}
+
+  <nav aria-label="V3 operations">
+    <a href="/ui/v3/seasons/{{ season_id }}">Home</a> ·
+    <a href="/ui/v3/seasons/{{ season_id }}/episodes">Episodes</a> ·
+    <a href="/ui/v3/seasons/{{ season_id }}/recovery">Recovery</a> ·
+    <a href="/ui/v3/seasons/{{ season_id }}/waits">Waits</a> ·
+    <a href="/ui/v3/seasons/{{ season_id }}/costs">Costs</a> ·
+    <a href="/ui/v3/seasons/{{ season_id }}/amendments">Amendments</a>
+  </nav>
+</div>
+<script src="/ui/v3/progress.js"></script>
+{% endblock %}

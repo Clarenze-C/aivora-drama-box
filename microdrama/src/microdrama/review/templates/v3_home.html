@@ -1,0 +1,64 @@
+{% extends "v3_base.html" %}
+{% block v3_content %}
+<section>
+  <h2>Waiting for you</h2>
+  <ul data-home="waiting-list" {% if not view.waiting_for_you %}hidden{% endif %}>
+    {% for item in view.waiting_for_you %}
+    <li>
+      <a href="{{ item.decide_route }}">{{ item.gate.value }}</a>
+      {% if item.episode_id %}on episode {{ item.episode_id }}{% endif %}
+      — open since {{ item.opened_at }}
+    </li>
+    {% endfor %}
+  </ul>
+  <p class="muted" data-home="waiting-empty" {% if view.waiting_for_you %}hidden{% endif %}>Nothing needs your click right now.</p>
+</section>
+
+<section>
+  <h2>Waits (quota / provider / budget)</h2>
+  {% if view.waits %}
+  <table class="v3-waits" data-home="waits-table">
+    <thead><tr><th>Track</th><th>Kind</th><th>Retry at</th><th>Subject</th><th>Cause</th></tr></thead>
+    <tbody data-home="waits-body">
+      {% for wait in view.waits %}
+      <tr>
+        <td>{{ wait.track }}</td>
+        <td>{{ wait.wait_kind }}</td>
+        <td>{{ wait.effective_at or "—" }}</td>
+        <td>{{ wait.job_id or wait.operation_id or "scope" }}</td>
+        <td>{{ wait.cause or "" }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <table class="v3-waits" data-home="waits-table" hidden>
+    <thead><tr><th>Track</th><th>Kind</th><th>Retry at</th><th>Subject</th><th>Cause</th></tr></thead>
+    <tbody data-home="waits-body"></tbody>
+  </table>
+  {% endif %}
+  <p class="muted" data-home="waits-empty" {% if view.waits %}hidden{% endif %}>Nothing is waiting on quota, a provider or budget.</p>
+</section>
+
+<section>
+  <h2>Budget state</h2>
+  <p data-home="budget-line">
+    {{ view.budget.phase }} — committed {{ view.budget.committed_micro_usd | usd }}
+    (setup {{ view.budget.setup_committed_micro_usd | usd }}) against an effective cap of
+    {{ view.budget.effective_cap_micro_usd | usd }}; forecast {{ view.budget.forecast_micro_usd | usd }},
+    capacity left {{ view.budget.capacity_micro_usd | usd }}.
+    {% if view.budget.paid_dispatch_blocked %}<strong class="bad">paid dispatch is blocked</strong>{% endif %}
+  </p>
+</section>
+
+<section>
+  <h2>Today's releases</h2>
+  <ul data-home="releases-list" {% if not view.today_releases %}hidden{% endif %}>
+    {% for release in view.today_releases %}
+    <li>{{ release.platform }} / {{ release.release_slot }} — {{ release.state }}
+        at {{ release.local_time }} ({{ release.iana_zone }})</li>
+    {% endfor %}
+  </ul>
+  <p class="muted" data-home="releases-empty" {% if view.today_releases %}hidden{% endif %}>No releases scheduled today.</p>
+</section>
+{% endblock %}

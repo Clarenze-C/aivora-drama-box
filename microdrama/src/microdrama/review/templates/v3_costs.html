@@ -1,0 +1,120 @@
+{% extends "v3_base.html" %}
+{% block v3_content %}
+<section>
+  <h2>Separate quantities — never merged (SPEC §11)</h2>
+  <table>
+    <thead><tr><th>Quantity</th><th>Value</th><th>Meaning</th></tr></thead>
+    <tbody>
+      <tr data-cost="cash"><td>Cash (settled)</td><td>{{ costs.cash_settled_micro_usd | usd }}</td>
+          <td>settled charges only</td></tr>
+      <tr data-cost="accrued"><td>Accrued / unsettled</td><td>{{ costs.accrued_micro_usd | usd }}</td>
+          <td>incurred, not yet settled</td></tr>
+      <tr data-cost="reserved"><td>Reserved exposure</td><td>{{ costs.reserved_micro_usd | usd }}</td>
+          <td>open holds, worst case</td></tr>
+      <tr data-cost="attribution"><td>Attribution</td>
+          <td>{% for share in costs.attribution %}{{ share.amount_micro_usd | usd }} → {{ share.target_episode_id or "season" }}{% if not loop.last %}; {% endif %}{% endfor %}</td>
+          <td>allocations — display only, never cash, never episode-cap consumption</td></tr>
+    </tbody>
+  </table>
+  {% if costs.unresolved_exposure %}
+  <h3>Unresolved exposure (EXPIRED holds without settlement)</h3>
+  <ul>
+    {% for row in costs.unresolved_exposure %}
+    <li>{{ row.reservation_id }} — reserved {{ row.reserved_micro_usd | usd }},
+        accrued {{ row.accrued_micro_usd | usd }}, expired {{ row.expires_at }}</li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</section>
+
+<section>
+  <h2>Setup (counted once)</h2>
+  {% for panel in costs.accounts %}
+    {% if panel.scope_kind == 'SEASON_SETUP' %}
+  <p>The setup account {{ panel.account_id }}: committed
+     {{ (panel.reserved_outstanding_micro_usd + panel.accrued_micro_usd + panel.settled_micro_usd) | usd }}
+     of an effective cap {{ panel.effective_cap_micro_usd | usd }} — it consumes the season
+     envelope and is never added to it.</p>
+    {% endif %}
+  {% endfor %}
+</section>
+
+<section>
+  <h2>Season total vs budget</h2>
+  {% if costs.season_account %}
+  <p>Committed {{ (costs.season_account.reserved_outstanding_micro_usd + costs.season_account.accrued_micro_usd + costs.season_account.settled_micro_usd) | usd }}
+     against the season cap {{ costs.season_account.effective_cap_micro_usd | usd }}
+     (base {{ costs.season_account.cap_micro_usd | usd }}).</p>
+  {% else %}
+  <p class="muted">The season aggregate appears at STORY LOCK (pre-lock: the setup-only view).</p>
+  {% endif %}
+  <p>Forecast ({{ costs.forecast.phase }}): committed {{ costs.forecast.committed_micro_usd | usd }},
+     forecast {{ costs.forecast.forecast_micro_usd | usd }},
+     capacity left {{ costs.forecast.capacity_micro_usd | usd }},
+     per-episode plan {{ costs.forecast.per_episode_plan_micro_usd | usd }},
+     unfinished episodes {{ costs.forecast.unfinished_episodes }}.</p>
+</section>
+
+<section>
+  <h2>Per-step costs</h2>
+  <table>
+    <thead><tr><th>Step</th><th>Cap</th><th>Reserved</th><th>Accrued</th><th>Settled</th></tr></thead>
+    <tbody>
+      {% for step in costs.steps %}
+      <tr data-step="{{ step.step_key }}"><td>{{ step.step_key }}</td>
+          <td>{{ step.cap_micro_usd | usd }}</td>
+          <td>{{ step.reserved_outstanding_micro_usd | usd }}</td>
+          <td>{{ step.accrued_micro_usd | usd }}</td>
+          <td>{{ step.settled_micro_usd | usd }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+
+<section>
+  <h2>Per-episode costs</h2>
+  <table>
+    <thead><tr><th>Episode account</th><th>Effective cap</th><th>Reserved</th><th>Accrued</th><th>Settled</th><th>Overrun</th><th>Paid blocked</th></tr></thead>
+    <tbody>
+      {% for panel in costs.accounts %}
+        {% if panel.scope_kind == 'EPISODE' %}
+      <tr data-episode-account="{{ panel.episode_id }}"><td>{{ panel.episode_id }}</td>
+          <td>{{ panel.effective_cap_micro_usd | usd }}</td>
+          <td>{{ panel.reserved_outstanding_micro_usd | usd }}</td>
+          <td>{{ panel.accrued_micro_usd | usd }}</td>
+          <td>{{ panel.settled_micro_usd | usd }}</td>
+          <td>{{ panel.overrun_micro_usd | usd }}</td>
+          <td>{{ "yes" if panel.paid_dispatch_blocked else "no" }}</td></tr>
+        {% endif %}
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+
+<section>
+  <h2>Providers</h2>
+  <table>
+    <thead><tr><th>Provider</th><th>Step</th><th>Accrued</th><th>Settled</th></tr></thead>
+    <tbody>
+      {% for panel in costs.providers %}
+      <tr><td>{{ panel.provider }}</td><td>{{ panel.step_key or "—" }}</td>
+          <td>{{ panel.accrued_micro_usd | usd }}</td>
+          <td>{{ panel.settled_micro_usd | usd }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+
+<section>
+  <h2>Subscription allocation · LLM estimates · Quota</h2>
+  <ul>
+    <li>Subscription allocation: {{ costs.subscription.subscription_allocation_micro_usd | usd if costs.subscription.subscription_allocation_micro_usd is not none else "unavailable" }}
+        ({{ costs.subscription.basis }}; {{ costs.subscription.invocation_count }} invocations)</li>
+    <li>LLM estimates: {{ costs.llm_estimates.estimated_micro_usd | usd if costs.llm_estimates.estimated_micro_usd is not none else "unknown" }}
+        over {{ costs.llm_estimates.estimated_count }} invocations;
+        {{ costs.llm_estimates.unknown_estimate_count }} without an estimate</li>
+    <li>Quota: {{ costs.quota.observed_count }} observations,
+        {{ costs.quota.quota_unknown_count }} without one</li>
+  </ul>
+</section>
+{% endblock %}

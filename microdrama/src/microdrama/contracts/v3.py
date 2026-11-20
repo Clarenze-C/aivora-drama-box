@@ -21,6 +21,7 @@ from microdrama.contracts.primitives import (
     IdempotencyKey,
     Revision,
     Sha256Hex,
+    UtcDateTime,
     VersionedPayload,
 )
 from microdrama.contracts.season import TimecodedFeedback
@@ -101,16 +102,26 @@ __all__ = [
     "AmendmentImpact",
     "AmendmentRoot",
     "AmendmentTriggerKind",
+    "BudgetStateV3",
+    "EpisodeBoardRow",
     "InvalidationUnitModel",
+    "ReleaseTodayRow",
     "RevisionNoteTarget",
     "RevisionTargetKind",
     "SeasonRevisionNote",
+    "TabPrimaryAction",
+    "TabProgress",
+    "TabStatus",
+    "TabVector",
     "TrackCancelledPayload",
     "TrackRewoundPayload",
     "V3AmendmentConfirmCommand",
     "V3AmendmentPlanRequest",
     "V3DecisionCommand",
+    "V3SeasonProgress",
     "V3ScopedStepInput",
+    "WaitingItem",
+    "WaitRow",
 ]
 
 
@@ -274,3 +285,141 @@ class AmendmentAppliedPayload(VersionedPayload):
     cancelled_jobs: list[UUID]
     invalidated_posts: list[UUID]
     confirmed_by_owner_id: UUID
+
+
+# --- A5 (§1 of the design note): the UI shell's typed progress surfaces ---------------------------
+#
+# The TabVector is the ONE read model every V3 screen renders: per tab — the status
+# (exactly SPEC §3.2's seven), the progress denominator with its basis, the single
+# primary-action descriptor (N18: at most one, enabled or disabled-with-reason) and
+# the unavailable-phase marker. Statuses resolve through the note §2 rule order;
+# waits and non-terminal jobs attach to the track's current tab, an open gate
+# activation to its own gate's tab (open vs unopened, §2.5).
+
+
+class TabStatus(StrEnum):
+    """SPEC §3.2's seven tab statuses, exactly."""
+
+    NOT_STARTED = "not_started"
+    RUNNING = "running"
+    WAITING_FOR_YOU = "waiting_for_you"
+    DONE = "done"
+    LOCKED = "locked"
+    WAITING_FOR_QUOTA = "waiting_for_quota"
+    BLOCKED = "blocked"
+
+
+class TabProgress(ContractModel):
+    """The tab's denominator, always explained; indeterminate is never fabricated."""
+
+    required: int = Field(default=0, ge=0)
+    accepted: int = Field(default=0, ge=0)
+    progress_bp: int | None = Field(default=None, ge=0, le=10_000)
+    basis: str = ""
+
+
+class TabPrimaryAction(ContractModel):
+    """N18: exactly one primary action per tab. ``Next`` only navigates past a
+    completed automatic stage and never approves; only gate buttons advance gates."""
+
+    label: str = Field(min_length=1, max_length=80)
+    route: str = Field(min_length=1, max_length=300)
+    enabled: bool
+    disabled_reason: str | None = Field(default=None, max_length=300)
+
+
+class TabVector(VersionedPayload):
+    tab: str = Field(min_length=1, max_length=8)  # "1".."10" | "launch"
+    label: str = Field(min_length=1, max_length=80)  # the operator's names (N19)
+    scope: Literal["season", "episode"]
+    status: TabStatus
+    status_reason: str | None = Field(default=None, max_length=300)
+    progress: TabProgress = Field(default_factory=TabProgress)
+    primary_action: TabPrimaryAction
+    gate: GateType | None = None
+    unavailable_reason: str | None = Field(default=None, max_length=300)
+    waiting_for_you: bool = False  # the badge (R-11.4); True iff rule 2 fired
+
+
+class WaitingItem(VersionedPayload):
+    """One open gate activation: the Home list and the badge's shared source."""
+
+    gate: GateType
+    season_id: UUID
+    episode_id: UUID | None = None
+    extension_id: UUID | None = None
+    activation_id: UUID
+    binding_sha256: str
+    opened_at: UtcDateTime
+    decide_route: str  # A1's decision screen for this activation
+
+
+class WaitRow(VersionedPayload):
+    """One track_waits row as displayed (several show together, §3)."""
+
+    track: str
+    wait_kind: str
+    effective_at: UtcDateTime | None = None  # retry_at for WAITING_* kinds
+    job_id: UUID | None = None
+    operation_id: UUID | None = None
+    cause: str | None = None
+    episode_id: UUID | None = None
+    extension_id: UUID | None = None
+    dismissed: bool = False
+
+
+class BudgetStateV3(VersionedPayload):
+    """Home's budget state + the season total vs budget (R-11.5) — never a sum
+    across SPEC §11's families; the Costs screen carries the full panels."""
+
+    phase: str
+    committed_micro_usd: int = Field(ge=0)
+    setup_committed_micro_usd: int = Field(ge=0)
+    effective_cap_micro_usd: int = Field(ge=0)
+    forecast_micro_usd: int = Field(ge=0)
+    capacity_micro_usd: int = Field(ge=0)
+    paid_dispatch_blocked: bool = False
+
+
+class ReleaseTodayRow(VersionedPayload):
+    """One platform post of the season scheduled today (OQ-A1: UTC date)."""
+
+    post_id: UUID
+    episode_id: UUID
+    platform: str
+    release_slot: str
+    state: str
+    local_time: str
+    iana_zone: str
+    scheduled_utc: UtcDateTime
+
+
+class EpisodeBoardRow(VersionedPayload):
+    """One episode of the board: the mini-stepper for tabs 5–9 (the same rule
+    order, computed for THIS episode) plus its own status text."""
+
+    episode_id: UUID
+    episode_number: int
+    production_state: str
+    release_state: str
+    cancelled: bool
+    revision: int = Field(ge=0)
+    mini: list[TabStatus] = Field(min_length=5, max_length=5)  # tabs 5..9
+
+
+class V3SeasonProgress(VersionedPayload):
+    """``GET /ui/v3/seasons/{id}/progress.json`` — the poll payload. Plain reads
+    (A4's plan precedent: no locks); the mutation fence is the staleness backstop."""
+
+    season_id: UUID
+    scope_revision: Revision
+    content_revision: Revision
+    planning_state: str
+    release_state: str
+    tabs: list[TabVector] = Field(min_length=11, max_length=11)
+    waiting_for_you: list[WaitingItem]
+    waits: list[WaitRow]
+    budget: BudgetStateV3
+    today_releases: list[ReleaseTodayRow]
+    episodes: list[EpisodeBoardRow]
+    selected_episode_id: UUID | None = None
