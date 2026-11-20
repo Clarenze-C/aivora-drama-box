@@ -1740,7 +1740,10 @@ def test_a6a_0040_notifications_upgrade(pg_server_dsn: str) -> None:
         }
         for table in ("notification_intents", "notification_attempts"):
             assert f"{table}_integer_numbers" in triggers
+            assert f"{table}_no_delete" in triggers
             assert f"{table}_no_truncate" in triggers
+            with pytest.raises(psycopg.Error):  # both tables hold rows: the guard fires
+                conn.execute(f"DELETE FROM {table}")  # noqa: S608
             with pytest.raises(psycopg.Error):
                 with conn.transaction():
                     conn.execute(f"TRUNCATE {table}")  # noqa: S608

@@ -162,6 +162,33 @@ def test_5xx_is_ambiguous_with_one_flagged_retry(db) -> None:
     assert intent_row(db, event_id)["state"] == "DELIVERED"
 
 
+def test_429_on_the_flagged_retry_later_attempts_never_reflag(db) -> None:
+    # the flagged ambiguous retry is the ONLY flagged attempt per intent (the
+    # global cap is the partial unique index): when that retry is itself
+    # rate-limited back to PENDING, the next claim must go out unflagged — a
+    # re-flagged insert violates notification_attempts_one_duplicate, kills the
+    # sender and leaves the intent outside the dead letter
+    event_id = make_intent(db)
+    transport = FakeTelegramTransport(
+        [ambiguous("HTTP_5XX", "502"), rate_limited(30), delivered(12)]
+    )
+    sender = make_sender(db, transport, ambiguous_retry_delay_s=60)
+    sender.tick(NOW)  # attempt 1: AMBIGUOUS — the one flagged retry armed at +60 s
+    sender.tick(NOW + timedelta(seconds=60))  # attempt 2 (flagged): 429 → PENDING at +30 s
+    intent = intent_row(db, event_id)
+    assert intent["state"] == "PENDING" and intent["attempts_used"] == 2
+    _first, second = attempts(db, event_id)
+    assert second["possible_duplicate"] is True and second["state"] == "NOT_SENT"
+
+    sender.tick(NOW + timedelta(seconds=90))  # attempt 3: after the 429 backoff
+    rows = attempts(db, event_id)
+    assert len(rows) == 3
+    assert sum(1 for r in rows if r["possible_duplicate"]) == 1  # exactly one, ever
+    assert rows[2]["possible_duplicate"] is False
+    assert rows[2]["state"] == "DELIVERED" and rows[2]["provider_message_id"] == 12
+    assert intent_row(db, event_id)["state"] == "DELIVERED"
+
+
 def test_timeout_is_ambiguous(db) -> None:
     event_id = make_intent(db)
     transport = FakeTelegramTransport(lambda: (_ for _ in ()).throw(TimeoutError("10s")))
@@ -278,3 +305,58 @@ def test_recovery_never_steals_from_a_live_sender(db) -> None:
     assert sender.recovery_pass(NOW) == 0
     (attempt,) = attempts(db, event_id)
     assert attempt["state"] == "CLAIMED"
+
+
+# --- the tick/run loop on a live clock (fix round: batch timestamps, default sleep) ------------------
+
+
+class AdvancingClock:
+    """Every read is a fresh moment, ``step_s`` after the previous one — the
+    deterministic stand-in for a wall clock while sends take real time."""
+
+    def __init__(self, start: datetime, step_s: int) -> None:
+        self._moment = start
+        self._step = timedelta(seconds=step_s)
+
+    def now(self) -> datetime:
+        moment = self._moment
+        self._moment = self._moment + self._step
+        return moment
+
+
+def test_batch_claims_and_outcomes_use_fresh_timestamps(db) -> None:
+    # one timestamp reused across a batch backdates every claim and retry
+    # deadline after the first slow send: a 429's retry_after would elapse early
+    # and recovery could steal live attempts. Each claim and each outcome must
+    # read the clock again.
+    event_id = make_intent(db)
+    transport = FakeTelegramTransport([rate_limited(60)])
+    sender = make_sender(db, transport, clock=AdvancingClock(NOW, step_s=5))
+    result = sender.tick()  # wall-clock mode, exactly like the real process
+
+    assert result.sent == 1
+    (attempt,) = attempts(db, event_id)
+    # claimed_at is the moment of the claim (NOW+5, one clock read into the
+    # batch), not the tick's first read (NOW)
+    assert attempt["claimed_at"] == NOW + timedelta(seconds=5)
+    intent = intent_row(db, event_id)
+    # the 429's deadline is anchored to the outcome's own moment (NOW+10):
+    # the retry becomes due a full retry_after AFTER the 429 was persisted
+    assert intent["next_attempt_at"] == NOW + timedelta(seconds=10 + 60)
+
+
+def test_run_honours_the_interval_by_default(db, monkeypatch) -> None:
+    # the default sleep must be a real time.sleep: the CLI injects nothing, and
+    # a no-op default busy-loops database transactions while idle
+    from microdrama.notifications import sender as sender_module
+
+    slept: list[float] = []
+    monkeypatch.setattr(sender_module.time, "sleep", lambda seconds: slept.append(seconds))
+    ticks = {"n": 0}
+
+    def should_run() -> bool:
+        ticks["n"] += 1
+        return ticks["n"] <= 3
+
+    make_sender(db, FakeTelegramTransport()).run(interval_s=30, should_run=should_run)
+    assert slept == [30, 30, 30]  # one real wait per tick

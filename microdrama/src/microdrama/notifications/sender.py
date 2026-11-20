@@ -17,6 +17,8 @@ inside a transaction: every wait is process-side, reading persisted timestamps.
 
 from __future__ import annotations
 
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -134,7 +136,9 @@ class NotificationSender:
         with self._db.transaction() as tx:
             row = tx.fetchone(
                 "SELECT i.id AS intent_id, i.event_id, i.ambiguous_retries_used, e.event_type, "
-                "e.payload FROM notification_intents i "
+                "e.payload, EXISTS (SELECT 1 FROM notification_attempts pd "
+                "WHERE pd.intent_id = i.id AND pd.possible_duplicate) AS duplicate_flag_used "
+                "FROM notification_intents i "
                 "JOIN domain_events e ON e.event_id = i.event_id "
                 "WHERE i.channel=%s AND i.state='PENDING' "
                 "AND (i.next_attempt_at IS NULL OR i.next_attempt_at <= %s) "
@@ -144,7 +148,15 @@ class NotificationSender:
             )
             if row is None:
                 return None
-            possible_duplicate = bool(row["ambiguous_retries_used"] >= 1)
+            # The flagged ambiguous retry is counted globally per intent (the
+            # partial unique index): only the FIRST attempt after an ambiguous
+            # one is flagged. If that retry itself is rate-limited (NOT_SENT),
+            # the intent returns to PENDING and every later claim must go out
+            # unflagged — a second flagged insert would violate
+            # notification_attempts_one_duplicate and kill the sender.
+            possible_duplicate = (
+                bool(row["ambiguous_retries_used"] >= 1) and not row["duplicate_flag_used"]
+            )
             attempt_no = int(
                 tx.fetchval(
                     "SELECT COALESCE(MAX(attempt_no), 0) + 1 FROM notification_attempts "
@@ -230,10 +242,14 @@ class NotificationSender:
                 self._apply_late_outcome(tx, claim, outcome, now)
                 return
             if outcome.kind == "DELIVERED":
+                # state-guarded: a late DELIVERED may already have made the intent
+                # terminal while this attempt was CLAIMED — rewriting it would fire
+                # the terminal trigger and wedge every later recovery pass
                 tx.execute(
                     "UPDATE notification_intents SET state='DELIVERED', "
                     "delivered_message_id=%s, delivered_at=%s, next_attempt_at=NULL, "
-                    "last_error_kind=NULL, updated_at=%s WHERE id=%s",
+                    "last_error_kind=NULL, updated_at=%s "
+                    "WHERE id=%s AND state IN ('PENDING','SENDING')",
                     (outcome.message_id, now, now, claim.intent_id),
                 )
             elif outcome.kind == "NOT_SENT":
@@ -253,17 +269,26 @@ class NotificationSender:
     # --- the tick and the loop ----------------------------------------------------------------------
 
     def tick(self, now: datetime | None = None, *, batch: int = 50) -> TickResult:
-        """sweep exhausted budgets → recovery pass → claim → send → persist."""
+        """sweep exhausted budgets → recovery pass → claim → send → persist.
+
+        Unless the caller pinned ``now`` (tests do), each claim and each outcome
+        persistence reads the clock again: a batch must not reuse one timestamp,
+        or a slow send backdates every later claim and every retry deadline (a
+        429's ``retry_after`` would elapse early and recovery could steal live
+        attempts).
+        """
         moment = now if now is not None else self._clock.now()
         dead_lettered = self.sweep_exhausted(moment)
         recovered = self.recovery_pass(moment)
         sent = 0
         while sent < batch:
-            claim = self.claim_next(moment)
+            claim_moment = now if now is not None else self._clock.now()
+            claim = self.claim_next(claim_moment)
             if claim is None:
                 break
             outcome = self.send(claim)
-            self.persist_outcome(claim, outcome, moment)
+            outcome_moment = now if now is not None else self._clock.now()
+            self.persist_outcome(claim, outcome, outcome_moment)
             sent += 1
         return TickResult(recovered=recovered, dead_lettered=dead_lettered, sent=sent)
 
@@ -271,13 +296,19 @@ class NotificationSender:
         self,
         *,
         interval_s: float,
-        sleep_fn=lambda seconds: None,
+        sleep_fn: Callable[[float], None] | None = None,
         should_run=lambda: True,
     ) -> None:
-        """The process loop: the wait is process-side, never inside a transaction."""
+        """The process loop: the wait is process-side, never inside a transaction.
+
+        The default sleep is a real :func:`time.sleep`, resolved at call time: a
+        caller that injects no sleep function (the CLI never does) still honours
+        the interval instead of busy-looping database transactions.
+        """
+        wait = sleep_fn if sleep_fn is not None else time.sleep
         while should_run():
             self.tick()
-            sleep_fn(interval_s)
+            wait(interval_s)
 
     # --- intent transitions ----------------------------------------------------------------------
 
@@ -316,17 +347,21 @@ class NotificationSender:
             self._dead_letter(tx, intent_id, now, reason, error_kind)
             return
         retry_at = datetime.fromtimestamp(now.timestamp() + delay_s, tz=now.tzinfo)
+        # state-guarded: a terminal intent (a late DELIVERED) is never rescheduled
         tx.execute(
             "UPDATE notification_intents SET state='PENDING', next_attempt_at=%s, "
-            "last_error_kind=%s, updated_at=%s WHERE id=%s",
+            "last_error_kind=%s, updated_at=%s WHERE id=%s AND state IN ('PENDING','SENDING')",
             (retry_at, error_kind, now, intent_id),
         )
 
     def _dead_letter(self, tx, intent_id: UUID, now: datetime, reason: str, error_kind: str | None):
+        # state-guarded: a terminal intent is never rewritten by any writer — an
+        # intent already DELIVERED by a late outcome is not dead-lettered because
+        # a stale attempt was later found unfinished at recovery
         tx.execute(
             "UPDATE notification_intents SET state='DEAD_LETTER', dead_letter_reason=%s, "
             "dead_lettered_at=%s, next_attempt_at=NULL, last_error_kind=%s, updated_at=%s "
-            "WHERE id=%s AND state <> 'DEAD_LETTER'",
+            "WHERE id=%s AND state IN ('PENDING','SENDING')",
             (reason, now, error_kind, now, intent_id),
         )
 

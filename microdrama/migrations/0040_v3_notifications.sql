@@ -125,10 +125,11 @@ END $$;
 CREATE TRIGGER notification_duplicate_provable BEFORE INSERT OR UPDATE ON notification_attempts
   FOR EACH ROW EXECUTE FUNCTION md_notification_duplicate_provable();
 
--- 0026-style DO loop: statement TRUNCATE refusal + the integer-numbers guard; the
--- catalog tests then cover both tables automatically.
+-- 0026/0027-style DO loop: row DELETE refusal + statement TRUNCATE refusal + the
+-- integer-numbers guard; the catalog tests then cover both tables automatically.
 DO $$ DECLARE table_name text; BEGIN
  FOREACH table_name IN ARRAY ARRAY['notification_intents','notification_attempts'] LOOP
+  EXECUTE format('CREATE TRIGGER %I BEFORE DELETE ON %I FOR EACH ROW EXECUTE FUNCTION md_forbid_mutation()',table_name||'_no_delete',table_name);
   EXECUTE format('CREATE TRIGGER %I BEFORE TRUNCATE ON %I FOR EACH STATEMENT EXECUTE FUNCTION md_forbid_mutation()',table_name||'_no_truncate',table_name);
   EXECUTE format('CREATE TRIGGER %I BEFORE INSERT OR UPDATE ON %I FOR EACH ROW EXECUTE FUNCTION md_forbid_non_integer_numbers()',table_name||'_integer_numbers',table_name);
  END LOOP;

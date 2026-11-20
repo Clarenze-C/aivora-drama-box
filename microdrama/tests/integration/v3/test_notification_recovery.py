@@ -325,3 +325,36 @@ def test_late_non_delivered_outcome_is_recorded_and_dropped(db) -> None:
     intent = intent_row(db, event_id)
     assert intent["state"] == "PENDING"  # the ambiguous classification stands
     assert intent["last_error_kind"] == "LATE_OUTCOME_DROPPED"
+
+
+def test_late_delivered_never_wedges_the_in_flight_flagged_retry(db) -> None:
+    # the cascade the fix round closed: a late success marks the intent
+    # DELIVERED while the flagged retry is still CLAIMED; the retry's own
+    # outcome must then persist as a guarded no-op on the intent — never be
+    # rejected by the terminal-row trigger, which would leave the attempt
+    # CLAIMED forever and fail every subsequent recovery pass
+    event_id = make_intent(db)
+    stalled = make_sender(db, FakeTelegramTransport([delivered(55)]))
+    claim1 = stalled.claim_next(NOW)
+    assert claim1 is not None
+    # the stalled sender's attempt is recovered as AMBIGUOUS; the retry is armed
+    stalled.recovery_pass(NOW + timedelta(seconds=1), visibility_s=0)
+
+    # a second sender claims the flagged retry and delivers…
+    retry_sender = make_sender(db, FakeTelegramTransport([delivered(66)]))
+    claim2 = retry_sender.claim_next(NOW + timedelta(seconds=61))
+    assert claim2 is not None and claim2.possible_duplicate is True
+    # …and while it is in flight the stalled sender wakes with a late success
+    stalled.persist_outcome(claim1, delivered(55), NOW + timedelta(seconds=62))
+    assert intent_row(db, event_id)["state"] == "DELIVERED"
+
+    # the retry's outcome still persists (the terminal intent is simply not
+    # rewritten — a state-guarded no-op, not a trigger rejection)
+    retry_sender.persist_outcome(claim2, delivered(66), NOW + timedelta(seconds=63))
+    rows = attempts(db, event_id)
+    assert [r["state"] for r in rows] == ["AMBIGUOUS", "DELIVERED"]
+    assert rows[1]["provider_message_id"] == 66
+    final = intent_row(db, event_id)
+    assert final["state"] == "DELIVERED" and final["delivered_message_id"] == 55
+    # and recovery keeps working — no wedged pass, ever
+    assert retry_sender.recovery_pass(NOW + timedelta(seconds=64), visibility_s=0) == 0
