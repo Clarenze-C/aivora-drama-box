@@ -2,8 +2,7 @@
 {% block v3_content %}
 <section>
   <h2>Waiting for you</h2>
-  {% if view.waiting_for_you %}
-  <ul>
+  <ul data-home="waiting-list" {% if not view.waiting_for_you %}hidden{% endif %}>
     {% for item in view.waiting_for_you %}
     <li>
       <a href="{{ item.decide_route }}">{{ item.gate.value }}</a>
@@ -12,17 +11,15 @@
     </li>
     {% endfor %}
   </ul>
-  {% else %}
-  <p class="muted">Nothing needs your click right now.</p>
-  {% endif %}
+  <p class="muted" data-home="waiting-empty" {% if view.waiting_for_you %}hidden{% endif %}>Nothing needs your click right now.</p>
 </section>
 
 <section>
   <h2>Waits (quota / provider / budget)</h2>
   {% if view.waits %}
-  <table class="v3-waits">
+  <table class="v3-waits" data-home="waits-table">
     <thead><tr><th>Track</th><th>Kind</th><th>Retry at</th><th>Subject</th><th>Cause</th></tr></thead>
-    <tbody>
+    <tbody data-home="waits-body">
       {% for wait in view.waits %}
       <tr>
         <td>{{ wait.track }}</td>
@@ -35,13 +32,17 @@
     </tbody>
   </table>
   {% else %}
-  <p class="muted">Nothing is waiting on quota, a provider or budget.</p>
+  <table class="v3-waits" data-home="waits-table" hidden>
+    <thead><tr><th>Track</th><th>Kind</th><th>Retry at</th><th>Subject</th><th>Cause</th></tr></thead>
+    <tbody data-home="waits-body"></tbody>
+  </table>
   {% endif %}
+  <p class="muted" data-home="waits-empty" {% if view.waits %}hidden{% endif %}>Nothing is waiting on quota, a provider or budget.</p>
 </section>
 
 <section>
   <h2>Budget state</h2>
-  <p>
+  <p data-home="budget-line">
     {{ view.budget.phase }} — committed {{ view.budget.committed_micro_usd | usd }}
     (setup {{ view.budget.setup_committed_micro_usd | usd }}) against an effective cap of
     {{ view.budget.effective_cap_micro_usd | usd }}; forecast {{ view.budget.forecast_micro_usd | usd }},
@@ -52,15 +53,12 @@
 
 <section>
   <h2>Today's releases</h2>
-  {% if view.today_releases %}
-  <ul>
+  <ul data-home="releases-list" {% if not view.today_releases %}hidden{% endif %}>
     {% for release in view.today_releases %}
     <li>{{ release.platform }} / {{ release.release_slot }} — {{ release.state }}
         at {{ release.local_time }} ({{ release.iana_zone }})</li>
     {% endfor %}
   </ul>
-  {% else %}
-  <p class="muted">No releases scheduled today.</p>
-  {% endif %}
+  <p class="muted" data-home="releases-empty" {% if view.today_releases %}hidden{% endif %}>No releases scheduled today.</p>
 </section>
 {% endblock %}

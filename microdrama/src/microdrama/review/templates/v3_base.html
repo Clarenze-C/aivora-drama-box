@@ -13,7 +13,9 @@
 .v3-icon { font-size: 15px; }
 .v3-waits td, .v3-waits th { font-size: 13px; }
 </style>
-<div data-progress-endpoint="/ui/v3/seasons/{{ season_id }}/progress.json">
+<div data-progress-endpoint="/ui/v3/seasons/{{ season_id }}/progress.json{% if view.selected_episode_id %}?episode={{ view.selected_episode_id }}{% endif %}"
+     data-season-id="{{ season_id }}"
+     data-episode-id="{{ view.selected_episode_id or '' }}">
   <div id="v3-poll-status" class="alert" hidden aria-live="polite"></div>
 
   <nav class="v3-tabs" aria-label="Season steps">
@@ -21,7 +23,7 @@
     <a class="v3-tab"
        data-tab-key="{{ tab.tab }}"
        data-tab-status="{{ tab.status.value }}"
-       href="{{ tab.primary_action.route if tab.primary_action.enabled else '/ui/v3/seasons/' ~ season_id ~ '?tab=' ~ tab.tab }}"
+       href="{{ tab.primary_action.route if tab.primary_action.enabled else '/ui/v3/seasons/' ~ season_id ~ '?tab=' ~ tab.tab ~ (('&episode=' ~ view.selected_episode_id) if view.selected_episode_id) }}"
        title="{{ tab.label }}{% if tab.status_reason %} — {{ tab.status_reason }}{% endif %}">
       <span class="v3-tab-name">{{ tab.tab if tab.tab != 'launch' else 'L' }}. {{ tab.label }}</span>
       <span class="v3-icon" data-icon="{{ tab.status.value }}">

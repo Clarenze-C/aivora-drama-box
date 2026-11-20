@@ -317,6 +317,113 @@ def test_the_poll_script_is_served_and_single_flight(db, world, v3) -> None:
     assert "v3-poll-status" in script
 
 
+def test_the_poll_reads_the_endpoint_from_the_page_element(db, world, v3) -> None:
+    """The template carries data-progress-endpoint on the V3 shell's inner <div>
+    (the <body> tag is V1's base.html, untouchable): the script must look there,
+    not on the body, or every page exits before registering the poll."""
+    client = _client(world)
+    script = client.get("/ui/v3/progress.js").text
+    assert 'document.querySelector("[data-progress-endpoint]")' in script
+    assert "document.body.getAttribute" not in script
+
+
+def test_the_poll_refreshes_links_icons_and_the_home_lists(db, world, v3) -> None:
+    """A successful poll refreshes more than tab attributes: the status ICONS,
+    the tab LINKS (a gate that opened points at its decision screen), and the
+    Home lists (waiting for you, waits, budget values, today's releases) — the
+    template carries the data-home hooks the script binds to."""
+    client = _client(world)
+    _sign_in_principal(client, world, {**v3, "password": "pw-a5-endpoint-1"})
+    script = client.get("/ui/v3/progress.js").text
+    assert ".v3-icon" in script  # the icon follows the fresh status
+    assert 'setAttribute("href"' in script  # gate links / Next routes refresh
+    for hook in ("waiting-list", "waits-body", "budget-line", "releases-list"):
+        assert f'[data-home="{hook}"]' in script, hook
+    page = client.get(f"/ui/v3/seasons/{v3['season_id']}")
+    assert page.status_code == 200, page.text
+    for hook in (
+        "waiting-list",
+        "waiting-empty",
+        "waits-table",
+        "waits-body",
+        "waits-empty",
+        "budget-line",
+        "releases-list",
+        "releases-empty",
+    ):
+        assert f'data-home="{hook}"' in page.text, hook
+    # the usd rendering used for budget values is the template's, never a float
+    assert "usd(budget.effective_cap_micro_usd)" in script
+
+
+def test_the_endpoint_honours_the_selected_episode(db, world, v3) -> None:
+    """The poll projects the SELECTED episode (tabs 5-9 scope to it), never
+    silently the first one; the page's endpoint URL carries the same ?episode=
+    it was rendered with."""
+    from datetime import UTC, datetime
+
+    first, second = uuid.uuid4(), uuid.uuid4()
+    with db.transaction() as tx:
+        for number, episode_id, production in (
+            (1, first, "PLANNED"),
+            (2, second, "AWAITING_REVIEW"),
+        ):
+            insert_row(
+                tx,
+                "episodes",
+                {
+                    "id": episode_id,
+                    "season_id": v3["season_id"],
+                    "episode_number": number,
+                    "state": "PLANNED",
+                    "approved_scope_hash": BINDING,
+                },
+            )
+            insert_row(
+                tx,
+                "episode_tracks",
+                {
+                    "id": uuid.uuid4(),
+                    "episode_id": episode_id,
+                    "production_state": production,
+                    "release_state": "UNSCHEDULED",
+                    "cancelled_at": None,
+                },
+            )
+        # an open Gate 2 on the SECOND episode only
+        insert_row(
+            tx,
+            "gate_activations",
+            {
+                "id": uuid.uuid4(),
+                "gate_type": "EPISODE_FINAL",
+                "season_id": v3["season_id"],
+                "episode_id": second,
+                "binding_sha256": BINDING,
+                "content_revision": 0,
+                "decision_revision": 0,
+                "opened_at": datetime.now(UTC),
+            },
+        )
+    client = _client(world)
+    _sign_in_principal(client, world, {**v3, "password": "pw-a5-endpoint-1"})
+    default = client.get(f"/ui/v3/seasons/{v3['season_id']}/progress.json").json()
+    assert default["selected_episode_id"] == str(first)
+    assert {tab["tab"]: tab for tab in default["tabs"]}["9"]["status"] == "not_started"
+    selected = client.get(
+        f"/ui/v3/seasons/{v3['season_id']}/progress.json", params={"episode": str(second)}
+    ).json()
+    assert selected["selected_episode_id"] == str(second)
+    tabs = {tab["tab"]: tab for tab in selected["tabs"]}
+    assert tabs["9"]["status"] == "waiting_for_you"  # the SECOND episode's gate
+    # the rendered page's poll URL keeps the selection
+    page = client.get(f"/ui/v3/seasons/{v3['season_id']}", params={"episode": str(second)})
+    assert (
+        f'data-progress-endpoint="/ui/v3/seasons/{v3["season_id"]}/progress.json?episode={second}"'
+        in page.text
+    )
+
+
 def test_the_home_shell_carries_the_poll_and_the_banner(db, world, v3) -> None:
     client = _client(world)
     _sign_in_principal(client, world, {**v3, "password": "pw-a5-endpoint-1"})

@@ -373,6 +373,22 @@ def test_without_episodes_tabs_5_9_explain_themselves(db, world, v3) -> None:
     assert "no episodes yet" in page.text
 
 
+def test_disabled_tab_links_keep_the_selected_episode(db, world, v3) -> None:
+    """A tab whose primary action is disabled still links WITHIN the selected
+    episode: clicking an unfinished tab must never silently switch episode 2
+    back to episode 1."""
+    _episode(v3, production="PLANNED")  # episode 1
+    second = _episode(v3, production="PLANNED")  # episode 2
+    client = _client(world)
+    _sign_in(client, world, v3)
+    page = client.get(f"/ui/v3/seasons/{v3['season_id']}", params={"episode": str(second)})
+    assert page.status_code == 200, page.text
+    for key in ("5", "6", "7", "8", "9"):
+        match = re.search(rf'data-tab-key="{key}"[^>]*href="([^"]+)"', page.text)
+        assert match, key
+        assert f"episode={second}" in match.group(1), (key, match.group(1))
+
+
 # --- unavailable phases -----------------------------------------------------------------------------
 
 
@@ -413,8 +429,52 @@ def test_the_board_scopes_mini_steppers_per_episode(db, world, v3) -> None:
     assert len(blocks) == 2
     first = re.findall(r'data-mini-status="([^"]+)"', blocks[0])
     second = re.findall(r'data-mini-status="([^"]+)"', blocks[1])
-    assert first == ["done", "done", "done", "not_started", "not_started"]  # EDITING
+    # EDITING: directing and I2V+voice closed, edit itself still open (a stage
+    # completes at its CLOSING state — edit closes at DRAFTING)
+    assert first == ["done", "done", "not_started", "not_started", "not_started"]
     assert second == ["not_started", "not_started", "not_started", "not_started", "not_started"]
+
+
+def test_the_board_mini_steppers_report_running_jobs(db, world, v3) -> None:
+    """The board rows obey the same status rules as the header: an episode with
+    a non-terminal production job shows that step RUNNING, not not_started."""
+    from datetime import UTC, datetime, timedelta
+
+    episode_id = _episode(v3, production="PLANNED")
+    with db.transaction() as tx:
+        insert_row(
+            tx,
+            "jobs",
+            {
+                "id": uuid.uuid4(),
+                "job_type": "story.compile_season",
+                "queue": "production",
+                "semantic_key": f"a5s:{uuid.uuid4().hex}",
+                "input_hash": BINDING,
+                "input": {"expected_content_revision": 0},
+                "status": "RUNNING",
+                "defer_reason": None,
+                "season_id": v3["season_id"],
+                "track": "production",
+                "episode_id": episode_id,
+                "logical_work_id": f"lw-{uuid.uuid4().hex[:8]}",
+                "lease_owner": f"a5w-{uuid.uuid4().hex[:8]}",
+                "lease_expires_at": datetime.now(UTC) + timedelta(minutes=10),
+            },
+        )
+    client = _client(world)
+    _sign_in(client, world, v3)
+    page = client.get(f"/ui/v3/seasons/{v3['season_id']}/episodes")
+    block = re.split(r"data-board-episode=", page.text)[1]
+    assert re.findall(r'data-mini-status="([^"]+)"', block) == [
+        "running",
+        "not_started",
+        "not_started",
+        "not_started",
+        "not_started",
+    ]
+    header = client.get(f"/ui/v3/seasons/{v3['season_id']}", params={"episode": str(episode_id)})
+    assert _statuses(header.text)["5"] == "running"  # the board agrees with the header
 
 
 # --- V1 unchanged --------------------------------------------------------------------------------------

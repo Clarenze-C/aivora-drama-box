@@ -193,6 +193,49 @@ def test_impact_renders_cost_first_then_the_closure(db, world, v3) -> None:
     assert 'name="expected_revision"' in text
 
 
+def test_impact_confirm_carries_the_episode_scope(db, world, v3) -> None:
+    """An episode-scoped impact confirms as an episode-scoped command: the
+    confirm form repeats the submitted episode_id, so the amendment lands on
+    the episode (the impact hash covers the scope) instead of failing revision
+    validation as a season-scoped command."""
+    client = _injected_client(v3)
+    csrf = _sign_in(client, world, v3)
+    impact = client.post(
+        f"/ui/v3/seasons/{v3['season_id']}/amendments/impact",
+        data={**_impact_form(v3, csrf), "episode_id": str(v3["episode_id"])},
+    )
+    assert impact.status_code == 200, impact.text
+    shown = re.search(r'name="episode_id" value="([^"]+)"', impact.text)
+    assert shown is not None, "the confirm form omits the episode scope"
+    assert shown.group(1) == str(v3["episode_id"])
+    response = client.post(
+        f"/ui/v3/seasons/{v3['season_id']}/amendments/confirm",
+        data={
+            "csrf_token": csrf,
+            "root_kind": "story_unit",
+            "root_id": str(v3["root_id"]),
+            "reason": "the reversal needs a re-shoot",
+            "episode_id": str(v3["episode_id"]),
+            "impact_sha256": re.search(
+                r'name="impact_sha256" value="([0-9a-f]{64})"', impact.text
+            ).group(1),
+            "expected_revision": re.search(
+                r'name="expected_revision" value="(\d+)"', impact.text
+            ).group(1),
+            "idempotency_key": re.search(
+                r'name="idempotency_key" value="([^"]+)"', impact.text
+            ).group(1),
+        },
+    )
+    assert response.status_code == 200, response.text
+    with db.transaction(readonly=True) as tx:
+        row = tx.fetchone(
+            "SELECT episode_id FROM amendments WHERE season_id = %s", (v3["season_id"],)
+        )
+    assert row is not None, "the episode-scoped confirm was refused"
+    assert str(row["episode_id"]) == str(v3["episode_id"])
+
+
 # --- confirm happy path ------------------------------------------------------------------------------
 
 

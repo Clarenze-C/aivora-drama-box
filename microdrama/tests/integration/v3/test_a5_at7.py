@@ -358,8 +358,9 @@ def test_at7_3_tabs_5_9_act_on_the_selected_episode(db, world, v3) -> None:
     _sign_in(client, world, v3)
     on_first = _statuses(_home(client, v3, episode=first).text)
     on_second = _statuses(_home(client, v3, episode=second).text)
-    assert on_first["7"] == "done"  # EDITING reached on episode 1
-    assert on_second["7"] == "not_started"
+    assert on_first["6"] == "done"  # EDITING reached on episode 1: I2V+voice closed
+    assert on_first["7"] == "not_started"  # edit itself is still open at EDITING
+    assert on_second["6"] == "not_started"
     assert on_first["5"] == "done"
     assert on_second["5"] == "not_started"
 

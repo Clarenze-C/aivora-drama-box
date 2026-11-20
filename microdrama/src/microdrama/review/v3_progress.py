@@ -85,7 +85,12 @@ _RELEASE_ORDER = (
     "COMPLETE",
 )
 
-#: done-position per tab: the track state at/past which the tab's stage is complete.
+#: done-position per tab: the track state at/past which the tab's stage is
+#: complete — each tab completes at its stage's CLOSING state, never its starting
+#: one: directing closes at DIRECTED, I2V+voice runs during RENDERING and closes
+#: at EDITING, edit closes at DRAFTING, captions close at AWAITING_REVIEW, review
+#: closes at APPROVED. A stage's own running job therefore lands on that stage's
+#: tab, not on the next one.
 #: Tab 10 has no phase-A position (the teaser artifacts are phase G, OQ-A2) — it is
 #: ``locked`` through an effective TEASER_FINAL approval and otherwise positioned
 #: by the planning track only.
@@ -95,9 +100,9 @@ _TAB_DONE_AT: dict[str, tuple[str, str, int]] = {
     "3": ("season", "planning", _PLANNING_ORDER.index("STORY_LOCKED")),
     "4": ("season", "planning", _PLANNING_ORDER.index("CAST_LOCKED")),
     "5": ("episode", "production", _PRODUCTION_ORDER.index("DIRECTED")),
-    "6": ("episode", "production", _PRODUCTION_ORDER.index("RENDERING")),
-    "7": ("episode", "production", _PRODUCTION_ORDER.index("EDITING")),
-    "8": ("episode", "production", _PRODUCTION_ORDER.index("DRAFTING")),
+    "6": ("episode", "production", _PRODUCTION_ORDER.index("EDITING")),
+    "7": ("episode", "production", _PRODUCTION_ORDER.index("DRAFTING")),
+    "8": ("episode", "production", _PRODUCTION_ORDER.index("AWAITING_REVIEW")),
     "9": ("episode", "production", _PRODUCTION_ORDER.index("APPROVED")),
     "launch": ("season", "release", _RELEASE_ORDER.index("COMPLETE")),
 }
@@ -684,6 +689,16 @@ class V3ProgressProjection:
         prod_waits = [w for w in waits if w.track == "production" and w.episode_id == episode_id]
         blocking = [w for w in prod_waits if w.wait_kind in _BLOCKING_KINDS]
         quota = [w for w in prod_waits if w.wait_kind in _WAITING_KINDS]
+        # the shared status rules: a non-terminal job makes the episode's current
+        # tab RUNNING — the board row must agree with the header, not report
+        # not_started for an episode whose work is in flight
+        running = bool(
+            tx.fetchval(
+                "SELECT 1 FROM jobs WHERE season_id = %s AND track = 'production' "
+                "AND episode_id = %s AND status = ANY(%s) LIMIT 1",
+                (season_id, episode_id, _NON_TERMINAL),
+            )
+        )
         open_final = any(
             row["gate_type"] == GateType.EPISODE_FINAL.value and row["episode_id"] == episode_id
             for row in open_activations
@@ -706,6 +721,8 @@ class V3ProgressProjection:
                 statuses.append(TabStatus.LOCKED)
             elif is_current and quota:
                 statuses.append(TabStatus.WAITING_FOR_QUOTA)
+            elif is_current and running:
+                statuses.append(TabStatus.RUNNING)
             elif done:
                 statuses.append(TabStatus.DONE)
             else:
@@ -724,11 +741,19 @@ class V3ProgressProjection:
                 (season_id,),
             )
         )
+        # the displayed cap follows the same phase rule as season_forecast: the
+        # SEASON account's effective cap once STORY LOCK created it, otherwise
+        # the SEASON_SETUP account's — pre-LOCK the season's budget IS the
+        # approved setup budget, and a zero cap against a committed setup
+        # budget contradicts the committed and capacity figures beside it
         cap = int(
             tx.fetchval(
-                "SELECT COALESCE(max(md_effective_cap(id)), 0) FROM budget_accounts "
-                "WHERE season_id = %s AND scope_kind = 'SEASON'",
-                (season_id,),
+                "SELECT COALESCE("
+                "(SELECT max(md_effective_cap(id)) FROM budget_accounts "
+                "WHERE season_id = %s AND scope_kind = 'SEASON'), "
+                "(SELECT max(md_effective_cap(id)) FROM budget_accounts "
+                "WHERE season_id = %s AND scope_kind = 'SEASON_SETUP'), 0)",
+                (season_id, season_id),
             )
             or 0
         )

@@ -259,6 +259,30 @@ def test_recovery_excludes_other_seasons(db, world, v3) -> None:
     assert str(job_id) not in page.text
 
 
+def test_recovery_lists_blocked_jobs_without_operations(db, world, v3) -> None:
+    """Blocked work is never invisible: an ordinary FAILED job and a
+    NEEDS_RECONCILIATION job with no provider operations — both outside the
+    operation-recovery sweep — still appear with an action, instead of the
+    screen claiming there is nothing to recover."""
+    failed = _job(v3, status="FAILED", defer_reason=None)
+    reconciling = _job(v3, status="NEEDS_RECONCILIATION", defer_reason=None)
+    client = _client(world)
+    _sign_in(client, world, v3)
+    page = client.get(f"/ui/v3/seasons/{v3['season_id']}/recovery")
+    assert page.status_code == 200, page.text
+    assert "No blocked or unknown units" not in page.text
+    assert str(failed) in page.text
+    assert str(reconciling) in page.text
+    assert "no provider operation" in page.text
+    # the reconciling job carries the resolve form; the failed job has no UI arm
+    failed_block = page.text.split(f'data-recovery-job="{failed}"', 1)[1].split("</tr>", 1)[0]
+    reconciling_block = page.text.split(f'data-recovery-job="{reconciling}"', 1)[1].split(
+        "</tr>", 1
+    )[0]
+    assert "/recovery/resolve" in reconciling_block
+    assert "/recovery/resolve" not in failed_block
+
+
 # --- the reconcile action ----------------------------------------------------------------------------
 
 
@@ -321,7 +345,10 @@ def test_reconcile_foreign_owner_is_not_found(db, world, v3) -> None:
 # --- the resolve action -------------------------------------------------------------------------------
 
 
-def test_resolve_resumes_a_reconciling_job(db, world, v3) -> None:
+def test_resolve_refuses_resume_from_the_ui(db, world, v3) -> None:
+    """RESUME is the resuming WORKER's action (it takes the lease and executes
+    the job): the UI never fabricates a lease holder, so a browser RESUME is a
+    visible refusal and the job stays NEEDS_RECONCILIATION for a real worker."""
     job_id = _job(v3, status="NEEDS_RECONCILIATION", defer_reason=None)
     client = _client(world)
     csrf = _sign_in(client, world, v3)
@@ -331,9 +358,34 @@ def test_resolve_resumes_a_reconciling_job(db, world, v3) -> None:
         data={"job_id": str(job_id), "resolution": "RESUME", "evidence": "operator resumed"},
     )
     assert response.status_code == 200, response.text
+    assert "RESUME is a worker action" in response.text
+    with db.transaction(readonly=True) as tx:
+        row = tx.fetchone("SELECT status, lease_owner FROM jobs WHERE id = %s", (job_id,))
+    assert row["status"] == "NEEDS_RECONCILIATION"  # no fabricated RUNNING lease
+    assert row["lease_owner"] is None
+    # the form offers only the observation-only resolutions
+    page = client.get(f"/ui/v3/seasons/{v3['season_id']}/recovery")
+    assert "<option>RESUME</option>" not in page.text
+    assert "<option>SUCCEEDED</option>" in page.text
+    assert "<option>FAILED</option>" in page.text
+
+
+def test_resolve_fails_a_reconciling_job(db, world, v3) -> None:
+    """The observation-only arm still reaches the service: a FAILED resolution
+    (legal for a job with no linked operation) closes the reconciliation."""
+    job_id = _job(v3, status="NEEDS_RECONCILIATION", defer_reason=None)
+    client = _client(world)
+    csrf = _sign_in(client, world, v3)
+    response = client.post(
+        f"/ui/v3/seasons/{v3['season_id']}/recovery/resolve",
+        headers={"X-CSRF-Token": csrf},
+        data={"job_id": str(job_id), "resolution": "FAILED", "evidence": "operator closed it"},
+    )
+    assert response.status_code == 200, response.text
+    assert f"job {job_id} resolved: FAILED" in response.text
     with db.transaction(readonly=True) as tx:
         status = tx.fetchval("SELECT status FROM jobs WHERE id = %s", (job_id,))
-    assert status == "RUNNING"
+    assert status == "FAILED"
 
 
 def test_resolve_a_foreign_season_job_is_not_found(db, world, v3) -> None:
@@ -437,12 +489,12 @@ def test_waits_screen_shows_concurrent_waits_together(db, world, v3) -> None:
     assert page.status_code == 200, page.text
     for kind in ("WAITING_QUOTA", "WAITING_PROVIDER", "WAITING_BUDGET", "BLOCKED_RECONCILE"):
         assert kind in page.text, kind
-    # resume one job: the three quota-side waits stay on the screen
+    # resolve one job: the three quota-side waits stay on the screen
     csrf = client.cookies.get("md_csrf")
     client.post(
         f"/ui/v3/seasons/{v3['season_id']}/recovery/resolve",
         headers={"X-CSRF-Token": csrf},
-        data={"job_id": str(resumed), "resolution": "RESUME", "evidence": "resumed"},
+        data={"job_id": str(resumed), "resolution": "FAILED", "evidence": "resolved"},
     )
     page = client.get(f"/ui/v3/seasons/{v3['season_id']}/waits")
     assert page.text.count("WAITING_QUOTA") >= 1

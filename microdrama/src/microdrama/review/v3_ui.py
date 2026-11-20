@@ -39,35 +39,147 @@ from microdrama.review.v3_progress import V3ProgressProjection
 #: 5 s interval, visible failure/recovery banner (note §8).
 _POLL_JS = """(function () {
   "use strict";
-  var root = document.body;
-  var endpoint = root.getAttribute("data-progress-endpoint");
+  // the endpoint lives on the V3 shell element (v3_base.html renders it on an
+  // inner <div> — the <body> tag belongs to V1's base.html, which A5 never edits)
+  var root = document.querySelector("[data-progress-endpoint]");
+  var endpoint = root === null ? null : root.getAttribute("data-progress-endpoint");
+  var seasonId = root === null ? null : root.getAttribute("data-season-id");
+  var selectedEpisode = root === null ? null : root.getAttribute("data-episode-id");
+  var episodeId = selectedEpisode ? selectedEpisode : null;
   var banner = document.getElementById("v3-poll-status");
   if (!endpoint || !banner) { return; }
   var inFlight = false;
   var lastGoodAt = null;
+  var ICONS = {
+    done: "\\u2713", locked: "\\uD83D\\uDD12", waiting_for_quota: "\\u23F3",
+    blocked: "\\u26A0", running: "\\u25CF", waiting_for_you: "\\uD83D\\uD446",
+    not_started: "\\u00B7"
+  };
   function showBanner(text) {
     banner.textContent = text;
     banner.hidden = false;
   }
-  function applyTab(tab, el) {
-    el.setAttribute("data-tab-status", tab.status);
-    var bar = el.querySelector("progress");
+  function el(tag, text) {
+    var node = document.createElement(tag);
+    if (text !== undefined && text !== null) { node.textContent = text; }
+    return node;
+  }
+  function usd(micro) {
+    // the template's usd filter, in integer JS: US$x.xxxx, never a float
+    if (micro === null || micro === undefined) { return "unknown"; }
+    var sign = micro < 0 ? "-" : "";
+    var value = Math.abs(micro);
+    var frac = String(Math.floor((value % 1000000) / 100));
+    while (frac.length < 4) { frac = "0" + frac; }
+    return sign + "US$" + Math.floor(value / 1000000) + "." + frac;
+  }
+  function homeRoute(tabKey) {
+    var base = "/ui/v3/seasons/" + seasonId + "?tab=" + tabKey;
+    return episodeId === null ? base : base + "&episode=" + episodeId;
+  }
+  function applyTab(tab, node) {
+    node.setAttribute("data-tab-status", tab.status);
+    var icon = node.querySelector(".v3-icon");
+    if (icon) {
+      icon.setAttribute("data-icon", tab.status);
+      icon.textContent = ICONS[tab.status] || "\\u00B7";
+    }
+    var bar = node.querySelector("progress");
     if (bar) {
-      if (tab.progress && tab.progress.progress_bp !== null) {
+      if (tab.progress && tab.progress.progress_bp !== null && tab.progress.progress_bp !== undefined) {
         bar.value = tab.progress.progress_bp;
       } else {
         bar.removeAttribute("value");
       }
     }
-    var badge = el.querySelector(".v3-badge");
+    var badge = node.querySelector(".v3-badge");
     if (badge) { badge.hidden = !tab.waiting_for_you; }
+    if (tab.primary_action) {
+      // the link follows the fresh primary action: a gate that just opened
+      // points at its decision screen; a disabled one stays on Home — with
+      // the selected episode kept (never silently back to episode 1)
+      node.setAttribute("href", tab.primary_action.enabled
+        ? tab.primary_action.route
+        : homeRoute(node.getAttribute("data-tab-key")));
+    }
+  }
+  function clear(node) { while (node.firstChild) { node.removeChild(node.firstChild); } }
+  function renderWaiting(items) {
+    var list = document.querySelector('[data-home="waiting-list"]');
+    var empty = document.querySelector('[data-home="waiting-empty"]');
+    if (!list || !empty) { return; }
+    clear(list);
+    items.forEach(function (item) {
+      var link = el("a", item.gate);
+      link.setAttribute("href", item.decide_route);
+      var line = el("li");
+      line.appendChild(link);
+      if (item.episode_id) {
+        line.appendChild(document.createTextNode(" on episode " + item.episode_id));
+      }
+      line.appendChild(document.createTextNode(" \\u2014 open since " + item.opened_at));
+      list.appendChild(line);
+    });
+    list.hidden = items.length === 0;
+    empty.hidden = items.length !== 0;
+  }
+  function renderWaits(waits) {
+    var table = document.querySelector('[data-home="waits-table"]');
+    var body = document.querySelector('[data-home="waits-body"]');
+    var empty = document.querySelector('[data-home="waits-empty"]');
+    if (!table || !body || !empty) { return; }
+    clear(body);
+    waits.forEach(function (wait) {
+      var row = el("tr");
+      [wait.track, wait.wait_kind, wait.effective_at || "\\u2014",
+       wait.job_id || wait.operation_id || "scope", wait.cause || ""].forEach(function (cell) {
+        row.appendChild(el("td", cell));
+      });
+      body.appendChild(row);
+    });
+    table.hidden = waits.length === 0;
+    empty.hidden = waits.length !== 0;
+  }
+  function renderBudget(budget) {
+    var line = document.querySelector('[data-home="budget-line"]');
+    if (!line || !budget) { return; }
+    clear(line);
+    line.appendChild(document.createTextNode(
+      budget.phase + " \\u2014 committed " + usd(budget.committed_micro_usd)
+      + " (setup " + usd(budget.setup_committed_micro_usd)
+      + ") against an effective cap of " + usd(budget.effective_cap_micro_usd)
+      + "; forecast " + usd(budget.forecast_micro_usd)
+      + ", capacity left " + usd(budget.capacity_micro_usd) + ". "
+    ));
+    if (budget.paid_dispatch_blocked) {
+      var flag = el("strong", "paid dispatch is blocked");
+      flag.setAttribute("class", "bad");
+      line.appendChild(flag);
+    }
+  }
+  function renderReleases(releases) {
+    var list = document.querySelector('[data-home="releases-list"]');
+    var empty = document.querySelector('[data-home="releases-empty"]');
+    if (!list || !empty) { return; }
+    clear(list);
+    releases.forEach(function (release) {
+      list.appendChild(el("li", release.platform + " / " + release.release_slot
+        + " \\u2014 " + release.state + " at " + release.local_time
+        + " (" + release.iana_zone + ")"));
+    });
+    list.hidden = releases.length === 0;
+    empty.hidden = releases.length !== 0;
   }
   function refresh(payload) {
-    document.querySelectorAll("[data-tab-key]").forEach(function (el) {
-      var key = el.getAttribute("data-tab-key");
+    document.querySelectorAll("[data-tab-key]").forEach(function (node) {
+      var key = node.getAttribute("data-tab-key");
       var tab = (payload.tabs || []).filter(function (t) { return t.tab === key; })[0];
-      if (tab) { applyTab(tab, el); }
+      if (tab) { applyTab(tab, node); }
     });
+    renderWaiting(payload.waiting_for_you || []);
+    renderWaits(payload.waits || []);
+    renderBudget(payload.budget);
+    renderReleases(payload.today_releases || []);
   }
   function poll() {
     if (inFlight) { return; }              // single-flight: never overlap
@@ -166,9 +278,12 @@ def build_v3_ui_router(
     def season_progress(
         season_id: UUID,
         principal: Annotated[Principal, Depends(review_principal)],
+        episode: UUID | None = None,
     ) -> JSONResponse:
         require_human_owner(principal)
-        view = projection.season_view(principal, season_id)
+        # the poll projects the SELECTED episode (tabs 5-9 scope to it); the
+        # template's endpoint URL carries the same ?episode= the page renders
+        view = projection.season_view(principal, season_id, selected_episode_id=episode)
         return JSONResponse(content=view.model_dump(mode="json"), headers=dict(_SECURITY_HEADERS))
 
     # --- Home (the shell page every V3 screen extends) -----------------------------------------
@@ -223,6 +338,26 @@ def build_v3_ui_router(
                 row["id"]
                 for row in tx.fetchall("SELECT id FROM jobs WHERE season_id = %s", (season_id,))
             }
+            candidates = [
+                candidate
+                for candidate in discover_recovery_candidates(tx)
+                if candidate.job_id in season_jobs
+            ]
+            listed = {candidate.job_id for candidate in candidates}
+            # blocked work the operation sweep cannot see: an ordinary FAILED
+            # job, and a NEEDS_RECONCILIATION job with no (or nothing left to
+            # settle) provider operations — both otherwise leave the screen at
+            # "nothing to recover" while the waits screen shows them blocked
+            plain_blocked = [
+                dict(row)
+                for row in tx.fetchall(
+                    "SELECT id, status FROM jobs WHERE season_id = %s "
+                    "AND track IS NOT NULL "
+                    "AND status IN ('FAILED', 'NEEDS_RECONCILIATION') ORDER BY id",
+                    (season_id,),
+                )
+                if row["id"] not in listed
+            ]
             rows = [
                 {
                     "job_id": candidate.job_id,
@@ -236,8 +371,21 @@ def build_v3_ui_router(
                     "needs_job_aftermath": candidate.needs_job_aftermath,
                     "scope_classification": candidate.scope_classification or "—",
                 }
-                for candidate in discover_recovery_candidates(tx)
-                if candidate.job_id in season_jobs
+                for candidate in candidates
+            ] + [
+                {
+                    "job_id": row["id"],
+                    "operation_id": None,
+                    "job_status": row["status"],
+                    "operation_kind": None,
+                    "operation_state": None,
+                    "unresolved": False,
+                    "needs_evidence": False,
+                    "needs_settlement": False,
+                    "needs_job_aftermath": False,
+                    "scope_classification": "—",
+                }
+                for row in plain_blocked
             ]
         view = projection.season_view(principal, season_id)
         return _page(
@@ -326,13 +474,26 @@ def build_v3_ui_router(
             if job_season is None or str(job_season) != str(season_id):
                 raise NotFound(f"job {job_id} not found")  # a foreign scope learns nothing
         try:
+            from microdrama.contracts.errors import NotAvailable
+
+            if resolution == "RESUME":
+                # A0/A3: RESUME is the RESUMING WORKER taking the lease and then
+                # executing the job. A browser can neither execute nor dispatch
+                # work, so the UI never fabricates a lease holder — a UI "resume"
+                # would strand the job RUNNING under a worker that does not exist
+                # and return it to reconciliation only when the lease expires.
+                raise NotAvailable(
+                    "RESUME is a worker action - the resuming worker takes the "
+                    "lease and executes the job; the browser cannot dispatch it. "
+                    "Resolve observation-only (FAILED, or SUCCEEDED once every "
+                    "linked operation is a recorded success), or resume from the "
+                    "worker surface."
+                )
             jobs.resolve_reconciliation(
                 job_id,
                 actor=principal,
                 resolution=resolution,
                 evidence=evidence,
-                worker_id=f"ui-resume:{principal.principal_id}",
-                lease_ms=600_000,
             )
         except MicrodramaError as exc:
             return _recovery_page(
@@ -467,7 +628,15 @@ def build_v3_ui_router(
             view=view,
             title="Amendment impact",
             impact=impact,
-            form=dict(root_kind=root_kind, root_id=str(root_id), reason=reason),
+            # the confirm form repeats the impact's OWN scope: an episode-scoped
+            # plan must confirm as an episode-scoped command (the impact hash
+            # covers the scope), so the submitted episode_id rides along
+            form=dict(
+                root_kind=root_kind,
+                root_id=str(root_id),
+                reason=reason,
+                episode_id=str(episode_id) if episode_id else None,
+            ),
             key=new_idempotency_key(),
         )
 

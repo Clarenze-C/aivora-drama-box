@@ -660,7 +660,7 @@ MATRIX: list[pytest.Param] = [
         "e7-past",
         dict(
             season=dict(planning="STORY_LOCKED"),
-            episodes=[dict(production="EDITING")],
+            episodes=[dict(production="DRAFTING")],
         ),
         {"7": (TabStatus.DONE, False)},
     ),
@@ -668,7 +668,7 @@ MATRIX: list[pytest.Param] = [
         "e8-past",
         dict(
             season=dict(planning="STORY_LOCKED"),
-            episodes=[dict(production="DRAFTING")],
+            episodes=[dict(production="AWAITING_REVIEW")],
         ),
         {"8": (TabStatus.DONE, False)},
     ),
@@ -890,6 +890,65 @@ def test_cancelled_episode_blocks_its_tabs(db, world, proj) -> None:
     view = scenario.view(proj, episode_id=episode_id)
     tabs = _by_tab(view)
     assert tabs["6"].status is TabStatus.BLOCKED  # the current production tab
+
+
+# --- a stage completes at its CLOSING state -----------------------------------------------------------
+
+
+def test_tabs_6_to_8_complete_at_their_closing_states(db, world, proj) -> None:
+    """During RENDERING the rendering work belongs to tab 6: the tab is RUNNING
+    (its Next disabled), never done, and the job never leaks onto tab 7. Tabs
+    6/7/8 reach done only at EDITING/DRAFTING/AWAITING_REVIEW — the state their
+    stage closes at, not the one it starts from."""
+    scenario = _scenario(db, world, planning="STORY_LOCKED")
+    rendering = scenario.episode(production="RENDERING")
+    scenario.job(track="production", status="RUNNING", defer_reason=None, episode_id=rendering)
+    tabs = _by_tab(scenario.view(proj, episode_id=rendering))
+    assert tabs["5"].status is TabStatus.DONE  # directing closed at DIRECTED
+    assert tabs["6"].status is TabStatus.RUNNING  # still rendering — not done
+    assert tabs["6"].primary_action.enabled is False
+    assert tabs["7"].status is TabStatus.NOT_STARTED  # the running job is not Edit's
+    for production, done_tab in (("EDITING", "6"), ("DRAFTING", "7"), ("AWAITING_REVIEW", "8")):
+        closed = _scenario(db, world, planning="STORY_LOCKED")
+        closed.episode(production=production)
+        tab = _by_tab(closed.view(proj, episode_id=closed.episode_ids[0]))[done_tab]
+        assert tab.status is TabStatus.DONE, (production, done_tab)
+
+
+# --- Home's budget cap follows the season's phase ------------------------------------------------------
+
+
+def test_home_cap_reads_the_setup_account_before_story_lock(db, world, proj) -> None:
+    """Pre-STORY-LOCK the season's budget IS the approved SEASON_SETUP budget:
+    the Home cap shows the setup account's effective cap, never zero against a
+    committed setup budget (the same phase rule as season_forecast)."""
+    principal = world.human_owner(f"a5-cap-{next(_OWNER_SEQ)}", "pw-a5-vector-1")
+    season_id = UUID(
+        world.v3_tracks.create_v3_season(
+            principal,
+            intake_ref="a5-cap",
+            idempotency_key=f"a5-cap-{uuid.uuid4().hex[:8]}",
+        )["season_id"]
+    )
+    from microdrama.budget.ledger import SETUP_STEP_KEYS
+
+    amount = 30_000_000
+    step_caps = {key: 0 for key in sorted(SETUP_STEP_KEYS)}
+    step_caps["step_01"] = amount
+    world.budget.approve_setup_budget(
+        principal,
+        season_id=season_id,
+        amount_micro_usd=amount,
+        category_deltas={"RESEARCH_SCRIPT_PROMPTS_METADATA": amount},
+        step_caps=step_caps,
+        reason="a5 vector: the pre-lock cap",
+        idempotency_key=f"a5-cap-approve-{uuid.uuid4().hex[:8]}",
+    )
+    view = proj.season_view(principal, season_id)
+    assert view.budget.phase == "pre_lock"
+    assert view.budget.effective_cap_micro_usd == amount
+    assert view.budget.committed_micro_usd == 0  # approved, nothing committed yet
+    assert view.budget.capacity_micro_usd == amount
 
 
 def test_foreign_selected_episode_is_not_found(db, world, proj) -> None:

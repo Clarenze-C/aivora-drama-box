@@ -47,6 +47,7 @@
     <input type="hidden" name="root_kind" value="{{ form.root_kind }}">
     <input type="hidden" name="root_id" value="{{ form.root_id }}">
     <input type="hidden" name="reason" value="{{ form.reason }}">
+    {% if form.episode_id %}<input type="hidden" name="episode_id" value="{{ form.episode_id }}">{% endif %}
     <input type="hidden" name="impact_sha256" value="{{ impact.impact_sha256 }}">
     <input type="hidden" name="expected_revision" value="{{ impact.scope_revision }}">
     <input type="hidden" name="idempotency_key" value="{{ key }}">
