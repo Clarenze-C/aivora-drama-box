@@ -41,7 +41,7 @@
       "type": "string"
     }
   },
-  "$id": "urn:microdrama:contracts:2.18.0:V3AmendmentConfirmCommand",
+  "$id": "urn:microdrama:contracts:2.19.0:V3AmendmentConfirmCommand",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "description": "Confirm = the plan's content + what the operator saw and must repeat.",

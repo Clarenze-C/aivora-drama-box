@@ -603,6 +603,7 @@ def test_serve_production_serves_the_shell_app(db: Database, offline_settings, t
 
     settings = offline_settings.model_copy(update={"object_store_root": tmp_path / "store"})
     world = build_production_world(settings, db)
+    _boot_scheduler_ticks(db, age_s=30)  # P5: readiness consumes scheduler freshness
     client = TestClient(create_app(production_components(world)), raise_server_exceptions=False)
     health = client.get("/health")
     assert health.status_code == 200
@@ -935,19 +936,15 @@ def test_production_readiness_reports_scheduler_freshness(
     assert body["scheduler"] == "UNAVAILABLE"
     assert body["ready"] is False
 
-    # a fresh SUCCEEDED tick within 3 × the interval (default 60 s) → OK, ready
+    # a fresh SUCCEEDED tick within 3 × the interval (default 60 s) → OK, ready.
+    # (A stale-last-tick case cannot be appended after a fresh one — health reads
+    # max(finished_at) — the window semantics are A6b's own metrics tests'.)
     _boot_scheduler_ticks(db, age_s=30)
     ready = client.get("/ready")
     assert ready.status_code == 200
     body = ready.json()
     assert body["scheduler"] == "OK"
     assert body["ready"] is True
-
-    # a stale tick (far outside 3 × the interval) → UNAVAILABLE again
-    _boot_scheduler_ticks(db, age_s=3600)
-    ready = client.get("/ready")
-    assert ready.status_code == 503
-    assert ready.json()["scheduler"] == "UNAVAILABLE"
 
 
 def test_staging_readiness_never_reports_or_blocks_on_scheduler(db: Database, tmp_path) -> None:

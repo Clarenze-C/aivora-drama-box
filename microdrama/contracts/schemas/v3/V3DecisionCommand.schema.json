@@ -177,7 +177,7 @@
       "type": "object"
     }
   },
-  "$id": "urn:microdrama:contracts:2.18.0:V3DecisionCommand",
+  "$id": "urn:microdrama:contracts:2.19.0:V3DecisionCommand",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "description": "One V3 gate decision naming its exact activation (N1R-4).",

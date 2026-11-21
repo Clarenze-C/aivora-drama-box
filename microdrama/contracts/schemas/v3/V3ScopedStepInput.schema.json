@@ -1,5 +1,5 @@
 {
-  "$id": "urn:microdrama:contracts:2.18.0:V3ScopedStepInput",
+  "$id": "urn:microdrama:contracts:2.19.0:V3ScopedStepInput",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "description": "The shared V3 input base (A3 §2.2): every later phase's job input carries\nthe content fence uniformly through this shape. The 0035 ``jobs_v3_fence_input``\nCHECK is its SQL backstop.",

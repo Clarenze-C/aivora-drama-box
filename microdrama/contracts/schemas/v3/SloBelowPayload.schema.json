@@ -1,5 +1,5 @@
 {
-  "$id": "urn:microdrama:contracts:2.18.0:SloBelowPayload",
+  "$id": "urn:microdrama:contracts:2.19.0:SloBelowPayload",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "description": "``slo.below``: rolling-window throughput under the 1.25/day line, cross-multiplied\n(``required_denominator × approved_count < required_numerator × window_days`` — no\ndivision anywhere; the validator asserts the event fires only when actually below).",

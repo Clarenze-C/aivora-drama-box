@@ -236,15 +236,18 @@ def build_components(
     extra_routers: Sequence[APIRouter] = (),
     cookie_secure: bool = True,
     queue_probe: ReadinessProbe | None = None,
+    scheduler_probe: ReadinessProbe | None = None,
 ) -> AppComponents:
-    """``queue_probe`` stays None in the staging composition (today's shape);
-    A6c's production composition wires one over the durable jobs table."""
+    """``queue_probe`` and ``scheduler_probe`` stay None in the staging
+    composition (today's shape); A6c's production composition wires them over
+    the durable jobs table and A6b's scheduler-health query."""
     return AppComponents(
         settings=services.settings,
         routers=[*build_routers(services, cookie_secure=cookie_secure), *extra_routers],
         database_probe=database_probe(services.db),
         queue_probe=queue_probe,
         object_store_probe=object_store_probe(services.store),
+        scheduler_probe=scheduler_probe,
     )
 
 

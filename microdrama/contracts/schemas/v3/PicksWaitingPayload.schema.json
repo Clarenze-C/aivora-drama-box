@@ -1,5 +1,5 @@
 {
-  "$id": "urn:microdrama:contracts:2.18.0:PicksWaitingPayload",
+  "$id": "urn:microdrama:contracts:2.19.0:PicksWaitingPayload",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "description": "``picks.waiting``: picks or voice uploads are needed before work can continue.",

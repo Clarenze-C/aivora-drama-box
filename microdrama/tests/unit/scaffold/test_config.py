@@ -80,7 +80,9 @@ def test_scheduler_health_interval_default_and_env() -> None:
     Settings when A6c lands (default 60 s — the host timer's cadence)."""
     assert Settings().scheduler_health_interval_s == 60
     assert (
-        Settings.from_env({"MICRODRAMA_SCHEDULER_HEALTH_INTERVAL_S": "120"}).scheduler_health_interval_s
+        Settings.from_env(
+            {"MICRODRAMA_SCHEDULER_HEALTH_INTERVAL_S": "120"}
+        ).scheduler_health_interval_s
         == 120
     )
     with pytest.raises(ValidationError):

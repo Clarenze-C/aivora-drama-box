@@ -13,7 +13,7 @@
       "type": "string"
     }
   },
-  "$id": "urn:microdrama:contracts:2.18.0:ReviewReadyPayload",
+  "$id": "urn:microdrama:contracts:2.19.0:ReviewReadyPayload",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "description": "``review.ready``: an episode is ready for its review decision.",

@@ -82,6 +82,9 @@ class Settings(BaseModel):
     # provider's configuration-hash identity (pipeline/production.py).
     llm_gateway_socket: str = "/run/dramabox-llm/gw.sock"
     llm_expected_policy_identity: str | None = None
+    # A6b §6 / OQ-2: the health interval A6b injected as a parameter — the host
+    # timer's cadence (default 60 s); serve readiness consumes it as 3 × this.
+    scheduler_health_interval_s: int = Field(default=60, ge=1, strict=True)
 
     @model_validator(mode="after")
     def _effects_bounded_by_mode(self) -> Settings:
@@ -173,4 +176,7 @@ class Settings(BaseModel):
         for key in ("LLM_GATEWAY_SOCKET", "LLM_EXPECTED_POLICY_IDENTITY"):
             if (value := env.get(ENV_PREFIX + key)) is not None:
                 values[key.lower()] = value
+        # A6c (A6b OQ-2): the scheduler health interval
+        if (raw := env.get(ENV_PREFIX + "SCHEDULER_HEALTH_INTERVAL_S")) is not None:
+            values["scheduler_health_interval_s"] = int(raw)
         return cls.model_validate(values)

@@ -93,6 +93,10 @@ class ReadinessView(ContractModel):
     queue: ComponentState
     config: ComponentState
     object_store: ComponentState
+    #: A6c (spec §9.2.2): scheduler freshness is a serve-readiness dependency in
+    #: the production composition only; unwired compositions (staging) report
+    #: NOT_CONFIGURED and readiness never blocks on it.
+    scheduler: ComponentState = ComponentState.NOT_CONFIGURED
 
 
 class SeasonProposalSummary(VersionedPayload):

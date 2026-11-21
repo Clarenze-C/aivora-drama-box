@@ -29,6 +29,10 @@
     "ready": {
       "title": "Ready",
       "type": "boolean"
+    },
+    "scheduler": {
+      "$ref": "#/$defs/ComponentState",
+      "default": "NOT_CONFIGURED"
     }
   },
   "required": [

@@ -555,18 +555,31 @@ def production_sender_transport(db: Database, settings: Settings):
 
 def production_components(world: ProductionWorld):
     """The serve app's components from the production world. Unlike staging
-    (which wires no queue probe), the production composition wires one over the
-    durable jobs table — the queue IS the database here, so production /ready
-    reports ready when its dependencies hold. P5 adds the scheduler probe."""
+    (which wires neither), the production composition wires a queue probe over
+    the durable jobs table and the scheduler-freshness probe (A6b §6's
+    ``health(now, interval_s)`` on the Settings interval; spec §9.2.2 — serve
+    readiness only, never the scheduler's own dependency)."""
     from microdrama.api.compose import build_components
     from microdrama.contracts.routes import ComponentState
+    from microdrama.scheduling.metrics import health
 
     def queue_probe() -> ComponentState:
         with world.db.transaction(readonly=True) as tx:
             tx.fetchone("SELECT id FROM jobs LIMIT 1")
         return ComponentState.OK
 
-    return build_components(world.services, queue_probe=queue_probe)
+    def scheduler_probe() -> ComponentState:
+        with world.db.transaction(readonly=True) as tx:
+            snapshot = health(
+                tx,
+                now=world.clock.now(),
+                interval_s=world.settings.scheduler_health_interval_s,
+            )
+        return ComponentState.OK if snapshot["healthy"] else ComponentState.UNAVAILABLE
+
+    return build_components(
+        world.services, queue_probe=queue_probe, scheduler_probe=scheduler_probe
+    )
 
 
 __all__ = [

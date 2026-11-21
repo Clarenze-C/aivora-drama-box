@@ -32,6 +32,9 @@ class AppComponents:
     database_probe: ReadinessProbe | None = None
     queue_probe: ReadinessProbe | None = None
     object_store_probe: ReadinessProbe | None = None
+    #: A6c (spec §9.2.2): scheduler freshness, a production-serve readiness
+    #: dependency. Unwired (staging) ⇒ NOT_CONFIGURED ⇒ never blocks readiness.
+    scheduler_probe: ReadinessProbe | None = None
     extra_setup: list[Callable[[FastAPI], None]] = field(default_factory=list)
 
 
@@ -112,10 +115,14 @@ def create_app(components: AppComponents) -> FastAPI:
             queue=probe(components.queue_probe),
             config=ComponentState.OK,
             object_store=probe(components.object_store_probe),
+            scheduler=probe(components.scheduler_probe),
         )
-        is_ready = all(
-            s is ComponentState.OK
-            for s in (view.database, view.queue, view.config, view.object_store)
+        is_ready = (
+            all(
+                s is ComponentState.OK
+                for s in (view.database, view.queue, view.config, view.object_store)
+            )
+            and view.scheduler is not ComponentState.UNAVAILABLE
         )
         view = view.model_copy(update={"ready": is_ready})
         return JSONResponse(
