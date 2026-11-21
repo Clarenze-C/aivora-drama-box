@@ -325,6 +325,7 @@ class Scenario:
         status: str = "RETRY_WAIT",
         defer_reason: str | None = "QUOTA_5H",
         track: str = "planning",
+        job_type: str = "story.compile_season",
         episode_id: UUID | None = None,
         logical_work_id: str | None = None,
         fence: int = 0,
@@ -333,7 +334,7 @@ class Scenario:
         payload = {"expected_content_revision": fence}
         row: dict[str, Any] = {
             "id": job_id,
-            "job_type": "story.compile_season",
+            "job_type": job_type,
             "queue": "production",
             "semantic_key": f"a5:{uuid.uuid4().hex}",
             "input_hash": canonical_hash(payload),
@@ -922,10 +923,15 @@ def test_unopened_tabs_show_no_progress_from_other_stages(db, world, proj) -> No
     """C5/#473: each tab shows progress for its own stage. One finished planning
     job must not paint 100% onto the planning track's unopened tabs — an
     unopened stage's denominator is indeterminate (nothing of it has run), the
-    track's current tab keeps the live aggregate, and a done tab keeps it too
-    (its stage closed at its position)."""
+    current tab keeps its OWN stage's live aggregate, and a done tab keeps its
+    own too (its stage closed at its position)."""
     scenario = _scenario(db, world, planning="PROPOSED")  # tab 1 is the frontier
-    scenario.job(status="SUCCEEDED", defer_reason=None, logical_work_id="work-c5")
+    scenario.job(
+        job_type="research.collect_and_propose",  # tab 1's own stage's work
+        status="SUCCEEDED",
+        defer_reason=None,
+        logical_work_id="work-c5",
+    )
     tabs = _by_tab(scenario.view(proj))
     assert tabs["1"].progress.progress_bp == 10_000  # the current tab's aggregate
     assert tabs["1"].progress.required == 1 and tabs["1"].progress.accepted == 1
@@ -933,14 +939,60 @@ def test_unopened_tabs_show_no_progress_from_other_stages(db, world, proj) -> No
         assert tabs[tab].progress.progress_bp is None, tab
         assert tabs[tab].progress.required == 0, tab
         assert "not opened" in tabs[tab].progress.basis, tab
-    # a done tab keeps the aggregate: the stage closed at its position
+    # a done tab keeps its own stage's aggregate: each closed stage carries the
+    # one unit of its own work that closed it
     done_track = _scenario(db, world, planning="BIBLE")  # tabs 1-2 done, tab 3 current
-    done_track.job(status="SUCCEEDED", defer_reason=None, logical_work_id="work-c5b")
+    done_track.job(
+        job_type="research.collect_and_propose",
+        status="SUCCEEDED",
+        defer_reason=None,
+        logical_work_id="work-c5b-1",
+    )
+    done_track.job(
+        job_type="story.compile_season",
+        status="SUCCEEDED",
+        defer_reason=None,
+        logical_work_id="work-c5b-2",
+    )
+    done_track.job(
+        job_type="story.write_episode",
+        status="SUCCEEDED",
+        defer_reason=None,
+        logical_work_id="work-c5b-3",
+    )
     done_tabs = _by_tab(done_track.view(proj))
     assert done_tabs["1"].progress.progress_bp == 10_000
     assert done_tabs["2"].progress.progress_bp == 10_000
     assert done_tabs["3"].progress.progress_bp == 10_000  # the current tab
     assert done_tabs["4"].progress.progress_bp is None
+
+
+def test_done_and_current_tabs_show_their_own_stages_progress(db, world, proj) -> None:
+    """The fix-round BLOCKING finding: done and current tabs received the
+    ENTIRE track's aggregate, so one earlier success plus one queued
+    next-stage job made both stages show 50%. Each tab's aggregate now covers
+    its OWN stage's logical work units (its job types): the closed stage keeps
+    its 100%, the open stage shows its own 0%."""
+    scenario = _scenario(db, world, planning="LOCKED")  # tab 1 done, tab 2 current
+    scenario.job(
+        job_type="research.collect_and_propose",  # the Script Maker stage's work
+        status="SUCCEEDED",
+        defer_reason=None,
+        logical_work_id="work-c5r-script",
+    )
+    scenario.job(
+        job_type="story.compile_season",  # the Bible stage's queued next-stage work
+        status="QUEUED",
+        defer_reason=None,
+        logical_work_id="work-c5r-bible",
+    )
+    tabs = _by_tab(scenario.view(proj))
+    assert tabs["1"].progress.required == 1 and tabs["1"].progress.accepted == 1
+    assert tabs["1"].progress.progress_bp == 10_000  # its own stage, complete
+    assert tabs["2"].progress.required == 1 and tabs["2"].progress.accepted == 0
+    assert tabs["2"].progress.progress_bp == 0  # the queued bible job is its own stage's
+    for tab in ("3", "4", "10"):
+        assert tabs[tab].progress.progress_bp is None, tab
 
 
 # --- Home's budget cap follows the season's phase ------------------------------------------------------
