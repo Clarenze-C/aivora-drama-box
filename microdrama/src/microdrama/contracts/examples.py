@@ -211,9 +211,9 @@ from microdrama.contracts.v3 import (
     AmendmentImpact,
     AmendmentRoot,
     AmendmentTriggerKind,
+    BudgetStateV3,
     BudgetThresholdPayload,
     BufferLowPayload,
-    BudgetStateV3,
     EpisodeBoardRow,
     GateWaitingPayload,
     InvalidationUnitModel,
@@ -372,7 +372,9 @@ def v3_season_progress() -> V3SeasonProgress:
             status=statuses[key][0],
             status_reason=statuses[key][1],
             progress=statuses[key][2],
-            primary_action=tab_primary_action() if key == "3" else TabPrimaryAction(
+            primary_action=tab_primary_action()
+            if key == "3"
+            else TabPrimaryAction(
                 label="Next",
                 route=f"/ui/v3/seasons/00000000-0000-5000-8000-000000000001?tab={key}",
                 enabled=False,
@@ -398,6 +400,7 @@ def v3_season_progress() -> V3SeasonProgress:
         episodes=[episode_board_row()],
         selected_episode_id=uid("episode-1"),
     )
+
 
 T0 = datetime(2026, 10, 20, 0, 0, tzinfo=UTC)
 V2_T0 = datetime(2026, 10, 30, 0, 0, tzinfo=UTC)
@@ -4026,9 +4029,7 @@ def invalid_cases() -> list[tuple[str, str, str, dict[str, Any]]]:
             "V3SeasonProgress",
             "too_few_tabs",
             "the poll payload carries all eleven tabs",
-            _set("tabs", _json(v3_season_progress())["tabs"][:10])(
-                _json(v3_season_progress())
-            ),
+            _set("tabs", _json(v3_season_progress())["tabs"][:10])(_json(v3_season_progress())),
         )
     )
     return cases

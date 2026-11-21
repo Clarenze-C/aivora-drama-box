@@ -1460,9 +1460,7 @@ class JobService:
                     expected="v3",
                 )
             if row["status"] != JobStatus.FAILED.value:
-                raise InvalidTransition(
-                    f"job is {row['status']}, not FAILED", status=row["status"]
-                )
+                raise InvalidTransition(f"job is {row['status']}, not FAILED", status=row["status"])
             from microdrama.core.v3_tracks import current_revision, resolve_fence_scope
 
             current = current_revision(tx, resolve_fence_scope(row))

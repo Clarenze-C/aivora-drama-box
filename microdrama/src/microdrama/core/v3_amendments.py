@@ -386,7 +386,9 @@ def _rewind_edges_key(scope_kind: str, rewind_to: str) -> tuple[str, str] | None
 
     if scope_kind == "extension":
         return (
-            REWIND_EXTENSION_KEY if rewind_to in REWIND_EDGES[REWIND_EXTENSION_KEY].values() else None
+            REWIND_EXTENSION_KEY
+            if rewind_to in REWIND_EDGES[REWIND_EXTENSION_KEY].values()
+            else None
         )
     family = "season" if scope_kind == "season" else "episode"
     for key, edges in REWIND_EDGES.items():

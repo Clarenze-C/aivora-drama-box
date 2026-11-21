@@ -165,7 +165,9 @@ def test_an_invalid_payload_never_reaches_the_transport_as_delivered(db) -> None
     ).tick(NOW)
     assert transport.send_count == 0  # nothing went out — there is no message to send
     with db.transaction(readonly=True) as tx:
-        intent = tx.fetchone("SELECT * FROM notification_intents WHERE event_id=%s", (event.event_id,))
+        intent = tx.fetchone(
+            "SELECT * FROM notification_intents WHERE event_id=%s", (event.event_id,)
+        )
         attempt = tx.fetchone(
             "SELECT a.* FROM notification_attempts a JOIN notification_intents i "
             "ON i.id=a.intent_id WHERE i.event_id=%s",
@@ -225,7 +227,7 @@ class _FakeResponse:
     def read(self) -> bytes:
         return self._body
 
-    def __enter__(self) -> "_FakeResponse":
+    def __enter__(self) -> _FakeResponse:
         return self
 
     def __exit__(self, *exc: object) -> bool:

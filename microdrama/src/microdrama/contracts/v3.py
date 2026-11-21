@@ -660,9 +660,7 @@ class SloBlock(ContractModel):
         # C8 (#476b): all-or-none — a PARTIALLY populated unavailable metric (only
         # approved_count) fails exactly like a value without availability
         if any(present) != all(present) or self.available != all(present):
-            raise ValueError(
-                "the SLO values are all present exactly when the metric is available"
-            )
+            raise ValueError("the SLO values are all present exactly when the metric is available")
         if self.available == (self.reason is not None):
             raise ValueError("an unavailable metric carries its reason; an available one does not")
         return self

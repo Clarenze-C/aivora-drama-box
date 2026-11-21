@@ -431,9 +431,7 @@ def test_retry_enqueues_a_replacement_at_the_current_revision(db, world, v3, v3_
     )
     assert again.status_code == 200, again.text
     with db.transaction(readonly=True) as tx:
-        count = tx.fetchval(
-            "SELECT count(*) FROM jobs WHERE replaces_job_id = %s", (failed,)
-        )
+        count = tx.fetchval("SELECT count(*) FROM jobs WHERE replaces_job_id = %s", (failed,))
     assert count == 1
 
 
