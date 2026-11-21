@@ -915,6 +915,34 @@ def test_tabs_6_to_8_complete_at_their_closing_states(db, world, proj) -> None:
         assert tab.status is TabStatus.DONE, (production, done_tab)
 
 
+# --- per-stage progress (C5/#473) ----------------------------------------------------------------------
+
+
+def test_unopened_tabs_show_no_progress_from_other_stages(db, world, proj) -> None:
+    """C5/#473: each tab shows progress for its own stage. One finished planning
+    job must not paint 100% onto the planning track's unopened tabs — an
+    unopened stage's denominator is indeterminate (nothing of it has run), the
+    track's current tab keeps the live aggregate, and a done tab keeps it too
+    (its stage closed at its position)."""
+    scenario = _scenario(db, world, planning="PROPOSED")  # tab 1 is the frontier
+    scenario.job(status="SUCCEEDED", defer_reason=None, logical_work_id="work-c5")
+    tabs = _by_tab(scenario.view(proj))
+    assert tabs["1"].progress.progress_bp == 10_000  # the current tab's aggregate
+    assert tabs["1"].progress.required == 1 and tabs["1"].progress.accepted == 1
+    for tab in ("2", "3", "4", "10"):
+        assert tabs[tab].progress.progress_bp is None, tab
+        assert tabs[tab].progress.required == 0, tab
+        assert "not opened" in tabs[tab].progress.basis, tab
+    # a done tab keeps the aggregate: the stage closed at its position
+    done_track = _scenario(db, world, planning="BIBLE")  # tabs 1-2 done, tab 3 current
+    done_track.job(status="SUCCEEDED", defer_reason=None, logical_work_id="work-c5b")
+    done_tabs = _by_tab(done_track.view(proj))
+    assert done_tabs["1"].progress.progress_bp == 10_000
+    assert done_tabs["2"].progress.progress_bp == 10_000
+    assert done_tabs["3"].progress.progress_bp == 10_000  # the current tab
+    assert done_tabs["4"].progress.progress_bp is None
+
+
 # --- Home's budget cap follows the season's phase ------------------------------------------------------
 
 

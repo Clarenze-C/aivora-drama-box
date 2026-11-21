@@ -324,6 +324,7 @@ class V3ProgressProjection:
         for tab in (*map(str, range(1, 11)), "launch"):
             state = scope_states.get(_TRACK_OF_TAB[tab], "")
             position_done = self._position_done(tab, state, selected is not None)
+            is_current = tab in current_of_track
             tabs.append(
                 self._tab_vector(
                     tx,
@@ -331,10 +332,15 @@ class V3ProgressProjection:
                     tab=tab,
                     selected=selected,
                     position_done=position_done,
-                    is_current=tab in current_of_track,
+                    is_current=is_current,
                     waits=track_waits.get(_TRACK_OF_TAB[tab], []),
                     running=track_running.get(_TRACK_OF_TAB[tab], False),
-                    progress=track_progress.get(_TRACK_OF_TAB[tab], TabProgress()),
+                    progress=self._tab_progress(
+                        tab,
+                        track_progress.get(_TRACK_OF_TAB[tab], TabProgress()),
+                        position_done=position_done,
+                        is_current=is_current,
+                    ),
                     open_activation=open_by_gate.get(_TAB_GATE[tab]) if tab in _TAB_GATE else None,
                 )
             )
@@ -400,6 +406,25 @@ class V3ProgressProjection:
     @staticmethod
     def _tabs_of_track(track_name: str) -> tuple[str, ...]:
         return tuple(tab for tab, t in _TRACK_OF_TAB.items() if t == track_name)
+
+    @staticmethod
+    def _tab_progress(
+        tab: str, track_aggregate: TabProgress, *, position_done: bool, is_current: bool
+    ) -> TabProgress:
+        """C5 (#473): each tab shows progress for its own stage. The track's
+        live aggregate belongs to its CURRENT tab (the stage in flight) and to
+        DONE tabs (their stage closed at its position); an UNOPENED tab's own
+        stage has nothing to measure yet — its denominator is indeterminate,
+        never the whole track's percent (one finished planning job must not
+        paint 100% onto the planning tabs that have not opened)."""
+        if position_done or is_current:
+            return track_aggregate
+        return TabProgress(
+            required=0,
+            accepted=0,
+            progress_bp=None,
+            basis=f"the {_TAB_LABELS[tab]} stage has not opened; nothing of it has run",
+        )
 
     @staticmethod
     def _waits_by_track(
