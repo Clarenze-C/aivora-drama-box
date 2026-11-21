@@ -203,6 +203,7 @@ def test_v2_contract_document_migration_and_json_readback(pg_server_dsn: str) ->
         "0036",
         "0040",
         "0050",
+        "0070",
     ]
     with psycopg.connect(dsn) as conn:
         assert conn.execute("SELECT to_regclass('approved_slot_metadata')").fetchone()[0]
@@ -292,6 +293,7 @@ def test_season_story_ledger_migration_preserves_existing_document(pg_server_dsn
         "0036",
         "0040",
         "0050",
+        "0070",
     ]
     ledger = v2_season_story_ledger()
     ledger_body = ledger.model_dump(mode="json")
@@ -369,6 +371,7 @@ def test_pre_0019_backup_restore_recovers_checkpoint(pg_server_dsn: str, tmp_pat
         "0036",
         "0040",
         "0050",
+        "0070",
     ]
     restored_dsn = _fresh_db(pg_server_dsn)
     subprocess.run(
@@ -524,6 +527,7 @@ def test_a_t16_populated_0027_upgrade_to_head(pg_server_dsn: str) -> None:
             "0036",
             "0040",
             "0050",
+            "0070",
         ]
 
         with db.transaction(readonly=True) as tx:
@@ -685,7 +689,7 @@ def test_a2_0032_upgrade_on_populated_v1(pg_server_dsn: str) -> None:
                 tx.fetchone("SELECT * FROM budget_accounts WHERE id = %s", (account_id,))
             )
 
-        assert migrate(dsn) == ["0032", "0033", "0034", "0035", "0036", "0040", "0050"]
+        assert migrate(dsn) == ["0032", "0033", "0034", "0035", "0036", "0040", "0050", "0070"]
 
         with db.transaction(readonly=True) as tx:
             account_after = dict(
@@ -868,7 +872,7 @@ def test_a2_0033_mutex_steps_and_step_attribution(pg_server_dsn: str) -> None:
                 (charge_id, account_id, reservation_id, uuid.uuid4(), jsonb({"kind": "ACCRUAL"})),
             )
 
-        assert migrate(dsn) == ["0033", "0034", "0035", "0036", "0040", "0050"]
+        assert migrate(dsn) == ["0033", "0034", "0035", "0036", "0040", "0050", "0070"]
 
         with db.transaction(readonly=True) as tx:
             assert (
@@ -1068,7 +1072,7 @@ def test_a2_0034_cap_amendments_and_runtime_role(pg_server_dsn: str, runtime_log
                 (account_id, season_id, episode_id),
             )
 
-        assert migrate(dsn) == ["0034", "0035", "0036", "0040", "0050"]
+        assert migrate(dsn) == ["0034", "0035", "0036", "0040", "0050", "0070"]
 
         with db.transaction(readonly=True) as tx:
             assert all(state == "APPLIED" for _, _, state in status(dsn))
@@ -1245,7 +1249,7 @@ def test_a3_0035_fence_input_and_stale_artifacts_upgrade(pg_server_dsn: str) -> 
         with db.transaction(readonly=True) as tx:
             jobs_before = [dict(r) for r in tx.fetchall("SELECT * FROM jobs ORDER BY id")]
 
-        assert migrate(dsn) == ["0035", "0036", "0040", "0050"]
+        assert migrate(dsn) == ["0035", "0036", "0040", "0050", "0070"]
 
         with db.transaction(readonly=True) as tx:
             jobs_after = [dict(r) for r in tx.fetchall("SELECT * FROM jobs ORDER BY id")]
@@ -1504,7 +1508,7 @@ def test_a4_0036_amendments_and_supersessions_upgrade(pg_server_dsn: str) -> Non
                 for t in ("seasons", "episodes", "approval_events", "jobs")
             }
 
-        assert migrate(dsn) == ["0036", "0040", "0050"]
+        assert migrate(dsn) == ["0036", "0040", "0050", "0070"]
 
         with db.transaction(readonly=True) as tx:
             after = {
@@ -1638,10 +1642,10 @@ def test_a6a_0040_notifications_upgrade(pg_server_dsn: str) -> None:
     Every existing row survives compared; both notification tables land with the
     catalog guards (immutable identity columns, TRUNCATE refusal, integer numbers);
     an intent is unique per (event_id, channel); an attempt's outcome is final once
-    written; a terminal intent (DELIVERED / DEAD_LETTER) is never updated again; at
-    most one possible_duplicate attempt exists per intent (the global ambiguous-retry
-    cap, as a partial unique index); the flag is provable from history (an earlier
-    AMBIGUOUS attempt of the same intent).
+    written; a terminal intent (DELIVERED / DEAD_LETTER) is never updated again; a
+    possible_duplicate attempt is provable from history (an earlier AMBIGUOUS
+    attempt of the same intent) and — C2/#475 — no longer capped at one per intent:
+    after an ambiguity every later attempt stays flagged until a definitive outcome.
     """
     dsn = _fresh_db(pg_server_dsn)
     assert migrate(dsn, target="0036")[-1] == "0036"
@@ -1661,7 +1665,7 @@ def test_a6a_0040_notifications_upgrade(pg_server_dsn: str) -> None:
         with db.transaction(readonly=True) as tx:
             before = [dict(r) for r in tx.fetchall("SELECT * FROM domain_events ORDER BY 1")]
 
-        assert migrate(dsn) == ["0040", "0050"]
+        assert migrate(dsn) == ["0040", "0050", "0070"]
 
         with db.transaction(readonly=True) as tx:
             after = [dict(r) for r in tx.fetchall("SELECT * FROM domain_events ORDER BY 1")]
@@ -1699,9 +1703,11 @@ def test_a6a_0040_notifications_upgrade(pg_server_dsn: str) -> None:
         with pytest.raises(psycopg.errors.CheckViolation):
             _attempt(1, duplicate=True)
         _attempt(1, state="AMBIGUOUS")
-        _attempt(2, duplicate=True)  # the one flagged retry
-        with pytest.raises(psycopg.errors.UniqueViolation):  # and only one, ever
-            _attempt(3, duplicate=True)
+        _attempt(2, duplicate=True)  # the flagged retry
+        # C2 (#475): after an ambiguity every later attempt stays flagged until a
+        # definitive outcome — the one-per-intent unique cap is gone; only the
+        # provability trigger (an earlier AMBIGUOUS attempt) remains
+        _attempt(3, duplicate=True)
 
         # an outcome is final: resolve attempt 2, then try to touch it
         conn.execute(
@@ -1788,7 +1794,7 @@ def test_a6b_0050_scheduler_tables_upgrade(pg_server_dsn: str) -> None:
                 for t in ("seasons", "episodes", "approval_events", "jobs")
             }
 
-    assert migrate(dsn) == ["0040", "0050"]
+    assert migrate(dsn) == ["0040", "0050", "0070"]
 
     with Database(dsn) as db:
         with db.transaction(readonly=True) as tx:

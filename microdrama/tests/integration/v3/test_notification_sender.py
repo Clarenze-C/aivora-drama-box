@@ -162,18 +162,19 @@ def test_5xx_is_ambiguous_with_one_flagged_retry(db) -> None:
     assert intent_row(db, event_id)["state"] == "DELIVERED"
 
 
-def test_429_on_the_flagged_retry_later_attempts_never_reflag(db) -> None:
-    # the flagged ambiguous retry is the ONLY flagged attempt per intent (the
-    # global cap is the partial unique index): when that retry is itself
-    # rate-limited back to PENDING, the next claim must go out unflagged — a
-    # re-flagged insert violates notification_attempts_one_duplicate, kills the
-    # sender and leaves the intent outside the dead letter
+def test_429_on_the_flagged_retry_every_later_attempt_stays_flagged(db) -> None:
+    """C2 (#475): after an AMBIGUOUS send, EVERY later attempt for that intent
+    carries possible_duplicate=True until a definitive outcome — the original
+    ambiguous send may already have delivered, so an unflagged later attempt
+    could deliver a duplicate the operator cannot see. AMBIGUOUS → flagged
+    retry → 429 → retry → delivered: the delivered attempt is flagged too (the
+    429's NOT_SENT is not a definitive outcome)."""
     event_id = make_intent(db)
     transport = FakeTelegramTransport(
         [ambiguous("HTTP_5XX", "502"), rate_limited(30), delivered(12)]
     )
     sender = make_sender(db, transport, ambiguous_retry_delay_s=60)
-    sender.tick(NOW)  # attempt 1: AMBIGUOUS — the one flagged retry armed at +60 s
+    sender.tick(NOW)  # attempt 1: AMBIGUOUS — the flagged retry armed at +60 s
     sender.tick(NOW + timedelta(seconds=60))  # attempt 2 (flagged): 429 → PENDING at +30 s
     intent = intent_row(db, event_id)
     assert intent["state"] == "PENDING" and intent["attempts_used"] == 2
@@ -183,10 +184,11 @@ def test_429_on_the_flagged_retry_later_attempts_never_reflag(db) -> None:
     sender.tick(NOW + timedelta(seconds=90))  # attempt 3: after the 429 backoff
     rows = attempts(db, event_id)
     assert len(rows) == 3
-    assert sum(1 for r in rows if r["possible_duplicate"]) == 1  # exactly one, ever
-    assert rows[2]["possible_duplicate"] is False
+    assert rows[2]["possible_duplicate"] is True  # still flagged until delivered
     assert rows[2]["state"] == "DELIVERED" and rows[2]["provider_message_id"] == 12
     assert intent_row(db, event_id)["state"] == "DELIVERED"
+    # the flag is visible on the wire too: the transport saw a flagged send last
+    assert [m.possible_duplicate for m in transport.sent] == [False, True, True]
 
 
 def test_timeout_is_ambiguous(db) -> None:
