@@ -377,10 +377,18 @@ def _cancel_closure_jobs(
 
 def _rewind_edges_key(scope_kind: str, rewind_to: str) -> tuple[str, str] | None:
     """The §6.1 chain a rewind target belongs to for this scope kind (the target
-    sets are disjoint, so the target + scope kind pick the chain unambiguously)."""
-    from microdrama.core.v3_tracks import REWIND_EDGES
+    sets are disjoint, so the target + scope kind pick the chain unambiguously).
+    C3/#466: an extension rewinds the season PLANNING chain only
+    (``REWIND_EXTENSION_KEY`` — the apply-side primitive's own rule): the season
+    release chain is not the extension's to rewind, and its targets would
+    otherwise read the extension row's nonexistent ``release_state`` column."""
+    from microdrama.core.v3_tracks import REWIND_EDGES, REWIND_EXTENSION_KEY
 
-    family = "season" if scope_kind in ("season", "extension") else "episode"
+    if scope_kind == "extension":
+        return (
+            REWIND_EXTENSION_KEY if rewind_to in REWIND_EDGES[REWIND_EXTENSION_KEY].values() else None
+        )
+    family = "season" if scope_kind == "season" else "episode"
     for key, edges in REWIND_EDGES.items():
         if key[0] == family and rewind_to in edges.values():
             return key
