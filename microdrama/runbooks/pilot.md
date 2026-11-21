@@ -63,3 +63,36 @@ T031 (rights/presets/GPU) and T032 (accounts/publishing/DM) are the gates to
 any real effect. The registries only contain clearly-fake records; live routes
 refuse first (`EffectDenied` / `PolicyDenied` by design). Do not "help" a
 refusal past its gate — qualify the route instead.
+
+## The V3 shell pilot (A6c, 2026-11-21)
+
+```bash
+cd microdrama
+make v3-pilot     # or: PYTHONPATH=src .venv/bin/python -m microdrama.pipeline.v3_pilot
+```
+
+One reproducible offline pass over the V3 shell as phase A can run it. Output
+lands in `out/v3-pilot/run-report.json` (every stage, the gate decision, the
+jobs drained, the delivery, the explicit `mock_run: true` label).
+
+The run: the season is created through the real A2 command; STORY LOCK is
+activated and decided through the real A1 decision transaction with a
+**registered test handler** (the explicit test-world injection the production
+composition refuses — never a production handler) which drives the real
+episode-creation helper; the A-T8/A-T18 test jobs are drained by **real worker
+subprocesses** through the real CLI; the A6b scheduler fires once (its daily
+summary emits the `summary.daily` bot event); the A6a outbox fans that event out
+and the sender delivers it through the **fake** transport; the A5 shell renders
+Home and the progress poll through a real owner login.
+
+| Proven offline | Not claimed (live evidence pending) |
+|---|---|
+| The real A2/A1 command + decision transactions (replay, events) | Any production handler (the composition ships none — C/D/F) |
+| Real workers drain V3-scoped test jobs through the real CLI | Real paid work (no provider is enabled without a qualification) |
+| The scheduler fires; its summary becomes a bot event end to end | Live Telegram delivery (the fake transport is the pilot boundary) |
+| The A6a outbox → intent → sender tick → delivery chain, once | The LIVE pilot's P0/P1/P2 legs (phase G) |
+| The A5 shell renders progress/Home against the composed app | Real platform behaviour, quality, or cost |
+
+Every provider is the honest T007 fake; the runner refuses any non-offline
+environment before it touches anything. The V1 pilot above stays the full
+production-mock path; this one is the V3 shell's skeleton proof.

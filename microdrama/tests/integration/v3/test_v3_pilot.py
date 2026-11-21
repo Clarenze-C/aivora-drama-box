@@ -32,7 +32,6 @@ def test_v3_pilot_runs_the_shell_end_to_end(tmp_path: Path) -> None:
     stages = {stage["stage"]: stage for stage in report["stages"]}
     # the season was created through the real A2 command
     assert stages["season"]["ok"] and stages["season"]["season_id"]
-    season_id = stages["season"]["season_id"]
     # the gate was activated and decided through the real A1 transaction
     assert stages["story_lock"]["ok"]
     assert stages["story_lock"]["action"] == "APPROVE"
