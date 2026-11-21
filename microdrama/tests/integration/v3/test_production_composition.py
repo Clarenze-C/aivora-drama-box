@@ -574,7 +574,12 @@ def test_serve_production_fails_closed_on_dependencies(db_dsn, tmp_path) -> None
     store = tmp_path / "store"
     store.mkdir()
     code, out, err = _run(
-        "microdrama.api.serve", db_dsn, str(tmp_path / "nope"), "serve", "--composition", "production"
+        "microdrama.api.serve",
+        db_dsn,
+        str(tmp_path / "nope"),
+        "serve",
+        "--composition",
+        "production",
     )
     assert code == 2
     assert "object store root" in err

@@ -44,7 +44,7 @@ from microdrama.review.v3_api import build_v3_amendment_router, build_v3_router
 from microdrama.review.v3_progress import V3ProgressProjection
 from microdrama.review.v3_ui import build_v3_ui_router
 
-from .app import AppComponents
+from .app import AppComponents, ReadinessProbe
 
 
 @dataclass(frozen=True)
@@ -235,11 +235,15 @@ def build_components(
     *,
     extra_routers: Sequence[APIRouter] = (),
     cookie_secure: bool = True,
+    queue_probe: ReadinessProbe | None = None,
 ) -> AppComponents:
+    """``queue_probe`` stays None in the staging composition (today's shape);
+    A6c's production composition wires one over the durable jobs table."""
     return AppComponents(
         settings=services.settings,
         routers=[*build_routers(services, cookie_secure=cookie_secure), *extra_routers],
         database_probe=database_probe(services.db),
+        queue_probe=queue_probe,
         object_store_probe=object_store_probe(services.store),
     )
 

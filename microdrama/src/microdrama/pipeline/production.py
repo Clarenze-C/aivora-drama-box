@@ -19,12 +19,33 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass
-from typing import Any, Literal
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Literal, NoReturn
 
+from microdrama.analytics import build_analytics_service
+from microdrama.budget import BudgetService
 from microdrama.config import Settings
-from microdrama.contracts.enums import EffectKind
+from microdrama.contracts.enums import EffectKind, QueueName
+from microdrama.contracts.infra import Clock, IdGenerator
+from microdrama.core.auth import AuthService
+from microdrama.core.clock import SystemClock, UuidIds
+from microdrama.core.idempotency import IdempotencyService
+from microdrama.core.jobs import JobService
+from microdrama.core.v3_amendments import build_v3_amendment_service
+from microdrama.core.v3_gates import build_v3_decision_service
+from microdrama.core.v3_tracks import TrackService
+from microdrama.llm.gateway_client import LlmGatewayClient
+from microdrama.llm.reconciler import LlmReconciler
+from microdrama.llm.step import GatewayUnhealthy, LlmRouteDisabled, require_llm_route
+from microdrama.persistence import migrate
 from microdrama.persistence.db import Database
+from microdrama.persistence.object_store import FilesystemObjectStore
+from microdrama.review import ReviewService, not_configured_release_conditions
+from microdrama.workers import SharedRateLimiter
+from microdrama.workers.janitor import build_janitor as build_workers_janitor
+from microdrama.workers.pg_limiter import PostgresSharedRateLimiter
 
 #: The two providers with production forms in this tree (A6c note §4). Every
 #: other provider's production adapter is C/D/F's and is absent here.
@@ -32,6 +53,32 @@ PROVIDER_LLM_GATEWAY = "llm-gateway"
 PROVIDER_TELEGRAM = "telegram"
 
 QualificationStatus = Literal["current", "expired", "missing"]
+
+ROLE_SERVE = "serve"
+ROLE_WORKER = "worker"
+ROLE_SCHEDULER = "scheduler"
+ROLE_SENDER = "sender"
+
+#: What has no production form in this tree (A6c note §3): the fake-backed
+#: legacy LLM path (research/story/script-maker/intake), fixture-truth-backed
+#: editing/QA, the references image/voice generation, rendering
+#: (comfy/router/leases/gpu-janitor), the publishing adapters and community.
+#: C/D/F ship their adapters; until then these are absent — never faked.
+ABSENT_CAPABILITIES = frozenset(
+    {
+        "research",
+        "story",
+        "script_maker",
+        "intake",
+        "references_generation",
+        "editing",
+        "qa",
+        "rendering",
+        "gpu_janitor",
+        "publishing_adapters",
+        "community",
+    }
+)
 
 
 def llm_gateway_enabled(settings: Settings) -> bool:
@@ -177,15 +224,300 @@ def qualification_dispatch_blockers(tx: Any, settings: Settings, *, now: Any) ->
     )
 
 
+class ProductionStartupRefused(Exception):
+    """The composition refuses to build: an enabled provider lacks a current
+    qualification row (spec §9.2.4). ``pieces`` carries the named list."""
+
+    def __init__(self, pieces: list[str]) -> None:
+        super().__init__("; ".join(pieces))
+        self.pieces = pieces
+
+
+def fail_closed(role: str, missing: list[str]) -> NoReturn:
+    """Spec §9.2.3: a missing dependency means exit non-zero with the list —
+    production never degrades to the offline composition."""
+    print(
+        f"production composition refuses to start ({role}): missing: " + "; ".join(missing),
+        file=sys.stderr,
+    )
+    raise SystemExit(2)
+
+
+def _missing_migration_versions(db: Database) -> list[str]:
+    from microdrama.persistence.migrate import discover
+
+    expected = [m.version for m in discover()]
+    with db.transaction(readonly=True) as tx:
+        applied_versions = {
+            row["version"] for row in tx.fetchall("SELECT version FROM schema_migrations")
+        }
+    return [v for v in expected if v not in applied_versions]
+
+
+def check_role_dependencies(db: Database, settings: Settings, *, role: str) -> list[str]:
+    """The role-specific dependency matrix (spec §9.2.2; A6c note §2), evaluated
+    on an open database. Returns the named missing pieces; empty means served."""
+    pieces: list[str] = []
+    try:
+        with db.transaction(readonly=True) as tx:
+            tx.fetchval("SELECT 1")
+    except Exception as exc:  # noqa: BLE001 - named, never a traceback
+        pieces.append(f"database unreachable: {exc}")
+        return pieces
+    missing_versions = _missing_migration_versions(db)
+    if missing_versions:
+        pieces.append(f"migrations not at head (missing {', '.join(missing_versions)})")
+    if role in (ROLE_SERVE, ROLE_WORKER):
+        root = settings.object_store_root
+        if root is None:
+            pieces.append("object store root is not configured")
+        elif not Path(root).is_dir():
+            pieces.append(f"object store root {root} is not an existing directory")
+    if role is ROLE_WORKER and llm_gateway_enabled(settings):
+        client = LlmGatewayClient(settings.llm_gateway_socket)
+        try:
+            require_llm_route(
+                settings, client, expected_policy_identity=settings.llm_expected_policy_identity
+            )
+        except (GatewayUnhealthy, LlmRouteDisabled) as exc:
+            pieces.append(f"llm gateway: {exc}")
+    return pieces
+
+
+def prepare_production_role(
+    dsn: str, settings: Settings, *, role: str, skip_migrate: bool = False
+) -> Database:
+    """The production pre-flight every entry point shares: migrate (unless
+    skipped), open the pool, run the role's dependency matrix — any failure
+    fails closed with the named list (spec §9.2.3)."""
+    try:
+        if not skip_migrate:
+            migrate(dsn)
+        db = Database(dsn, min_size=1, max_size=8).open()
+    except SystemExit:
+        raise
+    except Exception as exc:  # noqa: BLE001 - a named exit, never a traceback
+        fail_closed(role, [f"database unreachable: {exc}"])
+    missing = check_role_dependencies(db, settings, role=role)
+    if missing:
+        db.close()
+        fail_closed(role, missing)
+    return db
+
+
+@dataclass
+class ProductionWorld:
+    """The durable services the four roles share over the real database (A6c
+    note §3). Everything in ``ABSENT_CAPABILITIES`` has no attribute here by
+    construction: absent, never faked."""
+
+    settings: Settings
+    db: Database
+    store: FilesystemObjectStore
+    clock: Clock
+    ids: IdGenerator
+    jobs: JobService
+    idempotency: IdempotencyService
+    budget: BudgetService
+    auth: AuthService
+    review: ReviewService
+    v3_decision: Any
+    v3_tracks: TrackService
+    v3_amendments: Any
+    analytics: Any
+    workers_janitor: Any
+    limiter: SharedRateLimiter
+    llm_client: LlmGatewayClient
+    llm_reconciler: LlmReconciler
+    absent_capabilities: frozenset[str] = ABSENT_CAPABILITIES
+    handlers: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def services(self):
+        """The serve app's ``api.compose.Services``, wired from this world."""
+        from microdrama.api.compose import Services
+
+        return Services(
+            settings=self.settings,
+            db=self.db,
+            clock=self.clock,
+            ids=self.ids,
+            auth=self.auth,
+            jobs=self.jobs,
+            idempotency=self.idempotency,
+            budget=self.budget,
+            store=self.store,
+            review=self.review,
+            intake=None,
+            v3_decision=self.v3_decision,
+            v3_tracks=self.v3_tracks,
+            v3_amendments=self.v3_amendments,
+        )
+
+    def dispatch_admission(self, tx: Any, job: Any) -> list[str]:
+        """The qualification dispatch seam (A3 D-7's shape): live-evaluated
+        blockers name any enabled provider whose row is no longer current."""
+        del job  # the gate is per-provider, not per-job (G §3.1 generalises)
+        return qualification_dispatch_blockers(tx, self.settings, now=self.clock.now())
+
+    def runtime(
+        self,
+        handlers: dict[str, Any] | None = None,
+        *,
+        name: str = "production-worker",
+        queues: tuple[QueueName, ...] | None = None,
+        incarnation: str | None = None,
+        name_lock: object | None = None,
+    ):
+        """The production worker runtime: the composed reservation (A3 §5.1
+        queue filtering), the durable limiter and the qualification dispatch
+        gate. The handler map is the composition's declared set — empty in A6c
+        (C/D/F register theirs later)."""
+        from microdrama.workers.runtime import QueueSlots, WorkerDeployment, WorkerRuntime
+
+        from .deployments import lane_bindings
+
+        composed = (
+            QueueSlots(QueueName.PRODUCTION, 1),
+            QueueSlots(QueueName.PUBLICATION, 1),
+            QueueSlots(QueueName.COMMUNITY, 2),
+        )
+        slots = composed if queues is None else tuple(s for s in composed if s.queue in queues)
+        deployment = WorkerDeployment(
+            name=name,
+            slots=slots,
+            handlers=self.handlers if handlers is None else handlers,
+            limiter=self.limiter,
+            bindings=lane_bindings(self),
+            dispatch_admission=self.dispatch_admission,
+        )
+        return WorkerRuntime(
+            self.jobs, self.db, self.clock, deployment, incarnation=incarnation, name_lock=name_lock
+        )
+
+
+def build_production_world(
+    settings: Settings,
+    db: Database,
+    *,
+    clock: Clock | None = None,
+    ids: IdGenerator | None = None,
+    store: FilesystemObjectStore | None = None,
+) -> ProductionWorld:
+    """The production composition entry point (phase-A §2.7, A0 §5.7).
+
+    No fake-provider world, no test-handler injection (there is no seam to
+    refuse here — the factory parameter simply does not exist; the worker entry
+    additionally refuses a set ``MICRODRAMA_TEST_WORKER_WORLD`` loudly), and no
+    provider enabled without a current qualification: the gate runs at the end
+    of the build and the world refuses to exist otherwise.
+    """
+    clock = clock or SystemClock()
+    ids = ids or UuidIds()
+    if store is None:
+        if settings.object_store_root is None:
+            raise ValueError("the production composition needs an object store root")
+        store = FilesystemObjectStore(settings.object_store_root)
+    if settings.llm_route == "subscription" and not llm_gateway_enabled(settings):
+        # A0 §5.7: the subscription route without the paid effect is a refused
+        # configuration, not a silently-legacy one (mirrors build_pipeline_world)
+        raise ValueError(
+            "the subscription LLM route needs the paid effect authorised "
+            "(PAID_REQUEST with the mode's switch) before it can be composed"
+        )
+
+    from .world import _DatabaseClock
+
+    idempotency = IdempotencyService(db)
+    budget = BudgetService(db, clock, ids, settings, idempotency=idempotency)
+    jobs = JobService(db, clock, ids)
+    auth = AuthService(db, _DatabaseClock(db), ids)
+    review = ReviewService(
+        db,
+        clock,
+        ids,
+        jobs=jobs,
+        idempotency=idempotency,
+        budget=budget,
+        store=store,
+        release_conditions_fn=not_configured_release_conditions,
+        approval_hooks=(),
+        identity_lock_hook=None,
+    )
+    llm_client = LlmGatewayClient(settings.llm_gateway_socket)
+    llm_reconciler = LlmReconciler(jobs, db, llm_client, clock)
+    tracks = TrackService(
+        db, clock=clock, ids=ids, idempotency=idempotency, budget=budget, jobs=jobs
+    )
+    world = ProductionWorld(
+        settings=settings,
+        db=db,
+        store=store,
+        clock=clock,
+        ids=ids,
+        jobs=jobs,
+        idempotency=idempotency,
+        budget=budget,
+        auth=auth,
+        review=review,
+        # A1 OQ-5: the normal composition registers ZERO V3 gate handlers —
+        # every V3 gate answers NOT_AVAILABLE until its phase ships
+        v3_decision=build_v3_decision_service(db, clock=clock, ids=ids, idempotency=idempotency),
+        v3_tracks=tracks,
+        # A4: the coordinator ships with zero dependency providers — plan and
+        # confirm answer NOT_AVAILABLE until F's integration registers loaders
+        v3_amendments=build_v3_amendment_service(
+            db, clock=clock, ids=ids, idempotency=idempotency, tracks=tracks, jobs=jobs
+        ),
+        analytics=build_analytics_service(db, clock, ids),
+        workers_janitor=build_workers_janitor(db, jobs, budget, clock, ids),
+        limiter=PostgresSharedRateLimiter(db, clock),
+        llm_client=llm_client,
+        llm_reconciler=llm_reconciler,
+    )
+    pieces = qualification_missing(db, settings, now=clock.now())
+    if pieces:
+        raise ProductionStartupRefused(pieces)
+    return world
+
+
+def production_components(world: ProductionWorld):
+    """The serve app's components from the production world. Unlike staging
+    (which wires no queue probe), the production composition wires one over the
+    durable jobs table — the queue IS the database here, so production /ready
+    reports ready when its dependencies hold. P5 adds the scheduler probe."""
+    from microdrama.api.compose import build_components
+    from microdrama.contracts.routes import ComponentState
+
+    def queue_probe() -> ComponentState:
+        with world.db.transaction(readonly=True) as tx:
+            tx.fetchone("SELECT id FROM jobs LIMIT 1")
+        return ComponentState.OK
+
+    return build_components(world.services, queue_probe=queue_probe)
+
+
 __all__ = [
+    "ABSENT_CAPABILITIES",
     "PROVIDER_LLM_GATEWAY",
     "PROVIDER_TELEGRAM",
     "EnabledProvider",
+    "ProductionStartupRefused",
+    "ProductionWorld",
     "QualificationStatus",
+    "ROLE_SCHEDULER",
+    "ROLE_SENDER",
+    "ROLE_SERVE",
+    "ROLE_WORKER",
+    "build_production_world",
+    "check_role_dependencies",
     "configuration_hash",
     "enabled_providers",
+    "fail_closed",
     "llm_gateway_configuration_hash",
     "llm_gateway_enabled",
+    "prepare_production_role",
+    "production_components",
     "qualification_dispatch_blockers",
     "qualification_missing",
     "qualification_status",
