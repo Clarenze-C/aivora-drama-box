@@ -494,6 +494,9 @@ def test_scheduler_selectors_exclude_v3_seasons(world, v3) -> None:
     now = world.fakes.clock.now()
     from microdrama.scheduling.service import FireReport
 
+    # A6b: handlers take (tick_id, raw period, instant, report) and claim their
+    # period through the durable firing identity — one probe tick carries them.
+    tick_id = scheduler._open_tick(now)
     for selector in (
         scheduler._w01_research,
         scheduler._w02_compile_backstop,
@@ -508,7 +511,9 @@ def test_scheduler_selectors_exclude_v3_seasons(world, v3) -> None:
         scheduler._w05_render_dispatch,
         scheduler._w05_render_poll,
     ):
-        selector(now, FireReport())
+        schedule_id = selector.__name__[1:].replace("_", "-")
+        raw = scheduler.catalog.raw_period(scheduler._schedule_by_id(schedule_id), now)
+        selector(tick_id, raw, now, FireReport())
     with world.db.transaction(readonly=True) as tx:
         rows = tx.fetchall("SELECT id FROM jobs WHERE season_id = %s", (v3["season_id"],))
         episodes = tx.fetchall(
@@ -525,7 +530,10 @@ def test_scheduler_selectors_still_serve_v1(world, db: Database) -> None:
     scheduler = _scheduler(world)
     from microdrama.scheduling.service import FireReport
 
-    scheduler._w01_research(world.fakes.clock.now(), FireReport())
+    now = world.fakes.clock.now()
+    tick_id = scheduler._open_tick(now)
+    raw = scheduler.catalog.raw_period(scheduler._schedule_by_id("w01-research"), now)
+    scheduler._w01_research(tick_id, raw, now, FireReport())
     with world.db.transaction(readonly=True) as tx:
         rows = tx.fetchall(
             "SELECT id FROM jobs WHERE season_id = %s AND job_type = 'research.collect_and_propose'",

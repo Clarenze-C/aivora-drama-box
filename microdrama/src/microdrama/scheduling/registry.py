@@ -15,14 +15,58 @@ other producer).
 Two schedules are special by design (W12): the janitors are independently
 scheduled *actions*, not jobs — they sweep directly so a blocked queue can
 never stop cleanup (SPEC §6/§8, T028).
+
+Registry v2 (A6b §5): triggers are interval or calendar objects. A plain
+``timedelta`` construction is coerced to an elapsed-interval trigger, so every
+existing construction and test keeps its behaviour. The catalog derives the
+**raw period token** for the durable ``scheduler_firings`` identity (a bucket
+integer for interval triggers, the candidate's scheduled local date for
+calendar triggers) while ``period_key`` keeps returning the prefixed
+``sched:{schedule_id}:{token}`` form for job semantic keys (N6-3).
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
+from zoneinfo import ZoneInfo
 
-SCHEDULES_VERSION = "1"
+SCHEDULES_VERSION = "2"
+
+# --- triggers (A6b §5) --------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class IntervalTrigger:
+    """A fixed interval. ``eligibility='elapsed'`` (the V1 default) is due iff a
+    full interval elapsed since the last durable firing; ``'bucket'`` is due iff
+    the current bucket is unclaimed (new schedules only — N6-4)."""
+
+    interval: timedelta
+    eligibility: str = "elapsed"
+
+    def __lt__(self, other: object) -> bool:
+        return self.interval < other if isinstance(other, timedelta) else NotImplemented
+
+    def __le__(self, other: object) -> bool:
+        return self.interval <= other if isinstance(other, timedelta) else NotImplemented
+
+    def __gt__(self, other: object) -> bool:
+        return self.interval > other if isinstance(other, timedelta) else NotImplemented
+
+    def __ge__(self, other: object) -> bool:
+        return self.interval >= other if isinstance(other, timedelta) else NotImplemented
+
+
+@dataclass(frozen=True)
+class CalendarTrigger:
+    """A wall-clock firing time in a fixed-offset zone (ICT, UTC+07:00 — no DST
+    transitions in the IANA data). The period key is the candidate's scheduled
+    local date; the candidate is the latest scheduled instant <= now (N6-8)."""
+
+    local_time: time
+    tz: str = "Asia/Bangkok"
+
 
 # --- registry ------------------------------------------------------------------------------
 
@@ -31,8 +75,14 @@ SCHEDULES_VERSION = "1"
 class Schedule:
     schedule_id: str
     workflow: str  # W01..W12 surface it belongs to
-    interval: timedelta
+    interval: timedelta | IntervalTrigger | CalendarTrigger
     description: str
+
+    def __post_init__(self) -> None:
+        # N6-4: a plain timedelta keeps meaning elapsed eligibility, so every
+        # existing construction (and the pinned registry tests) is unchanged.
+        if isinstance(self.interval, timedelta):
+            object.__setattr__(self, "interval", IntervalTrigger(self.interval))
 
 
 class ScheduleCatalog:
@@ -46,18 +96,65 @@ class ScheduleCatalog:
         return self._schedules
 
     def due(self, now: datetime, *, last_fired: dict[str, datetime]) -> list[Schedule]:
-        """Schedules whose interval elapsed since their last firing (never in the future)."""
+        """Schedules eligible for a firing decision at ``now``.
+
+        Elapsed-interval schedules keep exactly today's gate (never due early);
+        bucket-eligible and calendar schedules are always handed to the caller —
+        their claim/watermark filter (§5 due rule) runs against the durable
+        firing identity at fire time, not here.
+        """
         due: list[Schedule] = []
         for schedule in self._schedules:
+            trigger = schedule.interval
+            if isinstance(trigger, CalendarTrigger):
+                due.append(schedule)
+                continue
+            if trigger.eligibility == "bucket":
+                due.append(schedule)
+                continue
             last = last_fired.get(schedule.schedule_id)
-            if last is None or now - last >= schedule.interval:
+            if last is None or now - last >= trigger.interval:
                 due.append(schedule)
         return due
 
+    def raw_period(self, schedule: Schedule, now: datetime) -> str:
+        """The RAW period token stored on the firing row (§5, N6-3): a bucket
+        integer for interval triggers, the candidate's scheduled local date for
+        calendar triggers."""
+        trigger = schedule.interval
+        if isinstance(trigger, CalendarTrigger):
+            return self.calendar_period(now, trigger)[1]
+        bucket = int(now.timestamp() // trigger.interval.total_seconds())
+        return str(bucket)
+
     def period_key(self, schedule: Schedule, now: datetime) -> str:
-        """Stable per-period bucket: re-firing inside one period is a no-op."""
-        bucket = int(now.timestamp() // schedule.interval.total_seconds())
-        return f"sched:{schedule.schedule_id}:{bucket}"
+        """Stable per-period bucket: re-firing inside one period is a no-op.
+        The prefix is mandatory on every job semantic key (N6-3)."""
+        return f"sched:{schedule.schedule_id}:{self.raw_period(schedule, now)}"
+
+    @staticmethod
+    def calendar_period(now: datetime, trigger: CalendarTrigger) -> tuple[datetime, str]:
+        """The latest scheduled instant <= ``now`` (as an aware UTC datetime) and
+        its local date's ISO text. Midnight leaves the latest-due candidate
+        unchanged; the candidate advances only past the scheduled time (N6R2-5)."""
+        tz = ZoneInfo(trigger.tz)
+        local_now = now.astimezone(tz)
+        today = datetime.combine(local_now.date(), trigger.local_time, tzinfo=tz)
+        if local_now >= today:
+            candidate = today
+        else:
+            candidate = datetime.combine(
+                local_now.date() - timedelta(days=1), trigger.local_time, tzinfo=tz
+            )
+        return candidate.astimezone(UTC), candidate.date().isoformat()
+
+    @staticmethod
+    def calendar_period_start(period_key: str, trigger: CalendarTrigger) -> datetime:
+        """The claimed date's local midnight, as an aware UTC instant."""
+        from datetime import date
+
+        day = date.fromisoformat(period_key)
+        return datetime.combine(day, time(0, 0), tzinfo=ZoneInfo(trigger.tz)).astimezone(UTC)
 
 
 def default_catalog() -> ScheduleCatalog:
@@ -153,8 +250,34 @@ def default_catalog() -> ScheduleCatalog:
                 timedelta(minutes=10),
                 "Independent orphan-pod/lease sweep (action, not a job).",
             ),
+            # --- registry v2 (A6b §4-§5): the two V3 triggers -------------------
+            Schedule(
+                "v3-daily-summary",
+                "W11",
+                CalendarTrigger(time(9, 0)),
+                "The 09:00 Bangkok daily summary: one summary.daily event plus "
+                "buffer.low / slo.below while breaching (calendar, ATOMIC).",
+            ),
+            Schedule(
+                "llm-reconciler",
+                "W05",
+                IntervalTrigger(timedelta(seconds=120), eligibility="bucket"),
+                "The two-minute LLM reconciliation sweep under A0's audited "
+                "own-worker contract (bucket eligibility bounds its cadence). "
+                "Labelled W05 — the reconciliation surface: the registry's W labels "
+                "are the W01..W12 surfaces (the pinned registry tests pin the set and "
+                "pin W12 to exactly the two janitors), so the note's literal 'V3' "
+                "label is recorded as a deviation in the build report.",
+            ),
         )
     )
 
 
-__all__ = ["SCHEDULES_VERSION", "Schedule", "ScheduleCatalog", "default_catalog"]
+__all__ = [
+    "SCHEDULES_VERSION",
+    "CalendarTrigger",
+    "IntervalTrigger",
+    "Schedule",
+    "ScheduleCatalog",
+    "default_catalog",
+]

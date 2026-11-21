@@ -159,6 +159,59 @@ def _event_from_row(row: Mapping[str, Any]) -> DomainEvent:
     ).model_copy(update={"schema_version": row["schema_version"]})
 
 
+def append_event_once(
+    tx: Tx,
+    *,
+    event_id: UUID,
+    aggregate_type: str,
+    aggregate_id: UUID,
+    event_type: str,
+    payload: Mapping[str, Any],
+    correlation_id: UUID,
+    occurred_at: datetime,
+    causation_id: UUID | None = None,
+) -> DomainEvent:
+    """Transaction-safe append-once for a canonical event occurrence (A6b §4,
+    N6R2-1).
+
+    A replay whose deterministic ``event_id`` matches the stored event returns
+    it — without a second sequence increment and without a transaction failure
+    (a plain ``append_event`` with a duplicate id would increment the aggregate
+    counter and then die on the primary key, aborting the caller's transaction).
+    Conflicting reuse of the same id — a different event type, aggregate, or
+    canonical payload — fails explicitly with ``Conflict``.
+    """
+    existing = tx.fetchone("SELECT * FROM domain_events WHERE event_id = %s", (event_id,))
+    if existing is not None:
+        stored = _event_from_row(existing)
+        body = _normalized_payload(payload)
+        if (
+            stored.event_type == event_type
+            and stored.aggregate_type == aggregate_type
+            and stored.aggregate_id == aggregate_id
+            and stored.payload == body
+        ):
+            return stored
+        raise Conflict(
+            "event id reused with different canonical bytes",
+            event_id=str(event_id),
+            event_type=event_type,
+            aggregate_type=aggregate_type,
+            aggregate_id=str(aggregate_id),
+        )
+    return append_event(
+        tx,
+        aggregate_type=aggregate_type,
+        aggregate_id=aggregate_id,
+        event_type=event_type,
+        payload=payload,
+        correlation_id=correlation_id,
+        occurred_at=occurred_at,
+        causation_id=causation_id,
+        event_id=event_id,
+    )
+
+
 def list_events(tx: Tx, aggregate_id: UUID) -> list[DomainEvent]:
     """Every event of one aggregate, in sequence order."""
     rows = tx.fetchall(
@@ -308,6 +361,7 @@ __all__ = [
     "OutboxDispatcher",
     "OutboxHandler",
     "append_event",
+    "append_event_once",
     "consume_once",
     "list_events",
 ]

@@ -159,6 +159,7 @@ class PipelineWorld:
     limiter: SharedRateLimiter
     workers_janitor: WorkersJanitor
     gpu_janitor: GpuJanitor
+    llm_reconciler: object
     speech_observer: object
     # A1: the V3 surface. The decision service is the NORMAL composition (zero
     # production handlers, OQ-5 — every gate answers NOT_AVAILABLE); tests build
@@ -372,6 +373,22 @@ def _build_adapter(platform: Platform, settings: Settings, fakes: FakeProviders)
     if platform is Platform.INSTAGRAM:
         return build_instagram_adapter(settings)
     return facebook_page_adapter(clock=fakes.clock, ids=fakes.ids, settings=settings)
+
+
+def _build_llm_reconciler(db: Database, jobs, clock, fakes):
+    """A6b §4: the two-minute reconciler over the fake gateway (the offline
+    world composes the legacy LLM path, so no llm.subscription operation ever
+    exists here — reconcile_due() finds nothing; the composition makes the
+    trigger real rather than a special case)."""
+    from microdrama.llm.reconciler import LlmReconciler
+    from microdrama.testing.fakes.llm_gateway import FakeLlmGatewayClient
+
+    return LlmReconciler(
+        jobs,
+        db,
+        FakeLlmGatewayClient(),
+        clock,
+    )
 
 
 def build_pipeline_world(
@@ -620,6 +637,7 @@ def build_pipeline_world(
         analytics=analytics,
         limiter=limiter,
         workers_janitor=workers_janitor,
+        llm_reconciler=_build_llm_reconciler(db, jobs, fake_clock, fakes),
         gpu_janitor=gpu_janitor,
         speech_observer=speech_observer,
         v3_decision=build_v3_decision_service(

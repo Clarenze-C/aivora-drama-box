@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
@@ -146,10 +147,17 @@ class LlmReconciler:
 
     # -- one pass ------------------------------------------------------------------------------
 
-    def reconcile_due(self) -> list[ReconcileAction]:
-        return [
-            action for op in self._candidates() if (action := self._reconcile_one(op)) is not None
-        ]
+    def reconcile_due(self, *, guard: Callable[[], None] | None = None) -> list[ReconcileAction]:
+        """Reconcile every due candidate. ``guard`` (A6b §3): called before each
+        per-job reconcile action; raising stops before the next action starts —
+        an already-started action finishes through its canonical recovery."""
+        actions: list[ReconcileAction] = []
+        for op in self._candidates():
+            if guard is not None:
+                guard()
+            if (action := self._reconcile_one(op)) is not None:
+                actions.append(action)
+        return actions
 
     def _reconcile_one(self, op: dict[str, Any]) -> ReconcileAction | None:
         invocation_id = op.get("external_id") or op.get("invocation_id")
