@@ -133,6 +133,13 @@ def test_at8_isolation_two_processes_serve_their_own_queues(db_dsn, db, world, t
     )
     pub = _boot(db_dsn, str(tmp_path / "store"), "--queues", "publication", "--name", "w-pub")
     try:
+        # the startup barrier (C4/#467, card #423): the production worker must
+        # have CLAIMED its sleeper before anything is asserted — normal process
+        # scheduling can leave the job QUEUED while the publication job has
+        # already succeeded, which made these assertions flake under CPU load.
+        # The claim (a durable job.claimed event with the lease taken) is the
+        # signal the test actually depends on, not the process boot.
+        _wait_status(db, sleep_job, JobStatus.RUNNING)
         elapsed = _wait_status(db, pub_job, JobStatus.SUCCEEDED, timeout=30.0)
         assert elapsed < 30.0  # ≪ the 60 s production handler
         assert _job(db, sleep_job)["status"] == JobStatus.RUNNING.value
