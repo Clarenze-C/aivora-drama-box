@@ -37,6 +37,14 @@
             </select>
             <button type="submit" class="secondary">Resolve</button>
           </form>
+          {% elif row.job_status == 'FAILED' %}
+          {# C1/#472: the ordinary FAILED job's retry — a replacement job at the #}
+          {# current revision; the blocked-failed wait clears when it succeeds #}
+          <form method="post" action="/ui/v3/seasons/{{ season_id }}/recovery/retry" class="inline">
+            <input type="hidden" name="csrf_token" value="{{ csrf or '' }}">
+            <input type="hidden" name="job_id" value="{{ row.job_id }}">
+            <button type="submit" class="secondary">Retry</button>
+          </form>
           {% else %}
           <span class="muted">no UI action</span>
           {% endif %}

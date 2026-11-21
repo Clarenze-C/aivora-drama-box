@@ -274,13 +274,15 @@ def test_recovery_lists_blocked_jobs_without_operations(db, world, v3) -> None:
     assert str(failed) in page.text
     assert str(reconciling) in page.text
     assert "no provider operation" in page.text
-    # the reconciling job carries the resolve form; the failed job has no UI arm
+    # the reconciling job carries the resolve form; the failed job carries the
+    # retry form (C1/#472): a FAILED job is never listed with "no UI action"
     failed_block = page.text.split(f'data-recovery-job="{failed}"', 1)[1].split("</tr>", 1)[0]
     reconciling_block = page.text.split(f'data-recovery-job="{reconciling}"', 1)[1].split(
         "</tr>", 1
     )[0]
     assert "/recovery/resolve" in reconciling_block
-    assert "/recovery/resolve" not in failed_block
+    assert "/recovery/retry" in failed_block
+    assert "no UI action" not in failed_block
 
 
 # --- the reconcile action ----------------------------------------------------------------------------
@@ -340,6 +342,225 @@ def test_reconcile_foreign_owner_is_not_found(db, world, v3) -> None:
         headers={"X-CSRF-Token": csrf},
     )
     assert response.status_code == 404
+
+
+# --- the retry action (C1/#472): the ordinary FAILED job's path out of BLOCKED_FAILED -----------------
+
+
+@pytest.fixture
+def v3_step_type():
+    """A test-registered V3 job type (the production V3 types arrive with their
+    phases; A3's tests register their own — the test_fence.py precedent)."""
+    from microdrama.contracts.enums import QueueName
+    from microdrama.contracts.jobs import JOB_SPECS_BY_TYPE, JobSpec
+    from microdrama.contracts.v3 import V3ScopedStepInput
+
+    spec = JobSpec(
+        "a5rec.v3.step",
+        QueueName.PRODUCTION,
+        "a5rec",
+        V3ScopedStepInput,
+        True,
+        description="the C1 retry test step",
+    )
+    JOB_SPECS_BY_TYPE[spec.job_type] = spec
+    yield spec
+    JOB_SPECS_BY_TYPE.pop(spec.job_type, None)
+
+
+def _v3_job(v3, spec, *, status: str = "FAILED", fence: int = 0) -> UUID:
+    """A V3 tracked job of the registered test type, seeded terminal-FAILED."""
+    job_id = uuid.uuid4()
+    payload = {
+        "season_id": str(v3["season_id"]),
+        "track": "planning",
+        "expected_content_revision": fence,
+    }
+    with v3["db"].transaction() as tx:
+        insert_row(
+            tx,
+            "jobs",
+            {
+                "id": job_id,
+                "job_type": spec.job_type,
+                "queue": "production",
+                "semantic_key": f"a5r:{uuid.uuid4().hex}",
+                "input_hash": canonical_hash(payload),
+                "input": payload,
+                "status": status,
+                "season_id": v3["season_id"],
+                "track": "planning",
+                "logical_work_id": f"lw-{uuid.uuid4().hex[:8]}",
+            },
+        )
+    return job_id
+
+
+def test_retry_enqueues_a_replacement_at_the_current_revision(db, world, v3, v3_step_type) -> None:
+    """C1/#472: the retry button gives the ordinary FAILED job its V3 path out of
+    BLOCKED_FAILED — a replacement job (A1 replaces_job_id) at the CURRENT fence,
+    same logical work; the wait clears when that replacement succeeds (0031)."""
+    failed = _v3_job(v3, v3_step_type, fence=0)
+    client = _client(world)
+    csrf = _sign_in(client, world, v3)
+    response = client.post(
+        f"/ui/v3/seasons/{v3['season_id']}/recovery/retry",
+        headers={"X-CSRF-Token": csrf},
+        data={"job_id": str(failed)},
+    )
+    assert response.status_code == 200, response.text
+    assert f"job {failed} retried as replacement" in response.text
+    with db.transaction(readonly=True) as tx:
+        original = tx.fetchone("SELECT status, logical_work_id FROM jobs WHERE id = %s", (failed,))
+        replacement = tx.fetchone(
+            "SELECT id, status, replaces_job_id, logical_work_id, track, input "
+            "FROM jobs WHERE replaces_job_id = %s",
+            (failed,),
+        )
+    assert original["status"] == "FAILED"  # the failed row is never rewritten
+    assert replacement is not None
+    assert replacement["status"] == "QUEUED"
+    assert replacement["logical_work_id"] == original["logical_work_id"]
+    assert replacement["track"] == "planning"
+    assert replacement["input"]["expected_content_revision"] == 0  # the current fence
+    # the retry is idempotent: a second click replays the same replacement
+    again = client.post(
+        f"/ui/v3/seasons/{v3['season_id']}/recovery/retry",
+        headers={"X-CSRF-Token": csrf},
+        data={"job_id": str(failed)},
+    )
+    assert again.status_code == 200, again.text
+    with db.transaction(readonly=True) as tx:
+        count = tx.fetchval(
+            "SELECT count(*) FROM jobs WHERE replaces_job_id = %s", (failed,)
+        )
+    assert count == 1
+
+
+def test_retry_refuses_a_job_that_is_not_failed(db, world, v3, v3_step_type) -> None:
+    queued = _v3_job(v3, v3_step_type, status="QUEUED")
+    client = _client(world)
+    csrf = _sign_in(client, world, v3)
+    response = client.post(
+        f"/ui/v3/seasons/{v3['season_id']}/recovery/retry",
+        headers={"X-CSRF-Token": csrf},
+        data={"job_id": str(queued)},
+    )
+    assert response.status_code == 200, response.text
+    assert "not FAILED" in response.text
+    with db.transaction(readonly=True) as tx:
+        replacements = tx.fetchval(
+            "SELECT count(*) FROM jobs WHERE replaces_job_id = %s", (queued,)
+        )
+    assert replacements == 0
+
+
+def test_retry_a_foreign_season_job_is_not_found(db, world, v3, v3_step_type) -> None:
+    foreign = _v3_job(v3, v3_step_type)
+    client = _client(world)
+    csrf = _sign_in(client, world, v3)
+    # a second season owned by a stranger: the retry route checks the job's OWN season
+    response = client.post(
+        f"/ui/v3/seasons/{uuid.uuid4()}/recovery/retry",
+        headers={"X-CSRF-Token": csrf},
+        data={"job_id": str(foreign)},
+    )
+    assert response.status_code == 404
+    with db.transaction(readonly=True) as tx:
+        replacements = tx.fetchval(
+            "SELECT count(*) FROM jobs WHERE replaces_job_id = %s", (foreign,)
+        )
+    assert replacements == 0
+
+
+def test_retry_requires_csrf(db, world, v3, v3_step_type) -> None:
+    failed = _v3_job(v3, v3_step_type)
+    client = _client(world)
+    _sign_in(client, world, v3)
+    response = client.post(
+        f"/ui/v3/seasons/{v3['season_id']}/recovery/retry", data={"job_id": str(failed)}
+    )
+    assert response.status_code in (401, 403)
+
+
+def test_recovery_pass_covers_an_ordinary_failed_job_with_an_unsettled_reservation(
+    db, world, v3
+) -> None:
+    """C1/#472: an ordinary (non-reconciled) FAILED job whose failed operation
+    left its budget reservation ACTIVE is a recovery candidate — the pass no
+    longer skips ordinary failures, and the screen shows the settlement need."""
+    from microdrama.contracts.cost import ExposureCeilings, PriceQuote
+    from microdrama.contracts.enums import PriceSource, PriceUnit
+
+    failed = _job(v3, status="FAILED", defer_reason=None)
+    operation_id = _operation(v3, failed, state="FAILED")
+    quote = PriceQuote(
+        currency="USD",
+        unit=PriceUnit.IMAGE,
+        unit_price_micro_usd=1000,
+        source=PriceSource.PROVIDER_QUOTE,
+        price_table_version="c1-v1",
+        as_of=datetime.now(UTC),
+    )
+    ceilings = ExposureCeilings(timeout_ms=600_000, max_units=4)
+    reservation_id = uuid.uuid4()
+    with db.transaction() as tx:
+        insert_row(
+            tx,
+            "budget_accounts",
+            {
+                "id": (account_id := uuid.uuid4()),
+                "scope_kind": "SEASON_SETUP",
+                "season_id": v3["season_id"],
+                "cap_micro_usd": 1_000_000,
+            },
+        )
+        insert_row(
+            tx,
+            "budget_steps",
+            {"season_id": v3["season_id"], "step_key": "step_01", "cap_micro_usd": 500_000},
+        )
+        insert_row(
+            tx,
+            "reservations",
+            {
+                "id": reservation_id,
+                "account_id": account_id,
+                "request_id": uuid.uuid4(),
+                "semantic_key": f"c1-{uuid.uuid4().hex}",
+                "request_hash": uuid.uuid4().hex + uuid.uuid4().hex,
+                "category": "RESEARCH_SCRIPT_PROMPTS_METADATA",
+                "queue": "production",
+                "job_id": failed,
+                "provider": "fake",
+                "operation_kind": "publish.poll_status",
+                "price": quote.model_dump(mode="json"),
+                "ceilings": ceilings.model_dump(mode="json"),
+                "reserved_micro_usd": 4000,
+                "state": "ACTIVE",
+                "expires_at": datetime.now(UTC) + timedelta(hours=1),
+                "step_key": "step_01",
+            },
+        )
+        tx.execute(
+            "UPDATE provider_operations SET reservation_id = %s WHERE id = %s",
+            (reservation_id, operation_id),
+        )
+    client = _client(world)
+    csrf = _sign_in(client, world, v3)
+    page = client.get(f"/ui/v3/seasons/{v3['season_id']}/recovery")
+    assert page.status_code == 200, page.text
+    block = page.text.split(f'data-recovery-job="{failed}"', 1)[1].split("</tr>", 1)[0]
+    assert "settlement" in block  # the aftermath column names the open exposure
+    assert "no provider operation" not in block
+    # the pass sees it too: the reconcile button reports an honest disposition
+    # for the ordinary failure (phase A has no settlement arms — OQ-A6)
+    response = client.post(
+        f"/ui/v3/seasons/{v3['season_id']}/recovery/reconcile",
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert response.status_code == 200, response.text
+    assert "skipped:FAILED" in response.text
 
 
 # --- the resolve action -------------------------------------------------------------------------------

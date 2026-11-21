@@ -503,6 +503,47 @@ def build_v3_ui_router(
             request, principal, season_id, notice=f"job {job_id} resolved: {resolution}"
         )
 
+    @router.post("/ui/v3/seasons/{season_id}/recovery/retry", response_class=HTMLResponse)
+    def recovery_retry(
+        season_id: UUID,
+        request: Request,
+        principal: Annotated[Principal, Depends(page_principal)],
+        job_id: Annotated[UUID, Form()],
+    ) -> HTMLResponse:
+        """C1 (#472): the ordinary FAILED job's retry — a replacement job at the
+        current revision (``JobService.retry_failed``), the path out of
+        BLOCKED_FAILED; the failed row itself is never rewritten."""
+        from microdrama.contracts.errors import MicrodramaError, NotFound
+
+        require_human_owner(principal)
+        with projection.db.transaction(readonly=True) as tx:
+            from microdrama.review.scope import require_season_access
+
+            require_season_access(tx, principal, season_id)
+            job_season = tx.fetchval("SELECT season_id FROM jobs WHERE id = %s", (job_id,))
+            if job_season is None or str(job_season) != str(season_id):
+                raise NotFound(f"job {job_id} not found")  # a foreign scope learns nothing
+        try:
+            from microdrama.contracts.errors import NotAvailable
+
+            if jobs is None:
+                raise NotAvailable(
+                    "the retry arm is not wired in this composition; "
+                    "retry_failed needs the job service"
+                )
+            result = jobs.retry_failed(job_id, actor=principal)
+        except MicrodramaError as exc:
+            return _recovery_page(
+                request, principal, season_id, error={"code": exc.code, "message": exc.message}
+            )
+        notice = (
+            f"job {job_id} retried as replacement {result.job_id} (queued at the current "
+            "revision; the blocked-failed wait clears when it succeeds)"
+            if result.created
+            else f"job {job_id} already has its retry: replacement {result.job_id} is queued"
+        )
+        return _recovery_page(request, principal, season_id, notice=notice)
+
     @router.get("/ui/v3/seasons/{season_id}/waits", response_class=HTMLResponse)
     def waits_page(
         season_id: UUID,
