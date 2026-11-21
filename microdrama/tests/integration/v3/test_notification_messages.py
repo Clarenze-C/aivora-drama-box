@@ -215,6 +215,50 @@ def test_the_wire_request_carries_no_approval_affordances(db) -> None:
     assert wire["text"].count("https://") == 1
 
 
+# --- the live outcome classification (C10/#476d) ------------------------------------------------------
+
+
+class _FakeResponse:
+    def __init__(self, body: str) -> None:
+        self._body = body.encode()
+
+    def read(self) -> bytes:
+        return self._body
+
+    def __enter__(self) -> "_FakeResponse":
+        return self
+
+    def __exit__(self, *exc: object) -> bool:
+        return False
+
+
+def test_success_requires_ok_is_boolean_true(monkeypatch) -> None:
+    """C10/#476d: success requires ``ok is True`` — a malformed body carrying
+    "ok": "false" with a message_id is AMBIGUOUS (recoverable, never marked
+    DELIVERED), while boolean true still delivers."""
+    import urllib.request
+
+    class _Creds:
+        token = "scrubbed-token"
+        chat_id = "-100200"
+
+    def serve(body: str):
+        return lambda request, timeout=None: _FakeResponse(body)
+
+    transport = TelegramTransport(_Creds(), send_timeout_s=5)
+    monkeypatch.setattr(
+        urllib.request, "urlopen", serve('{"ok": "false", "result": {"message_id": 42}}')
+    )
+    truthy = transport.send("text", "https://x.example/gates/act")
+    assert truthy.kind == "AMBIGUOUS" and truthy.error_kind == "MALFORMED"
+    assert truthy.message_id is None
+    monkeypatch.setattr(
+        urllib.request, "urlopen", serve('{"ok": true, "result": {"message_id": 7}}')
+    )
+    ok = transport.send("text", "https://x.example/gates/act")
+    assert ok.kind == "DELIVERED" and ok.message_id == 7
+
+
 # --- credentials: FILE paths, named errors, nothing echoed -------------------------------------------
 
 
