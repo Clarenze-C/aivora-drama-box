@@ -1515,9 +1515,12 @@ class JobService:
         NEEDS_RECONCILIATION for the operator's resolution); and
         **recovery-closed** jobs (a quarantined SUCCEEDED or reconciled FAILED
         resolution whose accounting item survived the closure — N3R4-1's separate
-        predicates: only CANCELLED jobs take ``settled_after_cancel``). A CURRENT
-        NEEDS_RECONCILIATION job is refused: it resumes through the operator
-        (A0), and its operations stay with the resumed worker / the A0
+        predicates: only CANCELLED jobs take ``settled_after_cancel``), and —
+        C1 (#472) — **ordinary FAILED** jobs: a terminal failure whose operation
+        left an unsettled reservation settles through the same observation-only
+        arm (evidence and accounting; the job STAYS FAILED, no aftermath). A
+        CURRENT NEEDS_RECONCILIATION job is refused: it resumes through the
+        operator (A0), and its operations stay with the resumed worker / the A0
         reconciler.
 
         Per-kind legal transitions through ``record_result`` only: SUBMITTED /
@@ -1586,12 +1589,12 @@ class JobService:
                     status=row["status"],
                 )
         elif row["status"] == JobStatus.FAILED.value:
-            if not (row["outcome"] or {}).get("reconciled"):
-                raise InvalidTransition(
-                    "settle_cancelled_operations serves recovery-closed jobs; this "
-                    "FAILED job was not closed by reconciliation",
-                    status=row["status"],
-                )
+            # C1 (#472): an ORDINARY FAILED job is served too — a terminal
+            # failure whose operation left an unsettled reservation (A3R-5's
+            # failed-with-usage hold) settles here; the job STAYS FAILED and
+            # takes no ``settled_after_cancel`` aftermath (that predicate is
+            # the CANCELLED population's alone, N3R4-1).
+            pass
         elif row["status"] != JobStatus.CANCELLED.value:
             raise InvalidTransition(
                 "settle_cancelled_operations serves CANCELLED jobs and the §4.1 "

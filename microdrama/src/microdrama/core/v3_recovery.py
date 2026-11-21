@@ -37,8 +37,9 @@ _IN_FLIGHT = ("PENDING_SUBMIT", "SUBMITTED", "RUNNING", "UNKNOWN")
 
 #: A3R-4: the job populations the paid arm serves — CANCELLED (§4.1's original
 #: arm), stale/cancelled-scope NEEDS_RECONCILIATION (routed in before RESUME),
-#: and the recovery-closed SUCCEEDED(quarantined)/FAILED(reconciled) jobs whose
-#: accounting item survived the closure.
+#: the recovery-closed SUCCEEDED(quarantined)/FAILED(reconciled) jobs whose
+#: accounting item survived the closure, and (C1/#472) ORDINARY FAILED jobs,
+#: whose still-held reservation settles through the same arm.
 _PAID_ARM_STATUSES = frozenset({"CANCELLED", "NEEDS_RECONCILIATION", "SUCCEEDED", "FAILED"})
 
 
@@ -216,9 +217,11 @@ def run_recovery_pass(
       None leaves the operation untouched: UNKNOWN without recoverable external
       evidence stays UNKNOWN for the operator, exposure held), with
       ``paid_settler`` posting money AFTER the settlement transaction commits
-      (LO-2 keeps the 6b advisories ahead of any 6c lock). A3R-4: the arm serves
-      CANCELLED, stale/cancelled-scope NEEDS_RECONCILIATION and recovery-closed
-      jobs; a CURRENT NEEDS_RECONCILIATION job is left for the operator's RESUME
+      (LO-2 keeps the 6b advisories ahead of any 6c lock). A3R-4 + C1 (#472):
+      the arm serves CANCELLED, stale/cancelled-scope NEEDS_RECONCILIATION,
+      recovery-closed and ORDINARY FAILED jobs (a terminal failure's unsettled
+      reservation settles; the job STAYS FAILED); a CURRENT NEEDS_RECONCILIATION
+      job is left for the operator's RESUME
       (A0), never probed here. The settler is idempotent (canonical receipts)
       and re-runs on every pass until the durable completion predicate — the
       reservation closed — succeeds (A3R-3).
