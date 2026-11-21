@@ -250,6 +250,42 @@ def test_missing_credentials_is_a_named_startup_error_not_a_traceback(tmp_path) 
         build_transport(settings)
 
 
+def test_the_cli_names_a_missing_credential_file_without_a_traceback(tmp_path) -> None:
+    """C9/#476c: a missing credential file is the concise, NAMED startup error
+    the A6a brief requires when the process itself boots — exit 2, one stderr
+    line naming the file, no traceback, and no pool opened."""
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    env = {
+        **{
+            key: value
+            for key, value in os.environ.items()
+            if key.startswith("MICRODRAMA_") and key != "MICRODRAMA_EXECUTION_MODE"
+        },
+        "PYTHONPATH": str(Path(__file__).resolve().parents[3] / "src"),
+        "MICRODRAMA_DATABASE_URL": "postgresql://invalid@invalid/invalid",
+        "MICRODRAMA_EXECUTION_MODE": "CONTROLLED_ACCOUNT_TEST",
+        "MICRODRAMA_PUBLIC_ACTIONS_ENABLED": "true",
+        "MICRODRAMA_NOTIFICATION_TRANSPORT": "telegram",
+        "MICRODRAMA_NOTIFICATION_TOKEN_PATH": str(tmp_path / "absent.token"),
+        "MICRODRAMA_NOTIFICATION_CHAT_ID_PATH": str(tmp_path / "absent.chat"),
+    }
+    child = subprocess.run(  # noqa: S603 - fixed argv, test-owned interpreter
+        [sys.executable, "-m", "microdrama.notifications", "--once"],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert child.returncode == 2, (child.stdout, child.stderr)
+    assert "absent.token" in child.stderr
+    assert "token file is missing" in child.stderr
+    assert "Traceback" not in child.stderr
+
+
 # --- the live switch: fake default, OFFLINE_MOCK refuses live ----------------------------------------
 
 
