@@ -233,6 +233,19 @@ class ProductionStartupRefused(Exception):
         self.pieces = pieces
 
 
+def _handler_queues(handlers: dict[str, Any]) -> frozenset[QueueName]:
+    """The queues a handler map actually covers, through the contracts' own
+    job-type → queue specs. A deployment that claims a queue its map has no
+    handler for fails those jobs NO_HANDLER — a permanent failure — instead of
+    leaving them pending for the deployment that can run them (the composition's
+    declared set is empty until C/D/F register theirs)."""
+    from microdrama.contracts.jobs import JOB_SPECS_BY_TYPE
+
+    return frozenset(
+        JOB_SPECS_BY_TYPE[job_type].queue for job_type in handlers if job_type in JOB_SPECS_BY_TYPE
+    )
+
+
 def fail_closed(role: str, missing: list[str]) -> NoReturn:
     """Spec §9.2.3: a missing dependency means exit non-zero with the list —
     production never degrades to the offline composition."""
@@ -243,15 +256,29 @@ def fail_closed(role: str, missing: list[str]) -> NoReturn:
     raise SystemExit(2)
 
 
-def _missing_migration_versions(db: Database) -> list[str]:
+def _migration_mismatches(db: Database) -> list[str]:
+    """Every way the applied schema can differ from the running code's
+    migrations: versions not applied yet, versions this code does not know (a
+    newer schema), and applied bytes whose checksum no longer matches.
+    ``migrate()`` itself raises on the last two — MICRODRAMA_SKIP_MIGRATE=1
+    skips applying, never verification, so the roles never start against an
+    incompatible schema."""
     from microdrama.persistence.migrate import discover
 
-    expected = [m.version for m in discover()]
+    expected = {m.version: m.checksum for m in discover()}
     with db.transaction(readonly=True) as tx:
-        applied_versions = {
-            row["version"] for row in tx.fetchall("SELECT version FROM schema_migrations")
+        applied = {
+            row["version"]: row["checksum"]
+            for row in tx.fetchall("SELECT version, checksum FROM schema_migrations")
         }
-    return [v for v in expected if v not in applied_versions]
+    pieces: list[str] = []
+    if missing := sorted(set(expected) - set(applied)):
+        pieces.append(f"missing {', '.join(missing)}")
+    if unknown := sorted(set(applied) - set(expected)):
+        pieces.append(f"unknown to this code: {', '.join(unknown)}")
+    if changed := sorted(v for v in set(expected) & set(applied) if expected[v] != applied[v]):
+        pieces.append(f"changed checksums: {', '.join(changed)}")
+    return pieces
 
 
 def check_role_dependencies(db: Database, settings: Settings, *, role: str) -> list[str]:
@@ -264,9 +291,9 @@ def check_role_dependencies(db: Database, settings: Settings, *, role: str) -> l
     except Exception as exc:  # noqa: BLE001 - named, never a traceback
         pieces.append(f"database unreachable: {exc}")
         return pieces
-    missing_versions = _missing_migration_versions(db)
-    if missing_versions:
-        pieces.append(f"migrations not at head (missing {', '.join(missing_versions)})")
+    mismatches = _migration_mismatches(db)
+    if mismatches:
+        pieces.append(f"migrations not at head ({'; '.join(mismatches)})")
     if role in (ROLE_SERVE, ROLE_WORKER):
         root = settings.object_store_root
         if root is None:
@@ -274,13 +301,25 @@ def check_role_dependencies(db: Database, settings: Settings, *, role: str) -> l
         elif not Path(root).is_dir():
             pieces.append(f"object store root {root} is not an existing directory")
     if role is ROLE_WORKER and llm_gateway_enabled(settings):
-        client = LlmGatewayClient(settings.llm_gateway_socket)
-        try:
-            require_llm_route(
-                settings, client, expected_policy_identity=settings.llm_expected_policy_identity
+        if settings.llm_expected_policy_identity is None:
+            # A0 §5.7's gate is gateway health WITH the expected policy identity:
+            # the lenient None pin would pass any healthy-but-changed gateway
+            # while the qualification hash sits still — the unpinned composition
+            # is refused, not silently verified-less.
+            pieces.append(
+                "llm gateway: llm_expected_policy_identity is not configured "
+                "(A0 §5.7 requires the expected policy identity)"
             )
-        except (GatewayUnhealthy, LlmRouteDisabled) as exc:
-            pieces.append(f"llm gateway: {exc}")
+        else:
+            client = LlmGatewayClient(settings.llm_gateway_socket)
+            try:
+                require_llm_route(
+                    settings,
+                    client,
+                    expected_policy_identity=settings.llm_expected_policy_identity,
+                )
+            except (GatewayUnhealthy, LlmRouteDisabled) as exc:
+                pieces.append(f"llm gateway: {exc}")
     return pieces
 
 
@@ -372,21 +411,27 @@ class ProductionWorld:
         """The production worker runtime: the composed reservation (A3 §5.1
         queue filtering), the durable limiter and the qualification dispatch
         gate. The handler map is the composition's declared set — empty in A6c
-        (C/D/F register theirs later)."""
+        (C/D/F register theirs later) — and the reserved queues are filtered to
+        the queues that map covers: an empty map claims no queue, so existing
+        jobs (including the scheduler's) stay pending instead of failing
+        NO_HANDLER."""
         from microdrama.workers.runtime import QueueSlots, WorkerDeployment, WorkerRuntime
 
         from .deployments import lane_bindings
 
+        effective_handlers = self.handlers if handlers is None else handlers
+        covered = _handler_queues(effective_handlers)
         composed = (
             QueueSlots(QueueName.PRODUCTION, 1),
             QueueSlots(QueueName.PUBLICATION, 1),
             QueueSlots(QueueName.COMMUNITY, 2),
         )
-        slots = composed if queues is None else tuple(s for s in composed if s.queue in queues)
+        selected = composed if queues is None else tuple(s for s in composed if s.queue in queues)
+        slots = tuple(s for s in selected if s.queue in covered)
         deployment = WorkerDeployment(
             name=name,
             slots=slots,
-            handlers=self.handlers if handlers is None else handlers,
+            handlers=effective_handlers,
             limiter=self.limiter,
             bindings=lane_bindings(self),
             dispatch_admission=self.dispatch_admission,
@@ -429,6 +474,17 @@ def build_production_world(
         raise ValueError(
             "the subscription LLM route needs the paid effect authorised "
             "(PAID_REQUEST with the mode's switch) before it can be composed"
+        )
+    if llm_gateway_enabled(settings) and settings.llm_expected_policy_identity is None:
+        # A0 §5.7's composition gate verifies the gateway's policy identity: an
+        # enabled gateway without the pin never composes — the lenient None pass
+        # would accept a healthy gateway whose policy changed while the
+        # qualification hash (which covers the pin) sat still.
+        raise ProductionStartupRefused(
+            [
+                "llm gateway: llm_expected_policy_identity is not configured "
+                "(A0 §5.7 requires the expected policy identity)"
+            ]
         )
 
     from .world import _DatabaseClock
@@ -504,16 +560,19 @@ def production_triggers() -> frozenset[str]:
     )
 
 
-class QualificationExpiredAtSend(Exception):
-    """The sender's dispatch seam refused a send: an enabled provider's
-    qualification is no longer current (nothing was sent)."""
+#: The retry cadence of a qualification refusal at send: the row can be
+#: requalified at any moment, so the refused intent comes back after a minute.
+QUALIFICATION_RETRY_AFTER_S = 60
 
 
 class QualifiedTransport:
     """The sender's dispatch seam (A6c note §5.2): every send re-checks the
     enabled providers' qualification currency first; a non-current row refuses
-    the attempt (raises, nothing sent) — the same shape the worker's
-    ``dispatch_admission`` gate gives jobs."""
+    the attempt — the transport contract's ``NOT_SENT`` (definitely nothing was
+    sent, retry later), never a raised exception: the sender classifies unknown
+    exceptions AMBIGUOUS, and two ambiguous outcomes dead-letter an intent that
+    was never sent. The same shape the worker's ``dispatch_admission`` gate
+    gives jobs."""
 
     def __init__(self, db: Database, settings: Settings, inner: Any, *, now_fn: Any) -> None:
         self._db = db
@@ -522,9 +581,16 @@ class QualifiedTransport:
         self._now_fn = now_fn
 
     def send(self, text: str, deep_link: str, *, possible_duplicate: bool = False):
+        from microdrama.notifications.transport import SendOutcome
+
         pieces = qualification_missing(self._db, self._settings, now=self._now_fn())
         if pieces:
-            raise QualificationExpiredAtSend("; ".join(pieces))
+            return SendOutcome(
+                kind="NOT_SENT",
+                retry_after_seconds=QUALIFICATION_RETRY_AFTER_S,
+                error_kind="QUALIFICATION_EXPIRED",
+                error_detail="; ".join(pieces)[:200],
+            )
         return self._inner.send(text, deep_link, possible_duplicate=possible_duplicate)
 
 
@@ -541,9 +607,9 @@ def production_sender_transport(db: Database, settings: Settings):
             tx.fetchval("SELECT 1")
     except Exception as exc:  # noqa: BLE001 - a named exit, never a traceback
         fail_closed(ROLE_SENDER, [f"database unreachable: {exc}"])
-    missing = _missing_migration_versions(db)
-    if missing:
-        fail_closed(ROLE_SENDER, [f"migrations not at head (missing {', '.join(missing)})"])
+    mismatches = _migration_mismatches(db)
+    if mismatches:
+        fail_closed(ROLE_SENDER, [f"migrations not at head ({'; '.join(mismatches)})"])
     pieces = qualification_missing(db, settings, now=SystemClock().now())
     if pieces:
         fail_closed(ROLE_SENDER, pieces)
@@ -589,7 +655,7 @@ __all__ = [
     "EnabledProvider",
     "ProductionStartupRefused",
     "ProductionWorld",
-    "QualificationExpiredAtSend",
+    "QUALIFICATION_RETRY_AFTER_S",
     "QualificationStatus",
     "QualifiedTransport",
     "ROLE_SCHEDULER",

@@ -870,10 +870,11 @@ class _StubTransport:
 def test_qualified_transport_sends_only_while_the_row_is_current(db: Database, tmp_path) -> None:
     """Defense in depth (A6c note §5.2): the send-time re-check refuses the
     attempt when the row expires after startup — nothing is sent (the inner
-    transport is never called)."""
+    transport is never called), and the refusal is the transport contract's
+    NOT_SENT (retryable), never an exception the sender would classify
+    AMBIGUOUS."""
     from microdrama.pipeline.production import (
         PROVIDER_TELEGRAM,
-        QualificationExpiredAtSend,
         QualifiedTransport,
         configuration_hash,
     )
@@ -893,12 +894,14 @@ def test_qualified_transport_sends_only_while_the_row_is_current(db: Database, t
     stub = _StubTransport()
     now = {"at": NOW}
     wrapped = QualifiedTransport(db, settings, stub, now_fn=lambda: now["at"])
-    wrapped.send("hello", "https://x")
+    assert wrapped.send("hello", "https://x").kind == "DELIVERED"
     assert stub.sent == ["hello"]
-    # time passes the row's expiry after startup: the send is refused
+    # time passes the row's expiry after startup: the send is refused NOT_SENT
     now["at"] = NOW + timedelta(days=31)
-    with pytest.raises(QualificationExpiredAtSend):
-        wrapped.send("again", "https://x")
+    outcome = wrapped.send("again", "https://x")
+    assert outcome.kind == "NOT_SENT"
+    assert outcome.retry_after_seconds is not None
+    assert outcome.error_kind == "QUALIFICATION_EXPIRED"
     assert stub.sent == ["hello"], "the refused send never reached the transport"
 
 
@@ -973,7 +976,9 @@ def test_staging_readiness_never_reports_or_blocks_on_scheduler(db: Database, tm
 
 def _intent_row(db: Database, event_id) -> dict:
     with db.transaction(readonly=True) as tx:
-        return dict(tx.fetchone("SELECT * FROM notification_intents WHERE event_id=%s", (event_id,)))
+        return dict(
+            tx.fetchone("SELECT * FROM notification_intents WHERE event_id=%s", (event_id,))
+        )
 
 
 def test_production_worker_claims_only_queues_its_handlers_cover(
@@ -1091,7 +1096,7 @@ def test_qualification_refusal_at_send_is_not_sent_retryable_never_dead_letter(
         db,
         provider=PROVIDER_TELEGRAM,
         configuration_hash=h,
-        qualified_at=t0 + timedelta(seconds=90),
+        qualified_at=t0,
         expires_at=NOW + timedelta(days=30),
     )
     sender.tick(t0 + timedelta(seconds=120))
@@ -1101,12 +1106,13 @@ def test_qualification_refusal_at_send_is_not_sent_retryable_never_dead_letter(
 
 
 def test_skip_migrate_head_check_refuses_unknown_and_changed_migrations(
-    db: Database, offline_settings, tmp_path
+    db: Database, db_dsn: str, offline_settings, tmp_path
 ) -> None:
     """[BLOCKING fix] MICRODRAMA_SKIP_MIGRATE=1 skips apply, never verification:
     an applied version this code does not know (a newer schema) and an applied
-    migration whose checksum changed are both named refusals — a role never
-    starts against an incompatible schema."""
+    migration whose checksum no longer matches the code's bytes are both named
+    refusals — a role never starts against an incompatible schema."""
+    from microdrama.persistence.db import Database as Db
     from microdrama.pipeline.production import check_role_dependencies
 
     store = tmp_path / "store"
@@ -1114,6 +1120,7 @@ def test_skip_migrate_head_check_refuses_unknown_and_changed_migrations(
     settings = offline_settings.model_copy(update={"object_store_root": store})
     assert check_role_dependencies(db, settings, role="worker") == []  # the head baseline
 
+    # a newer schema: an applied version this code does not know
     with db.transaction() as tx:
         tx.execute(
             "INSERT INTO schema_migrations (version, name, checksum) "
@@ -1125,14 +1132,25 @@ def test_skip_migrate_head_check_refuses_unknown_and_changed_migrations(
     assert "migrations not at head" in pieces[0]
     assert "unknown to this code: 0099" in pieces[0]
 
-    with db.transaction() as tx:
-        tx.execute(
-            "UPDATE schema_migrations SET checksum = '0' || substring(checksum from 2) "
-            "WHERE version = '0001'"
-        )
-    pieces = check_role_dependencies(db, settings, role="worker")
+    # an applied checksum that no longer matches: 0040 is known to this code but
+    # unapplied in a 0036 database, so the append-only INSERT records it with a
+    # checksum from different bytes (schema_migrations rows are never updated)
+    stale_dsn = _fresh_stale_db(db_dsn)
+    stale_db = Db(stale_dsn).open()
+    try:
+        with stale_db.transaction() as tx:
+            tx.execute(
+                "INSERT INTO schema_migrations (version, name, checksum) "
+                "VALUES ('0040', 'v3_notifications', %s)",
+                ("d" * 64,),
+            )
+        pieces = check_role_dependencies(stale_db, settings, role="worker")
+    finally:
+        stale_db.close()
     assert len(pieces) == 1
-    assert "changed checksums: 0001" in pieces[0]
+    assert "migrations not at head" in pieces[0]
+    assert "changed checksums: 0040" in pieces[0]
+    assert "missing 0050, 0060" in pieces[0]
 
 
 def test_production_refuses_an_enabled_gateway_without_the_expected_policy_identity(

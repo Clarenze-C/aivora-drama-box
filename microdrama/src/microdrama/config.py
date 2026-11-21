@@ -78,8 +78,9 @@ class Settings(BaseModel):
     # --- A6c (spec §9.2; A0 §4.1): the production composition parameters ----------------------
     # The gateway socket defaults to A0's deployment path; the expected policy
     # identity pins the gateway's configured identity (None = no pin, the same
-    # lenient default require_llm_route already allows). Both feed the gateway
-    # provider's configuration-hash identity (pipeline/production.py).
+    # lenient default require_llm_route allows — the PRODUCTION composition
+    # refuses an enabled gateway without a pin; pipeline/production.py). Both
+    # feed the gateway provider's configuration-hash identity.
     llm_gateway_socket: str = "/run/dramabox-llm/gw.sock"
     llm_expected_policy_identity: str | None = None
     # A6b §6 / OQ-2: the health interval A6b injected as a parameter — the host
