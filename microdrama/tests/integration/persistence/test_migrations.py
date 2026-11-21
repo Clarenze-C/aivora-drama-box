@@ -2027,7 +2027,7 @@ def test_a6c_0060_provider_qualifications_upgrade(pg_server_dsn: str) -> None:
                 for r in tx.fetchall("SELECT version, checksum FROM schema_migrations")
             }
 
-    assert migrate(dsn) == ["0060"]
+    assert migrate(dsn) == ["0060", "0070"]
 
     with Database(dsn) as db:
         with db.transaction(readonly=True) as tx:
@@ -2038,7 +2038,9 @@ def test_a6c_0060_provider_qualifications_upgrade(pg_server_dsn: str) -> None:
                 r["version"]: r["checksum"]
                 for r in tx.fetchall("SELECT version, checksum FROM schema_migrations")
             }
-            assert {v: c for v, c in after_checksums.items() if v != "0060"} == before_checksums
+            assert {v: c for v, c in after_checksums.items() if v not in ("0060", "0070")} == (  # noqa: E501
+                before_checksums
+            )
             assert tx.fetchval("SELECT count(*) FROM provider_qualifications") == 0
         assert all(state == "APPLIED" for _, _, state in status(dsn))
         assert EXPECTED_TABLES <= _tables(dsn)
