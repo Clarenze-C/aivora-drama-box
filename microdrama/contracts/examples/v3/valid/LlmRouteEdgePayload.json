@@ -1,0 +1,12 @@
+{
+  "cause": "PACE_WEEK",
+  "probe": {
+    "error": "quota page returned 503",
+    "read_at": "2026-11-19T02:00:00Z",
+    "readable": false,
+    "week_bp_per_day_left": 120
+  },
+  "retry_at": "2026-11-19T03:30:00Z",
+  "route": "dramabox-llm",
+  "schema_version": "1.0"
+}

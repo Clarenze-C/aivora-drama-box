@@ -1,0 +1,14 @@
+{
+  "alert_below_days": 2,
+  "days_ahead": 1,
+  "evaluated_at": "2026-11-19T02:00:00Z",
+  "firing_id": "e030ff14-3b28-5f01-827d-fb5e0fe8c1e6",
+  "link_path": "/summary?date=2026-11-19",
+  "schema_version": "1.0",
+  "season_ids": [
+    "fb40e0a9-8723-547c-b6ef-13987b795012",
+    "afded68f-c819-5f6d-92e4-2a5d32f55200"
+  ],
+  "summary_date": "2026-11-19",
+  "target_days": 3
+}

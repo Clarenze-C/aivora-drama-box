@@ -211,12 +211,26 @@ from microdrama.contracts.v3 import (
     AmendmentImpact,
     AmendmentRoot,
     AmendmentTriggerKind,
+    BudgetThresholdPayload,
+    BufferLowPayload,
+    GateWaitingPayload,
     InvalidationUnitModel,
+    LlmRouteEdgePayload,
+    LlmRouteProbeBlock,
+    PicksWaitingPayload,
+    ReleaseFailedPayload,
+    ReleasePartialPayload,
+    ReleasePublishedPayload,
+    ReviewReadyPayload,
     RevisionNoteTarget,
     RevisionTargetKind,
     SeasonRevisionNote,
+    SloBelowPayload,
+    SummaryDailyPayload,
+    TrackBlockedPayload,
     TrackCancelledPayload,
     TrackRewoundPayload,
+    TrackWaitStartedPayload,
     V3AmendmentConfirmCommand,
     V3AmendmentPlanRequest,
     V3DecisionCommand,
@@ -1016,6 +1030,177 @@ def amendment_applied_payload() -> AmendmentAppliedPayload:
     )
 
 
+# --- A6a §8.4: notification payload example builders ---------------------------------------------
+
+_AT = datetime(2026, 11, 19, 2, 0, tzinfo=UTC)
+_LATER = datetime(2026, 11, 19, 3, 30, tzinfo=UTC)
+
+
+def gate_waiting_payload() -> GateWaitingPayload:
+    return GateWaitingPayload(
+        season_id=uid("season-1"),
+        gate="STORY_LOCK",
+        activation_id=uid("activation-1"),
+        opened_at=_AT,
+        revision=3,
+    )
+
+
+def picks_waiting_payload() -> PicksWaitingPayload:
+    return PicksWaitingPayload(
+        season_id=uid("season-1"),
+        episode_id=uid("episode-1"),
+        need="voice_uploads",
+        pending_count=2,
+        due_at=_LATER,
+        detail="two SUPPORTING roles still need their V4 Studio uploads",
+    )
+
+
+def review_ready_payload() -> ReviewReadyPayload:
+    return ReviewReadyPayload(
+        season_id=uid("season-1"),
+        episode_id=uid("episode-1"),
+        gate="EPISODE_FINAL",
+        ready_at=_AT,
+    )
+
+
+def release_published_payload() -> ReleasePublishedPayload:
+    return ReleasePublishedPayload(
+        season_id=uid("season-1"),
+        episode_id=uid("episode-1"),
+        platforms=["tiktok", "youtube"],
+        post_ids=[uid("post-1"), uid("post-2")],
+        published_at=_AT,
+    )
+
+
+def release_failed_payload() -> ReleaseFailedPayload:
+    return ReleaseFailedPayload(
+        season_id=uid("season-1"),
+        episode_id=uid("episode-1"),
+        platform="tiktok",
+        reason="upload rejected: unsupported duration",
+        job_id=uid("job-1"),
+        failed_at=_AT,
+    )
+
+
+def release_partial_payload() -> ReleasePartialPayload:
+    return ReleasePartialPayload(
+        season_id=uid("season-1"),
+        episode_id=uid("episode-1"),
+        succeeded_platforms=["tiktok"],
+        failed_platforms=["youtube"],
+        post_ids=[uid("post-1")],
+        partial_at=_AT,
+    )
+
+
+def track_wait_started_route_payload() -> TrackWaitStartedPayload:
+    return TrackWaitStartedPayload.model_validate(
+        {
+            "scope": "route:dramabox-llm",
+            "cause": "QUOTA_UNREADABLE",
+            "retry_at": _LATER,
+            "edges": "rising",
+        }
+    )
+
+
+def track_wait_started_job_payload() -> TrackWaitStartedPayload:
+    return TrackWaitStartedPayload(
+        season_id=uid("season-1"),
+        track="production",
+        cause="QUOTA_5H",
+        job_id=uid("job-1"),
+        revision=7,
+    )
+
+
+def track_blocked_payload() -> TrackBlockedPayload:
+    return TrackBlockedPayload(
+        season_id=uid("season-1"),
+        episode_id=uid("episode-1"),
+        track="production",
+        blocked_kind="OVERRUN",
+        detail="a provider overcharge blocked further paid work in this scope",
+        job_id=uid("job-1"),
+        blocked_at=_AT,
+    )
+
+
+def budget_threshold_payload() -> BudgetThresholdPayload:
+    return BudgetThresholdPayload(
+        threshold_pct=80,
+        season_id=uid("season-1"),
+        episode_id=uid("episode-1"),
+        revision=12,
+        committed_micro_usd=8_000_000,
+        cap_micro_usd=10_000_000,
+        crossed_at=_AT,
+    )
+
+
+def buffer_low_payload() -> BufferLowPayload:
+    return BufferLowPayload(
+        summary_date="2026-11-19",
+        evaluated_at=_AT,
+        season_ids=[uid("season-1"), uid("season-2")],
+        firing_id=uid("firing-1"),
+        link_path="/summary?date=2026-11-19",
+        days_ahead=1,
+    )
+
+
+def slo_below_payload() -> SloBelowPayload:
+    return SloBelowPayload(
+        summary_date="2026-11-19",
+        evaluated_at=_AT,
+        season_ids=[uid("season-1")],
+        firing_id=uid("firing-1"),
+        link_path="/summary?date=2026-11-19",
+        approved_count=3,
+        window_days=7,
+        catchup_count=1,
+    )
+
+
+def summary_daily_payload() -> SummaryDailyPayload:
+    return SummaryDailyPayload.model_validate(
+        {
+            "summary_date": "2026-11-19",
+            "evaluated_at": _AT.isoformat(),
+            "season_ids": [str(uid("season-1")), str(uid("season-2"))],
+            "firing_id": str(uid("firing-1")),
+            "link_path": "/summary?date=2026-11-19",
+            "health": {
+                "last_success_age_s": 12,
+                "interval_s": 60,
+                "healthy": True,
+                "errors_24h": 0,
+            },
+            "buffer": {"available": True, "days_ahead": 4},
+            "slo": {"available": True, "approved_count": 12, "window_days": 7, "catchup_count": 2},
+        }
+    )
+
+
+def llm_route_edge_payload() -> LlmRouteEdgePayload:
+    return LlmRouteEdgePayload(
+        route="dramabox-llm",
+        cause="PACE_WEEK",
+        retry_at=_LATER,
+        probe=LlmRouteProbeBlock(
+            readable=False,
+            read_at=_AT,
+            week_bp_per_day_left=120,
+            error="quota page returned 503",
+        ),
+    )
+
+
 V3_VALID_BUILDERS: dict[str, Callable[[], BaseModel]] = {
     "V3DecisionCommand": v3_decision_revise,
     "V3DecisionCommand__approve": v3_decision_approve,
@@ -1029,6 +1214,21 @@ V3_VALID_BUILDERS: dict[str, Callable[[], BaseModel]] = {
     "AmendmentImpact": v3_amendment_impact,
     "V3AmendmentConfirmCommand": v3_amendment_confirm_command,
     "V3AmendmentPlanRequest": v3_amendment_plan_request,
+    # A6a §8.4 — one builder per registered notification payload
+    "GateWaitingPayload": gate_waiting_payload,
+    "PicksWaitingPayload": picks_waiting_payload,
+    "ReviewReadyPayload": review_ready_payload,
+    "ReleasePublishedPayload": release_published_payload,
+    "ReleaseFailedPayload": release_failed_payload,
+    "ReleasePartialPayload": release_partial_payload,
+    "TrackWaitStartedPayload": track_wait_started_route_payload,
+    "TrackWaitStartedPayload__per_job": track_wait_started_job_payload,
+    "TrackBlockedPayload": track_blocked_payload,
+    "BudgetThresholdPayload": budget_threshold_payload,
+    "BufferLowPayload": buffer_low_payload,
+    "SloBelowPayload": slo_below_payload,
+    "SummaryDailyPayload": summary_daily_payload,
+    "LlmRouteEdgePayload": llm_route_edge_payload,
 }
 
 
@@ -3461,6 +3661,127 @@ def invalid_cases() -> list[tuple[str, str, str, dict[str, Any]]]:
             "bad_impact_hash",
             "the applied payload repeats the confirmed 64-hex sha256",
             _set("impact_sha256", "z" * 64)(_json(amendment_applied_payload())),
+        )
+    )
+    # --- A6a §8.4 negatives -------------------------------------------------------------------
+    cases.append(
+        (
+            "GateWaitingPayload",
+            "missing_activation",
+            "a waiting gate names the exact activation it opened",
+            _del("activation_id")(_json(gate_waiting_payload())),
+        )
+    )
+    cases.append(
+        (
+            "PicksWaitingPayload",
+            "foreign_need",
+            "the need vocabulary is picks or voice_uploads",
+            _set("need", "lunch")(_json(picks_waiting_payload())),
+        )
+    )
+    cases.append(
+        (
+            "ReviewReadyPayload",
+            "no_episode",
+            "review readiness is episode-scoped",
+            _del("episode_id")(_json(review_ready_payload())),
+        )
+    )
+    cases.append(
+        (
+            "ReleasePublishedPayload",
+            "no_platforms",
+            "a published release names at least one platform",
+            _set("platforms", [])(_json(release_published_payload())),
+        )
+    )
+    cases.append(
+        (
+            "ReleaseFailedPayload",
+            "empty_reason",
+            "a failure carries its reason",
+            _set("reason", "")(_json(release_failed_payload())),
+        )
+    )
+    cases.append(
+        (
+            "ReleasePartialPayload",
+            "overlapping_platforms",
+            "partial means disjoint succeeded and failed sides",
+            _set("failed_platforms", ["tiktok"])(_json(release_partial_payload())),
+        )
+    )
+    cases.append(
+        (
+            "TrackWaitStartedPayload",
+            "route_with_season",
+            "the route variant names the route only",
+            _set("season_id", str(uid("season-1")))(_json(track_wait_started_route_payload())),
+        )
+    )
+    cases.append(
+        (
+            "TrackWaitStartedPayload",
+            "job_cause_in_route_variant",
+            "the route variant's cause is QUOTA_UNREADABLE or PACE_WEEK",
+            _set("cause", "CONCURRENCY")(_json(track_wait_started_route_payload())),
+        )
+    )
+    cases.append(
+        (
+            "TrackWaitStartedPayload",
+            "job_shape_missing_track",
+            "the per-job shape names its season and track",
+            _del("track")(_json(track_wait_started_job_payload())),
+        )
+    )
+    cases.append(
+        (
+            "TrackBlockedPayload",
+            "foreign_track",
+            "the track vocabulary is planning/production/release",
+            _set("track", "qa")(_json(track_blocked_payload())),
+        )
+    )
+    cases.append(
+        (
+            "BudgetThresholdPayload",
+            "threshold_out_of_range",
+            "a threshold is an integer percentage 1..100",
+            _set("threshold_pct", 101)(_json(budget_threshold_payload())),
+        )
+    )
+    cases.append(
+        (
+            "BufferLowPayload",
+            "impossible_calendar_date",
+            "the claimed summary date is a real ISO calendar date",
+            _set("summary_date", "2026-02-30")(_json(buffer_low_payload())),
+        )
+    )
+    cases.append(
+        (
+            "SloBelowPayload",
+            "boundary_not_breached",
+            "slo.below fires only when the cross-multiplied boundary is breached",
+            _set("approved_count", 35)(_json(slo_below_payload())),
+        )
+    )
+    cases.append(
+        (
+            "SummaryDailyPayload",
+            "unavailable_with_value",
+            "an unavailable metric carries its reason, never its value",
+            _set("buffer.available", False)(_json(summary_daily_payload())),
+        )
+    )
+    cases.append(
+        (
+            "LlmRouteEdgePayload",
+            "probe_without_read_at",
+            "the probe carries its read timestamp",
+            _del("probe.read_at")(_json(llm_route_edge_payload())),
         )
     )
     return cases

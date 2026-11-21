@@ -1,5 +1,5 @@
 {
-  "$id": "urn:microdrama:contracts:2.17.0:TrackCancelledPayload",
+  "$id": "urn:microdrama:contracts:2.18.0:TrackCancelledPayload",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "description": "The ``track.cancelled`` event payload (A3 §6): emitted once for the cancelled\nscope and once per episode marked under a season cancellation.",

@@ -1,0 +1,147 @@
+{
+  "$id": "urn:microdrama:contracts:2.18.0:TrackWaitStartedPayload",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "``track.wait_started`` — one name, two closed shapes (GD2).\n\nPer-job (A's own shape): ``season_id`` + ``track`` required, cause in the runtime\n``DeferReason`` vocabulary, no ``edges``. Scope-level jobless variant (GD2):\n``scope='route:dramabox-llm'``, cause ``QUOTA_UNREADABLE``/``PACE_WEEK``, optional\n``retry_at``, ``edges='rising'`` and no season/episode/track/job at all — exactly\none event per route pause episode (the emitter's duty).",
+  "properties": {
+    "cause": {
+      "maxLength": 60,
+      "minLength": 1,
+      "title": "Cause",
+      "type": "string"
+    },
+    "edges": {
+      "anyOf": [
+        {
+          "const": "rising",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Edges"
+    },
+    "episode_id": {
+      "anyOf": [
+        {
+          "format": "uuid",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Episode Id"
+    },
+    "extension_id": {
+      "anyOf": [
+        {
+          "format": "uuid",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Extension Id"
+    },
+    "job_id": {
+      "anyOf": [
+        {
+          "format": "uuid",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Job Id"
+    },
+    "retry_at": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Retry At"
+    },
+    "revision": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Revision"
+    },
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "description": "Unsupported/stale versions are rejected",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "scope": {
+      "anyOf": [
+        {
+          "const": "route:dramabox-llm",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Scope"
+    },
+    "season_id": {
+      "anyOf": [
+        {
+          "format": "uuid",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Season Id"
+    },
+    "track": {
+      "anyOf": [
+        {
+          "enum": [
+            "planning",
+            "production",
+            "release"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Track"
+    }
+  },
+  "required": [
+    "cause"
+  ],
+  "title": "TrackWaitStartedPayload",
+  "type": "object"
+}

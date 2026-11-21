@@ -1,0 +1,89 @@
+{
+  "$id": "urn:microdrama:contracts:2.18.0:SloBelowPayload",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "``slo.below``: rolling-window throughput under the 1.25/day line, cross-multiplied\n(``required_denominator × approved_count < required_numerator × window_days`` — no\ndivision anywhere; the validator asserts the event fires only when actually below).",
+  "properties": {
+    "approved_count": {
+      "minimum": 0,
+      "title": "Approved Count",
+      "type": "integer"
+    },
+    "catchup_count": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Catchup Count",
+      "type": "integer"
+    },
+    "catchup_window_days": {
+      "default": 2,
+      "minimum": 1,
+      "title": "Catchup Window Days",
+      "type": "integer"
+    },
+    "evaluated_at": {
+      "format": "date-time",
+      "title": "Evaluated At",
+      "type": "string"
+    },
+    "firing_id": {
+      "format": "uuid",
+      "title": "Firing Id",
+      "type": "string"
+    },
+    "link_path": {
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Link Path",
+      "type": "string"
+    },
+    "required_denominator": {
+      "default": 4,
+      "minimum": 1,
+      "title": "Required Denominator",
+      "type": "integer"
+    },
+    "required_numerator": {
+      "default": 5,
+      "minimum": 1,
+      "title": "Required Numerator",
+      "type": "integer"
+    },
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "description": "Unsupported/stale versions are rejected",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "season_ids": {
+      "items": {
+        "format": "uuid",
+        "type": "string"
+      },
+      "minItems": 1,
+      "title": "Season Ids",
+      "type": "array"
+    },
+    "summary_date": {
+      "title": "Summary Date",
+      "type": "string"
+    },
+    "window_days": {
+      "minimum": 1,
+      "title": "Window Days",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "summary_date",
+    "evaluated_at",
+    "season_ids",
+    "firing_id",
+    "link_path",
+    "approved_count",
+    "window_days"
+  ],
+  "title": "SloBelowPayload",
+  "type": "object"
+}

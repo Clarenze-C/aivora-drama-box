@@ -1,0 +1,72 @@
+{
+  "$id": "urn:microdrama:contracts:2.18.0:PicksWaitingPayload",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "``picks.waiting``: picks or voice uploads are needed before work can continue.",
+  "properties": {
+    "detail": {
+      "default": "",
+      "maxLength": 500,
+      "title": "Detail",
+      "type": "string"
+    },
+    "due_at": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Due At"
+    },
+    "episode_id": {
+      "anyOf": [
+        {
+          "format": "uuid",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Episode Id"
+    },
+    "need": {
+      "enum": [
+        "picks",
+        "voice_uploads"
+      ],
+      "title": "Need",
+      "type": "string"
+    },
+    "pending_count": {
+      "minimum": 0,
+      "title": "Pending Count",
+      "type": "integer"
+    },
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "description": "Unsupported/stale versions are rejected",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "season_id": {
+      "format": "uuid",
+      "title": "Season Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "season_id",
+    "need",
+    "pending_count"
+  ],
+  "title": "PicksWaitingPayload",
+  "type": "object"
+}

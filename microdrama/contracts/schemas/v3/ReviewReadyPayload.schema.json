@@ -1,0 +1,55 @@
+{
+  "$defs": {
+    "GateType": {
+      "enum": [
+        "SEASON_CONCEPT",
+        "EPISODE_FINAL",
+        "STORY_LOCK",
+        "CAST_LOCK",
+        "TEASER_FINAL",
+        "LAUNCH"
+      ],
+      "title": "GateType",
+      "type": "string"
+    }
+  },
+  "$id": "urn:microdrama:contracts:2.18.0:ReviewReadyPayload",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "``review.ready``: an episode is ready for its review decision.",
+  "properties": {
+    "episode_id": {
+      "format": "uuid",
+      "title": "Episode Id",
+      "type": "string"
+    },
+    "gate": {
+      "$ref": "#/$defs/GateType"
+    },
+    "ready_at": {
+      "format": "date-time",
+      "title": "Ready At",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "description": "Unsupported/stale versions are rejected",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "season_id": {
+      "format": "uuid",
+      "title": "Season Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "season_id",
+    "episode_id",
+    "gate",
+    "ready_at"
+  ],
+  "title": "ReviewReadyPayload",
+  "type": "object"
+}

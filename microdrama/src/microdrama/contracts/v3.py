@@ -13,9 +13,9 @@ from enum import StrEnum
 from typing import Literal
 from uuid import UUID
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 
-from microdrama.contracts.enums import ApprovalAction, GateType
+from microdrama.contracts.enums import ApprovalAction, DeferReason, GateType
 from microdrama.contracts.primitives import (
     ContractModel,
     IdempotencyKey,
@@ -95,6 +95,9 @@ class V3DecisionCommand(VersionedPayload):
 
 
 __all__ = [
+    "BOT_EVENT_TYPES",
+    "NOTIFICATION_EVENT_SCHEMAS",
+    "OPS_EDGE_EVENT_TYPES",
     "AffectedScopeModel",
     "AmendmentAppliedPayload",
     "AmendmentClosure",
@@ -103,18 +106,35 @@ __all__ = [
     "AmendmentRoot",
     "AmendmentTriggerKind",
     "BudgetStateV3",
+    "BudgetThresholdPayload",
+    "BufferBlock",
+    "BufferLowPayload",
     "EpisodeBoardRow",
+    "GateWaitingPayload",
     "InvalidationUnitModel",
+    "LlmRouteEdgePayload",
+    "LlmRouteProbeBlock",
+    "PicksWaitingPayload",
+    "ReleaseFailedPayload",
+    "ReleasePartialPayload",
+    "ReleasePublishedPayload",
     "ReleaseTodayRow",
+    "ReviewReadyPayload",
     "RevisionNoteTarget",
     "RevisionTargetKind",
+    "SchedulerHealthBlock",
     "SeasonRevisionNote",
+    "SloBelowPayload",
+    "SloBlock",
+    "SummaryDailyPayload",
     "TabPrimaryAction",
     "TabProgress",
     "TabStatus",
     "TabVector",
+    "TrackBlockedPayload",
     "TrackCancelledPayload",
     "TrackRewoundPayload",
+    "TrackWaitStartedPayload",
     "V3AmendmentConfirmCommand",
     "V3AmendmentPlanRequest",
     "V3DecisionCommand",
@@ -423,3 +443,349 @@ class V3SeasonProgress(VersionedPayload):
     today_releases: list[ReleaseTodayRow]
     episodes: list[EpisodeBoardRow]
     selected_episode_id: UUID | None = None
+
+
+# --- A6a (§8.4): the notification event registry's payload schemas --------------------------------
+#
+# One payload model per registered event name (plus GD3's two ops edge records, which
+# share LlmRouteEdgePayload). Blocks (health/buffer/slo/probe) stay nested: they are
+# parts of their payload, not independently published contracts. Every number is an
+# integer (N6-5) — canonical JSON and the persistence guards reject anything else.
+
+
+def _bangkok_date(value: str) -> str:
+    from datetime import date
+
+    try:
+        parsed = date.fromisoformat(value)
+    except ValueError as exc:
+        raise ValueError(f"not an ISO calendar date: {value!r}") from exc
+    if parsed.isoformat() != value:
+        raise ValueError(f"not a normalised ISO date: {value!r}")
+    return value
+
+
+class GateWaitingPayload(VersionedPayload):
+    """``gate.waiting``: a gate activation is open and waiting for a human decision."""
+
+    season_id: UUID
+    episode_id: UUID | None = None
+    extension_id: UUID | None = None
+    gate: GateType
+    activation_id: UUID
+    opened_at: UtcDateTime
+    revision: int = Field(ge=0)
+
+
+class PicksWaitingPayload(VersionedPayload):
+    """``picks.waiting``: picks or voice uploads are needed before work can continue."""
+
+    season_id: UUID
+    episode_id: UUID | None = None
+    need: Literal["picks", "voice_uploads"]
+    pending_count: int = Field(ge=0)
+    due_at: UtcDateTime | None = None
+    detail: str = Field(default="", max_length=500)
+
+
+class ReviewReadyPayload(VersionedPayload):
+    """``review.ready``: an episode is ready for its review decision."""
+
+    season_id: UUID
+    episode_id: UUID
+    gate: GateType
+    ready_at: UtcDateTime
+
+
+class ReleasePublishedPayload(VersionedPayload):
+    """``release.published``: every platform of the episode's release went out."""
+
+    season_id: UUID
+    episode_id: UUID
+    platforms: list[str] = Field(min_length=1)
+    post_ids: list[UUID] = Field(min_length=1)
+    published_at: UtcDateTime
+
+
+class ReleaseFailedPayload(VersionedPayload):
+    """``release.failed``: the release (or one of its platforms) failed."""
+
+    season_id: UUID
+    episode_id: UUID | None = None
+    platform: str | None = None
+    reason: str = Field(min_length=1, max_length=2000)
+    job_id: UUID | None = None
+    failed_at: UtcDateTime
+
+
+class ReleasePartialPayload(VersionedPayload):
+    """``release.partial``: some platforms published, at least one failed."""
+
+    season_id: UUID
+    episode_id: UUID
+    succeeded_platforms: list[str] = Field(min_length=1)
+    failed_platforms: list[str] = Field(min_length=1)
+    post_ids: list[UUID] = Field(min_length=1)
+    partial_at: UtcDateTime
+
+    @model_validator(mode="after")
+    def _partial_rules(self) -> ReleasePartialPayload:
+        if set(self.succeeded_platforms) & set(self.failed_platforms):
+            raise ValueError("a platform cannot be both succeeded and failed")
+        return self
+
+
+class TrackWaitStartedPayload(VersionedPayload):
+    """``track.wait_started`` — one name, two closed shapes (GD2).
+
+    Per-job (A's own shape): ``season_id`` + ``track`` required, cause in the runtime
+    ``DeferReason`` vocabulary, no ``edges``. Scope-level jobless variant (GD2):
+    ``scope='route:dramabox-llm'``, cause ``QUOTA_UNREADABLE``/``PACE_WEEK``, optional
+    ``retry_at``, ``edges='rising'`` and no season/episode/track/job at all — exactly
+    one event per route pause episode (the emitter's duty).
+    """
+
+    scope: Literal["route:dramabox-llm"] | None = None
+    season_id: UUID | None = None
+    episode_id: UUID | None = None
+    extension_id: UUID | None = None
+    track: Literal["planning", "production", "release"] | None = None
+    cause: str = Field(min_length=1, max_length=60)
+    retry_at: UtcDateTime | None = None
+    edges: Literal["rising"] | None = None
+    job_id: UUID | None = None
+    revision: int | None = Field(default=None, ge=0)
+
+    @model_validator(mode="after")
+    def _one_shape(self) -> TrackWaitStartedPayload:
+        route_causes = {"QUOTA_UNREADABLE", "PACE_WEEK"}
+        job_causes = {reason.value for reason in DeferReason}
+        if self.scope is not None:
+            if any(
+                value is not None
+                for value in (
+                    self.season_id,
+                    self.episode_id,
+                    self.extension_id,
+                    self.track,
+                    self.job_id,
+                )
+            ):
+                raise ValueError("the route variant names the route only — no season, track or job")
+            if self.cause not in route_causes:
+                raise ValueError("the route variant's cause is QUOTA_UNREADABLE or PACE_WEEK")
+            if self.edges != "rising":
+                raise ValueError("the route variant carries its rising edge")
+        else:
+            if self.season_id is None or self.track is None:
+                raise ValueError("the per-job shape names its season and track")
+            if self.edges is not None:
+                raise ValueError("edges belong to the route variant only")
+            if self.cause not in job_causes:
+                raise ValueError("the per-job cause is a runtime DeferReason value")
+        return self
+
+
+class TrackBlockedPayload(VersionedPayload):
+    """``track.blocked``: the scope's track is blocked (overrun, reconcile, fence…)."""
+
+    season_id: UUID
+    episode_id: UUID | None = None
+    extension_id: UUID | None = None
+    track: Literal["planning", "production", "release"]
+    blocked_kind: str = Field(min_length=1, max_length=60)
+    detail: str = Field(min_length=1, max_length=2000)
+    job_id: UUID | None = None
+    blocked_at: UtcDateTime
+
+
+class BudgetThresholdPayload(VersionedPayload):
+    """``budget.threshold_reached`` (integer ``threshold_pct``, scope, revision;
+    deduped per crossing — the emitter's unique-event-identity duty)."""
+
+    threshold_pct: int = Field(ge=1, le=100)
+    season_id: UUID
+    episode_id: UUID | None = None
+    revision: int = Field(ge=0)
+    committed_micro_usd: int = Field(ge=0)
+    cap_micro_usd: int = Field(ge=0)
+    crossed_at: UtcDateTime
+
+
+# --- the A6b trio (OQ-5, N6R2-4): summary.daily / buffer.low / slo.below --------------------------
+#
+# The accepted contract the scheduler emits against: unavailable-metric representation
+# (available iff value, reason iff not), reporting scope and claimed summary date,
+# execution timestamps, aggregate/correlation identity (firing_id), deep-link inputs
+# (link_path prefixed by the configurable base URL). Integer-only (N6-5).
+
+
+class SchedulerHealthBlock(ContractModel):
+    last_success_age_s: int | None = Field(default=None, ge=0)  # None = never succeeded
+    interval_s: int = Field(ge=1)
+    healthy: bool
+    errors_24h: int = Field(ge=0)
+
+
+class BufferBlock(ContractModel):
+    available: bool
+    days_ahead: int | None = Field(default=None, ge=0)
+    target_days: int = Field(default=3, ge=1)
+    alert_below_days: int = Field(default=2, ge=0)
+    reason: Literal["GATE_INACTIVE"] | None = None
+
+    @model_validator(mode="after")
+    def _availability(self) -> BufferBlock:
+        if self.available != (self.days_ahead is not None):
+            raise ValueError("days_ahead is present exactly when the metric is available")
+        if self.available == (self.reason is not None):
+            raise ValueError("an unavailable metric carries its reason; an available one does not")
+        return self
+
+
+class SloBlock(ContractModel):
+    available: bool
+    approved_count: int | None = Field(default=None, ge=0)
+    window_days: int | None = Field(default=None, ge=1)
+    required_numerator: int = Field(default=5, ge=1)
+    required_denominator: int = Field(default=4, ge=1)
+    catchup_count: int | None = Field(default=None, ge=0)
+    catchup_window_days: int = Field(default=2, ge=1)
+    reason: Literal["GATE_INACTIVE"] | None = None
+
+    @model_validator(mode="after")
+    def _availability(self) -> SloBlock:
+        values = (self.approved_count, self.window_days, self.catchup_count)
+        if self.available != all(value is not None for value in values):
+            raise ValueError("the SLO values are present exactly when the metric is available")
+        if self.available == (self.reason is not None):
+            raise ValueError("an unavailable metric carries its reason; an available one does not")
+        return self
+
+
+class SummaryDailyPayload(VersionedPayload):
+    """``summary.daily`` (the 09:00 Bangkok calendar summary): health plus both metrics,
+    each carrying its own availability."""
+
+    summary_date: str
+    evaluated_at: UtcDateTime
+    season_ids: list[UUID] = Field(min_length=1)
+    firing_id: UUID
+    link_path: str = Field(min_length=1, max_length=200)
+    health: SchedulerHealthBlock
+    buffer: BufferBlock
+    slo: SloBlock
+
+    @field_validator("summary_date")
+    @classmethod
+    def _real_date(cls, value: str) -> str:
+        return _bangkok_date(value)
+
+
+class BufferLowPayload(VersionedPayload):
+    """``buffer.low``: the approved-ahead buffer fell below the alert line."""
+
+    summary_date: str
+    evaluated_at: UtcDateTime
+    season_ids: list[UUID] = Field(min_length=1)
+    firing_id: UUID
+    link_path: str = Field(min_length=1, max_length=200)
+    days_ahead: int = Field(ge=0)
+    target_days: int = Field(default=3, ge=1)
+    alert_below_days: int = Field(default=2, ge=0)
+
+    @field_validator("summary_date")
+    @classmethod
+    def _real_date(cls, value: str) -> str:
+        return _bangkok_date(value)
+
+
+class SloBelowPayload(VersionedPayload):
+    """``slo.below``: rolling-window throughput under the 1.25/day line, cross-multiplied
+    (``required_denominator × approved_count < required_numerator × window_days`` — no
+    division anywhere; the validator asserts the event fires only when actually below)."""
+
+    summary_date: str
+    evaluated_at: UtcDateTime
+    season_ids: list[UUID] = Field(min_length=1)
+    firing_id: UUID
+    link_path: str = Field(min_length=1, max_length=200)
+    approved_count: int = Field(ge=0)
+    window_days: int = Field(ge=1)
+    required_numerator: int = Field(default=5, ge=1)
+    required_denominator: int = Field(default=4, ge=1)
+    catchup_count: int = Field(default=0, ge=0)
+    catchup_window_days: int = Field(default=2, ge=1)
+
+    @field_validator("summary_date")
+    @classmethod
+    def _real_date(cls, value: str) -> str:
+        return _bangkok_date(value)
+
+    @model_validator(mode="after")
+    def _actually_below(self) -> SloBelowPayload:
+        if (
+            self.required_denominator * self.approved_count
+            >= self.required_numerator * self.window_days
+        ):
+            raise ValueError("slo.below fires only when the cross-multiplied boundary is breached")
+        return self
+
+
+class LlmRouteProbeBlock(ContractModel):
+    readable: bool
+    read_at: UtcDateTime
+    week_bp_per_day_left: int | None = Field(default=None, ge=0)
+    error: str | None = Field(default=None, max_length=500)
+
+
+class LlmRouteEdgePayload(VersionedPayload):
+    """GD3's ops edge records ``ops.llm_route_paused`` / ``ops.llm_route_resumed``:
+    registered here, command-audit appends on the transactional event log — **never bot
+    events** (the resumed edge is never a notification)."""
+
+    route: str = Field(min_length=1, max_length=60)
+    cause: Literal["QUOTA_UNREADABLE", "PACE_WEEK"] | None = None
+    retry_at: UtcDateTime | None = None
+    probe: LlmRouteProbeBlock
+
+
+#: The A6a event registry (spec §8.4 + GD2's variant + GD3's edges + the A6b trio):
+#: event name -> payload schema. Delivery (the bot handler) consults BOT_EVENT_TYPES.
+NOTIFICATION_EVENT_SCHEMAS: dict[str, type[VersionedPayload]] = {
+    "gate.waiting": GateWaitingPayload,
+    "picks.waiting": PicksWaitingPayload,
+    "review.ready": ReviewReadyPayload,
+    "release.published": ReleasePublishedPayload,
+    "release.failed": ReleaseFailedPayload,
+    "release.partial": ReleasePartialPayload,
+    "track.wait_started": TrackWaitStartedPayload,
+    "track.blocked": TrackBlockedPayload,
+    "budget.threshold_reached": BudgetThresholdPayload,
+    "buffer.low": BufferLowPayload,
+    "slo.below": SloBelowPayload,
+    "summary.daily": SummaryDailyPayload,
+    "ops.llm_route_paused": LlmRouteEdgePayload,
+    "ops.llm_route_resumed": LlmRouteEdgePayload,
+}
+
+#: The names the Dramabox Bot handler delivers (spec §8.4's list).
+BOT_EVENT_TYPES: frozenset[str] = frozenset(
+    {
+        "gate.waiting",
+        "picks.waiting",
+        "review.ready",
+        "release.published",
+        "release.failed",
+        "release.partial",
+        "track.wait_started",
+        "track.blocked",
+        "budget.threshold_reached",
+        "buffer.low",
+        "slo.below",
+        "summary.daily",
+    }
+)
+
+#: GD3's ops edge records: registered with schemas, never notified.
+OPS_EDGE_EVENT_TYPES: frozenset[str] = frozenset({"ops.llm_route_paused", "ops.llm_route_resumed"})

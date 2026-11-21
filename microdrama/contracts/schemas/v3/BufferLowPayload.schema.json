@@ -1,0 +1,71 @@
+{
+  "$id": "urn:microdrama:contracts:2.18.0:BufferLowPayload",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "``buffer.low``: the approved-ahead buffer fell below the alert line.",
+  "properties": {
+    "alert_below_days": {
+      "default": 2,
+      "minimum": 0,
+      "title": "Alert Below Days",
+      "type": "integer"
+    },
+    "days_ahead": {
+      "minimum": 0,
+      "title": "Days Ahead",
+      "type": "integer"
+    },
+    "evaluated_at": {
+      "format": "date-time",
+      "title": "Evaluated At",
+      "type": "string"
+    },
+    "firing_id": {
+      "format": "uuid",
+      "title": "Firing Id",
+      "type": "string"
+    },
+    "link_path": {
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Link Path",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "description": "Unsupported/stale versions are rejected",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "season_ids": {
+      "items": {
+        "format": "uuid",
+        "type": "string"
+      },
+      "minItems": 1,
+      "title": "Season Ids",
+      "type": "array"
+    },
+    "summary_date": {
+      "title": "Summary Date",
+      "type": "string"
+    },
+    "target_days": {
+      "default": 3,
+      "minimum": 1,
+      "title": "Target Days",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "summary_date",
+    "evaluated_at",
+    "season_ids",
+    "firing_id",
+    "link_path",
+    "days_ahead"
+  ],
+  "title": "BufferLowPayload",
+  "type": "object"
+}

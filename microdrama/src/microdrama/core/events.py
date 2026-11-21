@@ -14,9 +14,9 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
-from typing import Any
+from typing import Any, Protocol
 from uuid import UUID
 
 from pydantic import ValidationError
@@ -172,6 +172,21 @@ def list_events(tx: Tx, aggregate_id: UUID) -> list[DomainEvent]:
 _DISPATCH_LOCK_KEY = 0x6D645F6F7574  # "md_out"
 
 
+class OutboxHandler(Protocol):
+    """A fan-out consumer called inside the dispatch transaction (A6a §8.1).
+
+    ``handle`` receives the caller's transaction — it never opens its own inside the
+    dispatch transaction, so its effects commit or roll back with the dispatch.
+    ``consumer_name`` is unique per dispatcher (duplicates are refused at
+    registration). Idempotence comes from ``consume_once`` and the handler's own
+    unique constraints: the dispatcher is at-least-once by contract.
+    """
+
+    consumer_name: str
+
+    def handle(self, tx: Tx, event: DomainEvent) -> None: ...
+
+
 class OutboxDispatcher:
     """Publishes undispatched events in global order; records each dispatch.
 
@@ -184,6 +199,14 @@ class OutboxDispatcher:
     Each event is re-checked after its turn comes up. If ``publish`` raises, the events already
     published in the batch are committed and the error is re-raised; the failing event stays pending
     and is retried on the next call.
+
+    A6a fan-out (spec §8.1): registered handlers are called per event inside the same
+    dispatch transaction, after ``publish`` and before the ``event_dispatches`` row —
+    so a failing handler keeps the event pending exactly like a failing publish.
+    With N handlers, an earlier handler's effect for the failing event may commit
+    with the earlier progress; on re-dispatch it must be idempotent. The handler
+    list is fixed at composition: registering after the freeze raises, and events
+    dispatched before a handler was registered are never sent to it (no backfill).
     """
 
     def __init__(
@@ -192,16 +215,44 @@ class OutboxDispatcher:
         *,
         transport: str,
         publish: Callable[[DomainEvent], None],
+        handlers: Sequence[OutboxHandler] = (),
     ) -> None:
         if not transport:
             raise SchemaInvalid("dispatcher transport name is required")
         self._db = db
         self._transport = transport
         self._publish = publish
+        self._handlers: list[OutboxHandler] = []
+        self._frozen = False
+        for handler in handlers:
+            self.register_handler(handler)
+        if handlers:
+            self._frozen = True
+
+    def register_handler(self, handler: OutboxHandler) -> None:
+        """Add one fan-out handler; only before the list is frozen."""
+        if self._frozen:
+            raise Conflict(
+                "outbox handler list is frozen at composition; "
+                f"{handler.consumer_name!r} cannot register now"
+            )
+        if any(existing.consumer_name == handler.consumer_name for existing in self._handlers):
+            raise Conflict(
+                f"consumer {handler.consumer_name!r} is already registered on this dispatcher"
+            )
+        self._handlers.append(handler)
+
+    def freeze(self) -> None:
+        """Fix the handler list (what a composition calls once it wired everything)."""
+        self._frozen = True
+
+    def registered_consumers(self) -> tuple[str, ...]:
+        return tuple(handler.consumer_name for handler in self._handlers)
 
     def dispatch_pending(self, limit: int = 100) -> int:
         if limit < 1:
             raise SchemaInvalid("limit must be at least 1")
+        self._frozen = True  # no handler may join after the first dispatch (no backfill)
         dispatched = 0
         failure: BaseException | None = None
         with self._db.transaction() as tx:
@@ -219,8 +270,11 @@ class OutboxDispatcher:
                 )
                 if already is not None:
                     continue
+                event = _event_from_row(row)
                 try:
-                    self._publish(_event_from_row(row))
+                    self._publish(event)
+                    for handler in self._handlers:
+                        handler.handle(tx, event)
                 except Exception as exc:  # re-raised after committing earlier progress
                     failure = exc
                     break
@@ -252,6 +306,7 @@ def consume_once(tx: Tx, consumer: str, event_id: UUID) -> bool:
 
 __all__ = [
     "OutboxDispatcher",
+    "OutboxHandler",
     "append_event",
     "consume_once",
     "list_events",

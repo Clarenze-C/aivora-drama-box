@@ -1,0 +1,69 @@
+{
+  "$id": "urn:microdrama:contracts:2.18.0:BudgetThresholdPayload",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "``budget.threshold_reached`` (integer ``threshold_pct``, scope, revision;\ndeduped per crossing — the emitter's unique-event-identity duty).",
+  "properties": {
+    "cap_micro_usd": {
+      "minimum": 0,
+      "title": "Cap Micro Usd",
+      "type": "integer"
+    },
+    "committed_micro_usd": {
+      "minimum": 0,
+      "title": "Committed Micro Usd",
+      "type": "integer"
+    },
+    "crossed_at": {
+      "format": "date-time",
+      "title": "Crossed At",
+      "type": "string"
+    },
+    "episode_id": {
+      "anyOf": [
+        {
+          "format": "uuid",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Episode Id"
+    },
+    "revision": {
+      "minimum": 0,
+      "title": "Revision",
+      "type": "integer"
+    },
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "description": "Unsupported/stale versions are rejected",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "season_id": {
+      "format": "uuid",
+      "title": "Season Id",
+      "type": "string"
+    },
+    "threshold_pct": {
+      "maximum": 100,
+      "minimum": 1,
+      "title": "Threshold Pct",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "threshold_pct",
+    "season_id",
+    "revision",
+    "committed_micro_usd",
+    "cap_micro_usd",
+    "crossed_at"
+  ],
+  "title": "BudgetThresholdPayload",
+  "type": "object"
+}

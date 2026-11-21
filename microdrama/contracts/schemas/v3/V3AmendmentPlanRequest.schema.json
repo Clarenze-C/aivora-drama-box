@@ -41,7 +41,7 @@
       "type": "string"
     }
   },
-  "$id": "urn:microdrama:contracts:2.17.0:V3AmendmentPlanRequest",
+  "$id": "urn:microdrama:contracts:2.18.0:V3AmendmentPlanRequest",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "properties": {

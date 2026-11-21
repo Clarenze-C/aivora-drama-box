@@ -122,6 +122,21 @@ V3_CORE_PAYLOADS: dict[str, type[BaseModel]] = {
     "V3AmendmentConfirmCommand": v3_contracts.V3AmendmentConfirmCommand,
     "AmendmentImpact": v3_contracts.AmendmentImpact,
     "AmendmentAppliedPayload": v3_contracts.AmendmentAppliedPayload,
+    # A6a §8.4 (one payload per registered notification event name; GD3's two ops
+    # edge records share LlmRouteEdgePayload)
+    "GateWaitingPayload": v3_contracts.GateWaitingPayload,
+    "PicksWaitingPayload": v3_contracts.PicksWaitingPayload,
+    "ReviewReadyPayload": v3_contracts.ReviewReadyPayload,
+    "ReleasePublishedPayload": v3_contracts.ReleasePublishedPayload,
+    "ReleaseFailedPayload": v3_contracts.ReleaseFailedPayload,
+    "ReleasePartialPayload": v3_contracts.ReleasePartialPayload,
+    "TrackWaitStartedPayload": v3_contracts.TrackWaitStartedPayload,
+    "TrackBlockedPayload": v3_contracts.TrackBlockedPayload,
+    "BudgetThresholdPayload": v3_contracts.BudgetThresholdPayload,
+    "BufferLowPayload": v3_contracts.BufferLowPayload,
+    "SloBelowPayload": v3_contracts.SloBelowPayload,
+    "SummaryDailyPayload": v3_contracts.SummaryDailyPayload,
+    "LlmRouteEdgePayload": v3_contracts.LlmRouteEdgePayload,
 }
 CORE_PAYLOADS.update(V3_CORE_PAYLOADS)
 ALL_MODELS: dict[str, type[BaseModel]] = {**CORE_PAYLOADS, **SUPPORTING_PAYLOADS}

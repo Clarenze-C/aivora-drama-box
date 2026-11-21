@@ -213,7 +213,7 @@
       "type": "string"
     }
   },
-  "$id": "urn:microdrama:contracts:2.17.0:AmendmentImpact",
+  "$id": "urn:microdrama:contracts:2.18.0:AmendmentImpact",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "description": "The plan response: exactly the fields ``impact_sha256`` covers (§3.4), the\nhash itself, and the scope identities for display.",

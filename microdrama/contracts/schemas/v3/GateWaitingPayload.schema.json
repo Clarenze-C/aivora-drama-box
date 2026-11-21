@@ -1,0 +1,87 @@
+{
+  "$defs": {
+    "GateType": {
+      "enum": [
+        "SEASON_CONCEPT",
+        "EPISODE_FINAL",
+        "STORY_LOCK",
+        "CAST_LOCK",
+        "TEASER_FINAL",
+        "LAUNCH"
+      ],
+      "title": "GateType",
+      "type": "string"
+    }
+  },
+  "$id": "urn:microdrama:contracts:2.18.0:GateWaitingPayload",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "``gate.waiting``: a gate activation is open and waiting for a human decision.",
+  "properties": {
+    "activation_id": {
+      "format": "uuid",
+      "title": "Activation Id",
+      "type": "string"
+    },
+    "episode_id": {
+      "anyOf": [
+        {
+          "format": "uuid",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Episode Id"
+    },
+    "extension_id": {
+      "anyOf": [
+        {
+          "format": "uuid",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Extension Id"
+    },
+    "gate": {
+      "$ref": "#/$defs/GateType"
+    },
+    "opened_at": {
+      "format": "date-time",
+      "title": "Opened At",
+      "type": "string"
+    },
+    "revision": {
+      "minimum": 0,
+      "title": "Revision",
+      "type": "integer"
+    },
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "description": "Unsupported/stale versions are rejected",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "season_id": {
+      "format": "uuid",
+      "title": "Season Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "season_id",
+    "gate",
+    "activation_id",
+    "opened_at",
+    "revision"
+  ],
+  "title": "GateWaitingPayload",
+  "type": "object"
+}

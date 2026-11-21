@@ -1,0 +1,242 @@
+{
+  "$defs": {
+    "BufferBlock": {
+      "additionalProperties": false,
+      "properties": {
+        "alert_below_days": {
+          "default": 2,
+          "minimum": 0,
+          "title": "Alert Below Days",
+          "type": "integer"
+        },
+        "available": {
+          "title": "Available",
+          "type": "boolean"
+        },
+        "days_ahead": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Days Ahead"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "const": "GATE_INACTIVE",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
+        },
+        "target_days": {
+          "default": 3,
+          "minimum": 1,
+          "title": "Target Days",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "available"
+      ],
+      "title": "BufferBlock",
+      "type": "object"
+    },
+    "SchedulerHealthBlock": {
+      "additionalProperties": false,
+      "properties": {
+        "errors_24h": {
+          "minimum": 0,
+          "title": "Errors 24H",
+          "type": "integer"
+        },
+        "healthy": {
+          "title": "Healthy",
+          "type": "boolean"
+        },
+        "interval_s": {
+          "minimum": 1,
+          "title": "Interval S",
+          "type": "integer"
+        },
+        "last_success_age_s": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Last Success Age S"
+        }
+      },
+      "required": [
+        "interval_s",
+        "healthy",
+        "errors_24h"
+      ],
+      "title": "SchedulerHealthBlock",
+      "type": "object"
+    },
+    "SloBlock": {
+      "additionalProperties": false,
+      "properties": {
+        "approved_count": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Approved Count"
+        },
+        "available": {
+          "title": "Available",
+          "type": "boolean"
+        },
+        "catchup_count": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Catchup Count"
+        },
+        "catchup_window_days": {
+          "default": 2,
+          "minimum": 1,
+          "title": "Catchup Window Days",
+          "type": "integer"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "const": "GATE_INACTIVE",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
+        },
+        "required_denominator": {
+          "default": 4,
+          "minimum": 1,
+          "title": "Required Denominator",
+          "type": "integer"
+        },
+        "required_numerator": {
+          "default": 5,
+          "minimum": 1,
+          "title": "Required Numerator",
+          "type": "integer"
+        },
+        "window_days": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Window Days"
+        }
+      },
+      "required": [
+        "available"
+      ],
+      "title": "SloBlock",
+      "type": "object"
+    }
+  },
+  "$id": "urn:microdrama:contracts:2.18.0:SummaryDailyPayload",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "``summary.daily`` (the 09:00 Bangkok calendar summary): health plus both metrics,\neach carrying its own availability.",
+  "properties": {
+    "buffer": {
+      "$ref": "#/$defs/BufferBlock"
+    },
+    "evaluated_at": {
+      "format": "date-time",
+      "title": "Evaluated At",
+      "type": "string"
+    },
+    "firing_id": {
+      "format": "uuid",
+      "title": "Firing Id",
+      "type": "string"
+    },
+    "health": {
+      "$ref": "#/$defs/SchedulerHealthBlock"
+    },
+    "link_path": {
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Link Path",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "description": "Unsupported/stale versions are rejected",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "season_ids": {
+      "items": {
+        "format": "uuid",
+        "type": "string"
+      },
+      "minItems": 1,
+      "title": "Season Ids",
+      "type": "array"
+    },
+    "slo": {
+      "$ref": "#/$defs/SloBlock"
+    },
+    "summary_date": {
+      "title": "Summary Date",
+      "type": "string"
+    }
+  },
+  "required": [
+    "summary_date",
+    "evaluated_at",
+    "season_ids",
+    "firing_id",
+    "link_path",
+    "health",
+    "buffer",
+    "slo"
+  ],
+  "title": "SummaryDailyPayload",
+  "type": "object"
+}
