@@ -1,5 +1,5 @@
 {
-  "$id": "urn:microdrama:contracts:2.18.0:TrackBlockedPayload",
+  "$id": "urn:microdrama:contracts:2.19.0:TrackBlockedPayload",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "description": "``track.blocked``: the scope's track is blocked (overrun, reconcile, fence…).",

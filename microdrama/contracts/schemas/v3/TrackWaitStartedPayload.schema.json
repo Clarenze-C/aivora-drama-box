@@ -1,5 +1,5 @@
 {
-  "$id": "urn:microdrama:contracts:2.18.0:TrackWaitStartedPayload",
+  "$id": "urn:microdrama:contracts:2.19.0:TrackWaitStartedPayload",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "description": "``track.wait_started`` — one name, two closed shapes (GD2).\n\nPer-job (A's own shape): ``season_id`` + ``track`` required, cause in the runtime\n``DeferReason`` vocabulary, no ``edges``. Scope-level jobless variant (GD2):\n``scope='route:dramabox-llm'``, cause ``QUOTA_UNREADABLE``/``PACE_WEEK``, optional\n``retry_at``, ``edges='rising'`` and no season/episode/track/job at all — exactly\none event per route pause episode (the emitter's duty).",

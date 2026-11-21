@@ -176,7 +176,7 @@
       "type": "object"
     }
   },
-  "$id": "urn:microdrama:contracts:2.18.0:SummaryDailyPayload",
+  "$id": "urn:microdrama:contracts:2.19.0:SummaryDailyPayload",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "description": "``summary.daily`` (the 09:00 Bangkok calendar summary): health plus both metrics,\neach carrying its own availability.",

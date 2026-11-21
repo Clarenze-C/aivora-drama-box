@@ -47,7 +47,7 @@
       "type": "object"
     }
   },
-  "$id": "urn:microdrama:contracts:2.18.0:LlmRouteEdgePayload",
+  "$id": "urn:microdrama:contracts:2.19.0:LlmRouteEdgePayload",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "description": "GD3's ops edge records ``ops.llm_route_paused`` / ``ops.llm_route_resumed``:\nregistered here, command-audit appends on the transactional event log — **never bot\nevents** (the resumed edge is never a notification).",

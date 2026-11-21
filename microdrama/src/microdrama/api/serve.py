@@ -94,6 +94,40 @@ def _serve(settings: Settings, dsn: str) -> int:
     return 0
 
 
+def _serve_production(settings: Settings, dsn: str) -> int:
+    """A6c (spec §9.2.1): the production composition beside staging — role
+    dependencies fail closed with the list, the world refuses unqualified
+    providers, and the shell app serves from the durable services only."""
+    import uvicorn
+
+    from microdrama.api.app import create_app
+    from microdrama.pipeline.production import (
+        ProductionStartupRefused,
+        build_production_world,
+        fail_closed,
+        prepare_production_role,
+        production_components,
+    )
+
+    role = "serve"
+    db = prepare_production_role(
+        dsn, settings, role=role, skip_migrate=os.environ.get("MICRODRAMA_SKIP_MIGRATE") == "1"
+    )
+    try:
+        try:
+            world = build_production_world(settings, db)
+        except ProductionStartupRefused as refused:
+            fail_closed(role, refused.pieces)
+        app = create_app(production_components(world))
+        host = os.environ.get("MICRODRAMA_HOST", "127.0.0.1")
+        port = int(os.environ.get("MICRODRAMA_PORT", "8000"))
+        print(f"[serve] production owner app on {host}:{port}", flush=True)
+        uvicorn.run(app, host=host, port=port, log_level="info", access_log=False)
+    finally:
+        db.close()
+    return 0
+
+
 def _open_secret_file(target: Path) -> int:
     """Create (and reserve) the secret file at 0o600 from the first instant.
 
@@ -178,6 +212,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--username")
     parser.add_argument("--write-password-to")
+    parser.add_argument(
+        "--composition",
+        default="offline",
+        choices=["offline", "production"],
+        help="offline (default; the staging OFFLINE_MOCK composition) | production (A6c)",
+    )
     args = parser.parse_args(argv)
 
     if args.command == "health":
@@ -188,6 +228,16 @@ def main(argv: list[str] | None = None) -> int:
         print("MICRODRAMA_DATABASE_URL is required", file=sys.stderr)
         return 2
     settings = Settings.from_env()
+    if args.composition == "production":
+        # spec §9.2.1: selection on the serve role; the production path has its
+        # own fail-closed checks and never touches the staging guard
+        if args.command != "serve":
+            print(
+                f"--composition production serves the serve command only (got {args.command!r})",
+                file=sys.stderr,
+            )
+            return 2
+        return _serve_production(settings, dsn)
     _staging_guard(settings)
     if args.command == "create-owner":
         if not args.username:

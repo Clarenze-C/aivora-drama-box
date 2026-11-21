@@ -16,7 +16,7 @@ import pytest
 
 from microdrama.config import Settings
 from microdrama.contracts.enums import ExecutionMode
-from microdrama.contracts.errors import EffectDenied, NotAvailable
+from microdrama.contracts.errors import EffectDenied
 from microdrama.contracts.examples import (
     buffer_low_payload,
     gate_waiting_payload,
@@ -374,7 +374,10 @@ def test_the_default_composition_is_the_fake_transport(db) -> None:
     settings = Settings()
     sender = build_sender(db, settings)
     assert isinstance(sender._transport, FakeTelegramTransport)
-    with pytest.raises(NotAvailable, match="A6c"):
-        build_sender(db, settings, composition="production")
+    # A6c wired the production arm: under offline Settings nothing is enabled,
+    # so the arm composes the same fake transport (the live transport needs a
+    # current qualification — proven in test_production_composition.py)
+    production = build_sender(db, settings, composition="production")
+    assert isinstance(production._transport, FakeTelegramTransport)
     with pytest.raises(SystemExit, match="unknown composition"):
         build_sender(db, settings, composition="staging")

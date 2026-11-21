@@ -1,5 +1,5 @@
 {
-  "$id": "urn:microdrama:contracts:2.18.0:BudgetThresholdPayload",
+  "$id": "urn:microdrama:contracts:2.19.0:BudgetThresholdPayload",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "description": "``budget.threshold_reached`` (integer ``threshold_pct``, scope, revision;\ndeduped per crossing — the emitter's unique-event-identity duty).",

@@ -27,6 +27,37 @@ def test_worker_refuses_non_offline_modes(monkeypatch, tmp_path):
     assert worker.main([]) == 2
 
 
+# --- A6c: the --composition flag's parsing and defaults -------------------------------------
+
+
+def test_worker_composition_flag_defaults_to_offline_and_refuses_unknown_values(
+    monkeypatch, tmp_path
+):
+    """A6c (spec §9.2.1): the default composition is offline (today's staging
+    path); an unknown value is a usage error before anything runs."""
+    from microdrama.api import worker
+
+    monkeypatch.delenv("MICRODRAMA_DATABASE_URL", raising=False)
+    monkeypatch.setenv("MICRODRAMA_OBJECT_STORE_ROOT", str(tmp_path))
+    # no flag: the DSN check fires exactly as before (the offline path)
+    assert worker.main(["--once"]) == 2
+    with pytest.raises(SystemExit) as caught:
+        worker.main(["--composition", "staging", "--once"])
+    assert caught.value.code == 2
+
+
+def test_serve_composition_flag_defaults_to_offline_and_refuses_unknown_values(
+    monkeypatch, tmp_path
+):
+    from microdrama.api import serve
+
+    monkeypatch.setenv("MICRODRAMA_DATABASE_URL", "postgresql://x/y")
+    monkeypatch.setenv("MICRODRAMA_OBJECT_STORE_ROOT", str(tmp_path))
+    with pytest.raises(SystemExit) as caught:
+        serve.main(["--composition", "nope", "serve"])
+    assert caught.value.code == 2
+
+
 def test_worker_requires_dsn(monkeypatch, tmp_path):
     from microdrama.api import worker
 

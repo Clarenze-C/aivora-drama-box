@@ -1,5 +1,5 @@
 {
-  "$id": "urn:microdrama:contracts:2.18.0:TabPrimaryAction",
+  "$id": "urn:microdrama:contracts:2.19.0:TabPrimaryAction",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "description": "N18: exactly one primary action per tab. ``Next`` only navigates past a\ncompleted automatic stage and never approves; only gate buttons advance gates.",

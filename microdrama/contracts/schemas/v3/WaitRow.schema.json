@@ -1,5 +1,5 @@
 {
-  "$id": "urn:microdrama:contracts:2.18.0:WaitRow",
+  "$id": "urn:microdrama:contracts:2.19.0:WaitRow",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "description": "One track_waits row as displayed (several show together, §3).",

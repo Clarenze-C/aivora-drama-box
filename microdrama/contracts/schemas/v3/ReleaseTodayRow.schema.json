@@ -1,5 +1,5 @@
 {
-  "$id": "urn:microdrama:contracts:2.18.0:ReleaseTodayRow",
+  "$id": "urn:microdrama:contracts:2.19.0:ReleaseTodayRow",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "description": "One platform post of the season scheduled today (OQ-A1: UTC date).",

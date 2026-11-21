@@ -1,5 +1,5 @@
 {
-  "$id": "urn:microdrama:contracts:2.18.0:BudgetStateV3",
+  "$id": "urn:microdrama:contracts:2.19.0:BudgetStateV3",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "description": "Home's budget state + the season total vs budget (R-11.5) — never a sum\nacross SPEC §11's families; the Costs screen carries the full panels.",

@@ -560,7 +560,7 @@
       "type": "object"
     }
   },
-  "$id": "urn:microdrama:contracts:2.18.0:V3SeasonProgress",
+  "$id": "urn:microdrama:contracts:2.19.0:V3SeasonProgress",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "description": "``GET /ui/v3/seasons/{id}/progress.json`` — the poll payload. Plain reads\n(A4's plan precedent: no locks); the mutation fence is the staleness backstop.",

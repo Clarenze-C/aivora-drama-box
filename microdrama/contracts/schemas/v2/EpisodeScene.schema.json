@@ -205,7 +205,7 @@
       "type": "object"
     }
   },
-  "$id": "urn:microdrama:contracts:2.18.0:EpisodeScene",
+  "$id": "urn:microdrama:contracts:2.19.0:EpisodeScene",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "properties": {

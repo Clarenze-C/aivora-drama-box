@@ -17,7 +17,6 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 import pytest
 
 from microdrama.config import Settings
-from microdrama.contracts.errors import NotAvailable
 from microdrama.contracts.examples import gate_waiting_payload
 from microdrama.core.clock import SystemClock, UuidIds
 from microdrama.core.events import append_event
@@ -357,10 +356,12 @@ def test_at13_no_approval_path_and_no_ingress(db) -> None:
             path = getattr(route, "path", "")
             assert "telegram" not in path and "bot" not in path
 
-    # the production composition (the only route to a live transport) is A6c's:
-    # it fails closed today, so nothing in this build can even construct it
-    with pytest.raises(NotAvailable, match="A6c"):
-        build_sender(db, Settings(), composition="production")
+    # the production composition (the only route to a live transport) is A6c's
+    # wiring now: the arm composes the sender with the fake transport under
+    # offline settings — the live transport needs a current qualification row
+    # (proven in test_production_composition.py)
+    sender = build_sender(db, Settings(), composition="production")
+    assert sender is not None
 
 
 # --- the V1-unchanged sweep (outbox + queues) ------------------------------------------------------------

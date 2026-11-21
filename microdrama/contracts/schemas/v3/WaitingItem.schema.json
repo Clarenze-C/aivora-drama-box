@@ -13,7 +13,7 @@
       "type": "string"
     }
   },
-  "$id": "urn:microdrama:contracts:2.18.0:WaitingItem",
+  "$id": "urn:microdrama:contracts:2.19.0:WaitingItem",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "description": "One open gate activation: the Home list and the badge's shared source.",

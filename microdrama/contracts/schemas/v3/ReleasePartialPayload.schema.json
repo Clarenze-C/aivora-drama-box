@@ -1,5 +1,5 @@
 {
-  "$id": "urn:microdrama:contracts:2.18.0:ReleasePartialPayload",
+  "$id": "urn:microdrama:contracts:2.19.0:ReleasePartialPayload",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "description": "``release.partial``: some platforms published, at least one failed.",

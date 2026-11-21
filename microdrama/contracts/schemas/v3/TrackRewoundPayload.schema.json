@@ -1,5 +1,5 @@
 {
-  "$id": "urn:microdrama:contracts:2.18.0:TrackRewoundPayload",
+  "$id": "urn:microdrama:contracts:2.19.0:TrackRewoundPayload",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "description": "The ``track.rewound`` event payload (A3 §6.1): one backward edge, the fence\nvalues either side of it, and the amendment reference (semantic replay identity\nwith ``(scope, from, to, content_revision)``).",

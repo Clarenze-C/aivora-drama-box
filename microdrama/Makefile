@@ -62,6 +62,13 @@ check: contracts-check lint test-unit test-contract test-integration
 pilot:
 	$(PY) -m microdrama.pipeline.demo
 
+# The offline V3 shell pilot (A6c/A-T17): real A2 season command → STORY LOCK
+# through the real A1 decision transaction with a TEST handler → test jobs
+# drained by real workers → the A6b scheduler firing → the A6a outbox to the
+# fake transport → the A5 shell rendering. Offline/mock only (runbooks/pilot.md).
+v3-pilot:
+	$(PY) -m microdrama.pipeline.v3_pilot
+
 # Long-lived local services for manual exploration (no Docker needed).
 services-up:
 	$(PY) -m microdrama.testing.services up

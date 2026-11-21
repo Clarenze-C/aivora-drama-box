@@ -56,3 +56,34 @@ def test_episode_cap_cannot_exceed_ten_dollars() -> None:
         Settings(episode_cap_micro_usd=10_000_001)
     with pytest.raises(ValidationError):
         Settings(episode_cap_micro_usd=10.0)  # floats are never accepted for money
+
+
+# --- A6c: the production composition parameters (spec §9.2; A0 §4.1 socket) -----------------
+
+
+def test_llm_gateway_parameters_default_and_env() -> None:
+    s = Settings()
+    assert s.llm_gateway_socket == "/run/dramabox-llm/gw.sock"
+    assert s.llm_expected_policy_identity is None
+    from_env = Settings.from_env(
+        {
+            "MICRODRAMA_LLM_GATEWAY_SOCKET": "/run/other/gw.sock",
+            "MICRODRAMA_LLM_EXPECTED_POLICY_IDENTITY": "dramabox-llm@v1",
+        }
+    )
+    assert from_env.llm_gateway_socket == "/run/other/gw.sock"
+    assert from_env.llm_expected_policy_identity == "dramabox-llm@v1"
+
+
+def test_scheduler_health_interval_default_and_env() -> None:
+    """A6b OQ-2: the interval A6b injected as a parameter is carried into
+    Settings when A6c lands (default 60 s — the host timer's cadence)."""
+    assert Settings().scheduler_health_interval_s == 60
+    assert (
+        Settings.from_env(
+            {"MICRODRAMA_SCHEDULER_HEALTH_INTERVAL_S": "120"}
+        ).scheduler_health_interval_s
+        == 120
+    )
+    with pytest.raises(ValidationError):
+        Settings(scheduler_health_interval_s=0)

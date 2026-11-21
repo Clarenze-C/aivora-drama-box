@@ -133,6 +133,8 @@ EXPECTED_TABLES = {
     "scheduler_ticks",
     "scheduler_firings",
     "scheduler_effect_intents",
+    # A6c (0060)
+    "provider_qualifications",
 }
 
 
@@ -203,6 +205,7 @@ def test_v2_contract_document_migration_and_json_readback(pg_server_dsn: str) ->
         "0036",
         "0040",
         "0050",
+        "0060",
         "0070",
     ]
     with psycopg.connect(dsn) as conn:
@@ -293,6 +296,7 @@ def test_season_story_ledger_migration_preserves_existing_document(pg_server_dsn
         "0036",
         "0040",
         "0050",
+        "0060",
         "0070",
     ]
     ledger = v2_season_story_ledger()
@@ -371,6 +375,7 @@ def test_pre_0019_backup_restore_recovers_checkpoint(pg_server_dsn: str, tmp_pat
         "0036",
         "0040",
         "0050",
+        "0060",
         "0070",
     ]
     restored_dsn = _fresh_db(pg_server_dsn)
@@ -527,6 +532,7 @@ def test_a_t16_populated_0027_upgrade_to_head(pg_server_dsn: str) -> None:
             "0036",
             "0040",
             "0050",
+            "0060",
             "0070",
         ]
 
@@ -689,7 +695,17 @@ def test_a2_0032_upgrade_on_populated_v1(pg_server_dsn: str) -> None:
                 tx.fetchone("SELECT * FROM budget_accounts WHERE id = %s", (account_id,))
             )
 
-        assert migrate(dsn) == ["0032", "0033", "0034", "0035", "0036", "0040", "0050", "0070"]
+        assert migrate(dsn) == [
+            "0032",
+            "0033",
+            "0034",
+            "0035",
+            "0036",
+            "0040",
+            "0050",
+            "0060",
+            "0070",
+        ]
 
         with db.transaction(readonly=True) as tx:
             account_after = dict(
@@ -872,7 +888,7 @@ def test_a2_0033_mutex_steps_and_step_attribution(pg_server_dsn: str) -> None:
                 (charge_id, account_id, reservation_id, uuid.uuid4(), jsonb({"kind": "ACCRUAL"})),
             )
 
-        assert migrate(dsn) == ["0033", "0034", "0035", "0036", "0040", "0050", "0070"]
+        assert migrate(dsn) == ["0033", "0034", "0035", "0036", "0040", "0050", "0060", "0070"]
 
         with db.transaction(readonly=True) as tx:
             assert (
@@ -1072,7 +1088,7 @@ def test_a2_0034_cap_amendments_and_runtime_role(pg_server_dsn: str, runtime_log
                 (account_id, season_id, episode_id),
             )
 
-        assert migrate(dsn) == ["0034", "0035", "0036", "0040", "0050", "0070"]
+        assert migrate(dsn) == ["0034", "0035", "0036", "0040", "0050", "0060", "0070"]
 
         with db.transaction(readonly=True) as tx:
             assert all(state == "APPLIED" for _, _, state in status(dsn))
@@ -1249,7 +1265,7 @@ def test_a3_0035_fence_input_and_stale_artifacts_upgrade(pg_server_dsn: str) -> 
         with db.transaction(readonly=True) as tx:
             jobs_before = [dict(r) for r in tx.fetchall("SELECT * FROM jobs ORDER BY id")]
 
-        assert migrate(dsn) == ["0035", "0036", "0040", "0050", "0070"]
+        assert migrate(dsn) == ["0035", "0036", "0040", "0050", "0060", "0070"]
 
         with db.transaction(readonly=True) as tx:
             jobs_after = [dict(r) for r in tx.fetchall("SELECT * FROM jobs ORDER BY id")]
@@ -1508,7 +1524,7 @@ def test_a4_0036_amendments_and_supersessions_upgrade(pg_server_dsn: str) -> Non
                 for t in ("seasons", "episodes", "approval_events", "jobs")
             }
 
-        assert migrate(dsn) == ["0036", "0040", "0050", "0070"]
+        assert migrate(dsn) == ["0036", "0040", "0050", "0060", "0070"]
 
         with db.transaction(readonly=True) as tx:
             after = {
@@ -1665,7 +1681,7 @@ def test_a6a_0040_notifications_upgrade(pg_server_dsn: str) -> None:
         with db.transaction(readonly=True) as tx:
             before = [dict(r) for r in tx.fetchall("SELECT * FROM domain_events ORDER BY 1")]
 
-        assert migrate(dsn) == ["0040", "0050", "0070"]
+        assert migrate(dsn) == ["0040", "0050", "0060", "0070"]
 
         with db.transaction(readonly=True) as tx:
             after = [dict(r) for r in tx.fetchall("SELECT * FROM domain_events ORDER BY 1")]
@@ -1794,7 +1810,7 @@ def test_a6b_0050_scheduler_tables_upgrade(pg_server_dsn: str) -> None:
                 for t in ("seasons", "episodes", "approval_events", "jobs")
             }
 
-    assert migrate(dsn) == ["0040", "0050", "0070"]
+    assert migrate(dsn) == ["0040", "0050", "0060", "0070"]
 
     with Database(dsn) as db:
         with db.transaction(readonly=True) as tx:
@@ -1959,3 +1975,150 @@ def test_a6b_0050_scheduler_tables_upgrade(pg_server_dsn: str) -> None:
         assert indexed == 1
 
     assert EXPECTED_TABLES <= _tables(dsn)
+
+
+def test_a6c_0060_provider_qualifications_upgrade(pg_server_dsn: str) -> None:
+    """A-T16 (A6c part): 0060 applies on a populated V1 database (A1 pattern).
+
+    V1 seasons/episodes/approvals/jobs are seeded at the V1 acceptance point on a
+    0050 database; migrating to head applies only 0060; every pre-existing row of
+    every pre-existing table survives compared (schema_migrations excepted — it
+    gains the 0060 row); the applied 0001-0050 checksums are unchanged; the
+    qualification table lands empty with the full M/0017 guard set (identity
+    immutability on every column, DELETE/TRUNCATE refused, the integer-numbers
+    trigger installed — the table has no numeric/jsonb column, so the guard is
+    vacuously satisfied and the test proves its installation), the CHECK matrix
+    holds (provider/hash shapes, evidence length, expires > qualified), and two
+    rows for one identity coexist (supersession by insertion, never by update).
+    """
+    from microdrama.testing.seed import (
+        seed_episode,
+        seed_gate1_approval,
+        seed_job,
+        seed_owner,
+        seed_season,
+    )
+
+    dsn = _fresh_db(pg_server_dsn)
+    assert migrate(dsn, target="0050")[-1] == "0050"
+    with Database(dsn) as db:
+        with db.transaction() as tx:
+            owner = seed_owner(tx)
+            # SEASON_APPROVED seeds its own Gate 1 approval (the V1 acceptance
+            # point); a second, unapproved season carries a distinct approval row.
+            season_id = seed_season(tx, owner_id=owner, state="SEASON_APPROVED")
+            seed_episode(tx, season_id, state="AWAITING_FINAL_REVIEW")
+            second = seed_season(tx, owner_id=owner, state="PROPOSED")
+            seed_gate1_approval(tx, second, "a" * 64, owner_id=owner)
+            seed_job(tx, semantic_key="a6c-mig-job")
+        with db.transaction(readonly=True) as tx:
+            before_tables = {
+                r["table_name"]
+                for r in tx.fetchall(
+                    "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'"
+                )
+            }
+            before_rows = {
+                t: [dict(r) for r in tx.fetchall(f"SELECT * FROM {t} ORDER BY 1")]  # noqa: S608
+                for t in sorted(before_tables - {"schema_migrations"})
+            }
+            before_checksums = {
+                r["version"]: r["checksum"]
+                for r in tx.fetchall("SELECT version, checksum FROM schema_migrations")
+            }
+
+    assert migrate(dsn) == ["0060"]
+
+    with Database(dsn) as db:
+        with db.transaction(readonly=True) as tx:
+            for table, rows in before_rows.items():
+                after = [dict(r) for r in tx.fetchall(f"SELECT * FROM {table} ORDER BY 1")]  # noqa: S608
+                assert after == rows, f"{table} changed across the 0060 upgrade"
+            after_checksums = {
+                r["version"]: r["checksum"]
+                for r in tx.fetchall("SELECT version, checksum FROM schema_migrations")
+            }
+            assert {v: c for v, c in after_checksums.items() if v != "0060"} == before_checksums
+            assert tx.fetchval("SELECT count(*) FROM provider_qualifications") == 0
+        assert all(state == "APPLIED" for _, _, state in status(dsn))
+        assert EXPECTED_TABLES <= _tables(dsn)
+
+    with psycopg.connect(dsn) as conn:
+
+        def insert_qual(
+            *,
+            provider: str = "llm-gateway",
+            h: str = "b" * 64,
+            qualified: str = "now() - interval '1 hour'",
+            expires: str = "now() + interval '30 days'",
+            evidence: str = "A0-LIVE-REPORT.md",
+        ) -> None:
+            conn.execute(
+                "INSERT INTO provider_qualifications (id, provider, configuration_hash, "
+                "evidence_ref, qualified_at, expires_at) "
+                f"VALUES (%s, %s, %s, %s, {qualified}, {expires})",
+                (uuid.uuid4(), provider, h, evidence),
+            )
+
+        # two rows for one identity coexist: supersession by insertion (A6c note §5)
+        insert_qual(qualified="now() - interval '2 days'", expires="now() + interval '5 days'")
+        insert_qual(qualified="now() - interval '1 hour'", expires="now() + interval '30 days'")
+        # a second provider identity
+        insert_qual(provider="telegram", h="c" * 64)
+
+        # --- CHECK matrix ----------------------------------------------------------------
+        with pytest.raises(psycopg.errors.CheckViolation):
+            with conn.transaction():
+                insert_qual(provider="Llm-Gateway")  # provider grammar is lowercase
+        with pytest.raises(psycopg.errors.CheckViolation):
+            with conn.transaction():
+                insert_qual(h="zz")  # configuration hash must be 64 lowercase hex
+        with pytest.raises(psycopg.errors.CheckViolation):
+            with conn.transaction():
+                insert_qual(evidence="")  # evidence ref is non-empty, bounded
+        with pytest.raises(psycopg.errors.CheckViolation):
+            with conn.transaction():
+                insert_qual(
+                    qualified="now() - interval '1 hour'", expires="now() - interval '2 hours'"
+                )  # expiry must be after qualification
+
+        # --- guards: identity immutability, append-only, TRUNCATE, trigger installation ---
+        with pytest.raises(psycopg.Error):
+            with conn.transaction():
+                conn.execute("UPDATE provider_qualifications SET provider = 'telegram'")
+        with pytest.raises(psycopg.Error):
+            with conn.transaction():
+                conn.execute(
+                    "UPDATE provider_qualifications SET configuration_hash = %s", ("d" * 64,)
+                )
+        with pytest.raises(psycopg.Error):
+            with conn.transaction():
+                conn.execute("UPDATE provider_qualifications SET evidence_ref = 'other.md'")
+        with pytest.raises(psycopg.Error):
+            with conn.transaction():
+                conn.execute(
+                    "UPDATE provider_qualifications SET expires_at = now() + interval '1 year'"
+                )
+        with pytest.raises(psycopg.Error):
+            with conn.transaction():
+                conn.execute("DELETE FROM provider_qualifications")
+        with pytest.raises(psycopg.Error):
+            with conn.transaction():
+                conn.execute("TRUNCATE provider_qualifications")
+        installed = {
+            r[0]
+            for r in conn.execute(
+                "SELECT tgname FROM pg_trigger WHERE tgrelid = 'provider_qualifications'::regclass "
+                "AND NOT tgisinternal"
+            ).fetchall()
+        }
+        assert installed == {
+            "provider_qualifications_identity_immutable",
+            "provider_qualifications_no_delete",
+            "provider_qualifications_no_truncate",
+            "provider_qualifications_integer_numbers",
+        }
+        indexed = conn.execute(
+            "SELECT count(*) FROM pg_indexes WHERE indexname = 'provider_qualifications_identity'"
+        ).fetchone()[0]
+        assert indexed == 1

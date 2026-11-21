@@ -108,7 +108,7 @@
       "type": "string"
     }
   },
-  "$id": "urn:microdrama:contracts:2.18.0:TabVector",
+  "$id": "urn:microdrama:contracts:2.19.0:TabVector",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "properties": {
