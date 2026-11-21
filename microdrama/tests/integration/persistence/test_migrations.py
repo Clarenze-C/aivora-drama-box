@@ -1999,8 +1999,7 @@ def test_a6c_0060_provider_qualifications_upgrade(pg_server_dsn: str) -> None:
             before_tables = {
                 r["table_name"]
                 for r in tx.fetchall(
-                    "SELECT table_name FROM information_schema.tables "
-                    "WHERE table_schema = 'public'"
+                    "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'"
                 )
             }
             before_rows = {
@@ -2030,10 +2029,14 @@ def test_a6c_0060_provider_qualifications_upgrade(pg_server_dsn: str) -> None:
 
     with psycopg.connect(dsn) as conn:
 
-        def insert_qual(*, provider: str = "llm-gateway", h: str = "b" * 64,
-                        qualified: str = "now() - interval '1 hour'",
-                        expires: str = "now() + interval '30 days'",
-                        evidence: str = "A0-LIVE-REPORT.md") -> None:
+        def insert_qual(
+            *,
+            provider: str = "llm-gateway",
+            h: str = "b" * 64,
+            qualified: str = "now() - interval '1 hour'",
+            expires: str = "now() + interval '30 days'",
+            evidence: str = "A0-LIVE-REPORT.md",
+        ) -> None:
             conn.execute(
                 "INSERT INTO provider_qualifications (id, provider, configuration_hash, "
                 "evidence_ref, qualified_at, expires_at) "
@@ -2060,7 +2063,7 @@ def test_a6c_0060_provider_qualifications_upgrade(pg_server_dsn: str) -> None:
         with pytest.raises(psycopg.errors.CheckViolation):
             with conn.transaction():
                 insert_qual(
-                    qualified="now() - interval '2 hours'", expires="now() - interval '1 hour'"
+                    qualified="now() - interval '1 hour'", expires="now() - interval '2 hours'"
                 )  # expiry must be after qualification
 
         # --- guards: identity immutability, append-only, TRUNCATE, trigger installation ---
@@ -2069,13 +2072,17 @@ def test_a6c_0060_provider_qualifications_upgrade(pg_server_dsn: str) -> None:
                 conn.execute("UPDATE provider_qualifications SET provider = 'telegram'")
         with pytest.raises(psycopg.Error):
             with conn.transaction():
-                conn.execute("UPDATE provider_qualifications SET configuration_hash = %s", ("d" * 64,))
+                conn.execute(
+                    "UPDATE provider_qualifications SET configuration_hash = %s", ("d" * 64,)
+                )
         with pytest.raises(psycopg.Error):
             with conn.transaction():
                 conn.execute("UPDATE provider_qualifications SET evidence_ref = 'other.md'")
         with pytest.raises(psycopg.Error):
             with conn.transaction():
-                conn.execute("UPDATE provider_qualifications SET expires_at = now() + interval '1 year'")
+                conn.execute(
+                    "UPDATE provider_qualifications SET expires_at = now() + interval '1 year'"
+                )
         with pytest.raises(psycopg.Error):
             with conn.transaction():
                 conn.execute("DELETE FROM provider_qualifications")
@@ -2099,4 +2106,3 @@ def test_a6c_0060_provider_qualifications_upgrade(pg_server_dsn: str) -> None:
             "SELECT count(*) FROM pg_indexes WHERE indexname = 'provider_qualifications_identity'"
         ).fetchone()[0]
         assert indexed == 1
-
