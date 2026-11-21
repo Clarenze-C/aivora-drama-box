@@ -10,7 +10,6 @@ reaches nothing, and the no-approval-path proof includes that absence.
 
 from __future__ import annotations
 
-import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import NAMESPACE_URL, uuid4, uuid5
@@ -160,33 +159,54 @@ def test_at13_crash_after_send_before_outcome_persistence(db) -> None:
 # --- clause 3: concurrent senders ------------------------------------------------------------------
 
 
-def test_at13_concurrent_senders(db, db_dsn) -> None:
+def test_at13_concurrent_senders(db, db_dsn, tmp_path) -> None:
+    """C11 (#476e): the A6a brief's concurrent-sender proof runs TWO REAL
+    PROCESSES — two ``python -m microdrama.notifications`` senders looping
+    against the shared database (claim/send), not threads over one in-memory
+    transport. The durable rows are the proof: exactly one CLAIMED attempt, one
+    DELIVERED, and both processes were alive together when the intent resolved
+    (each loops until SIGTERM, so the claim race is real whenever it fires)."""
+    import os
+    import subprocess
+    import sys
+    import time
+    from pathlib import Path
+
     event_id = emit(db, activation="c3")
     deliver_intent(db, event_id)
-    shared = FakeTelegramTransport([delivered(9)])
-    from microdrama.persistence.db import Database
-
-    other_db = Database(db_dsn, min_size=1, max_size=4).open()
+    src_root = str(Path(__file__).resolve().parents[3] / "src")
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "PYTHONPATH": src_root,
+        "MICRODRAMA_DATABASE_URL": db_dsn,
+        "MICRODRAMA_SKIP_MIGRATE": "1",
+        "MICRODRAMA_OBJECT_STORE_ROOT": str(tmp_path / "store"),
+        "MICRODRAMA_EXECUTION_MODE": "OFFLINE_MOCK",
+        "MICRODRAMA_PAID_REQUESTS_ENABLED": "false",
+        "MICRODRAMA_CLOUD_RESOURCES_ENABLED": "false",
+        "MICRODRAMA_PUBLIC_ACTIONS_ENABLED": "false",
+    }
+    argv = [sys.executable, "-m", "microdrama.notifications", "--interval", "0.2"]
+    senders = [subprocess.Popen(argv, env=env) for _ in range(2)]  # noqa: S603 - fixed argv
     try:
-        barrier = threading.Barrier(2)
-
-        def run(sender) -> None:
-            barrier.wait()
-            sender.tick(NOW)
-
-        threads = [
-            threading.Thread(target=run, args=(make_sender(db, shared),)),
-            threading.Thread(target=run, args=(make_sender(other_db, shared),)),
-        ]
-        for thread in threads:
-            thread.start()
-        for thread in threads:
-            thread.join()
+        deadline = time.monotonic() + 30.0
+        while time.monotonic() < deadline:
+            if intent_row(db, event_id)["state"] == "DELIVERED":
+                break
+            time.sleep(0.2)
+        assert intent_row(db, event_id)["state"] == "DELIVERED"
+        # both processes were still alive together after the send resolved —
+        # the concurrency was process-level, not incidental thread overlap
+        assert all(proc.poll() is None for proc in senders), [proc.poll() for proc in senders]
     finally:
-        other_db.close()
-    assert shared.send_count == 1  # exactly one send
+        for proc in senders:
+            proc.terminate()
+        for proc in senders:
+            proc.wait(timeout=15)
+    rows = attempts(db, event_id)
+    assert len(rows) == 1  # exactly one claimed attempt: no double-send, no double-claim
+    assert rows[0]["state"] == "DELIVERED" and rows[0]["provider_message_id"] is not None
     assert intent_row(db, event_id)["state"] == "DELIVERED"
-    assert len(attempts(db, event_id)) == 1
 
 
 # --- clause 4: restart during an ambiguous retry ----------------------------------------------------
