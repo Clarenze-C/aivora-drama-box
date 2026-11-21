@@ -155,6 +155,42 @@ _TRACK_OF_TAB: dict[str, str] = {
     "10": "planning",
     "launch": "release",
 }
+#: C5 (#473): the job types that run each tab's STAGE — a tab's progress
+#: aggregate covers its own stage's logical work units, never the whole
+#: track's (an earlier stage's success must not lift a later tab's percent,
+#: and a queued next-stage job must not reopen a closed one). Grounded in the
+#: JobSpec families: Script Maker runs the research proposals, Bible the
+#: season compile, Episode builder the episode scripts; Directing prepares
+#: the references, I2V renders the shots, Edit assembles, variants/hooks are
+#: the caption stage's outputs, the review stage runs the QA family and
+#: assembles the Gate 2 package, and Launch is the publication family. Tabs
+#: whose phase has not shipped (4 Character bible — C, 10 Teaser — G) carry no
+#: job types: an opened stage with nothing measuring it stays indeterminate,
+#: and a job type this table does not name belongs to no stage — counted
+#: nowhere, never misattributed to a stage it is not.
+_TAB_STAGE_JOBS: dict[str, frozenset[str]] = {
+    "1": frozenset({"research.collect_and_propose"}),
+    "2": frozenset({"story.compile_season"}),
+    "3": frozenset({"story.write_episode"}),
+    "4": frozenset(),
+    "5": frozenset({"references.prepare_episode"}),
+    "6": frozenset({"render.shot"}),
+    "7": frozenset({"edit.assemble_episode"}),
+    "8": frozenset({"edit.variants_and_hooks"}),
+    "9": frozenset(
+        {"qa.technical", "qa.observe", "qa.compare", "qa.plan_repairs", "review.prepare_package"}
+    ),
+    "10": frozenset(),
+    "launch": frozenset(
+        {
+            "publish.schedule_release",
+            "publish.submit_slot",
+            "publish.poll_status",
+            "publish.reconcile_slot",
+            "membership.sync_catalog",
+        }
+    ),
+}
 
 _BLOCKING_KINDS = frozenset({"BLOCKED_RECONCILE", "BLOCKED_FAILED", "CANCELLED"})
 _WAITING_KINDS = frozenset({"WAITING_QUOTA", "WAITING_PROVIDER", "WAITING_BUDGET"})
@@ -311,7 +347,7 @@ class V3ProgressProjection:
             "production": int((selected or {}).get("content_revision", 0) or 0),
             "release": int(track.get("content_revision", 0)),
         }
-        track_progress = self._progress_by_track(tx, season_id, selected, fences)
+        stage_progress = self._progress_by_stage(tx, season_id, selected, fences)
 
         # the current tab per track: the first tab (in order) whose done-position
         # is not yet reached
@@ -324,6 +360,7 @@ class V3ProgressProjection:
         for tab in (*map(str, range(1, 11)), "launch"):
             state = scope_states.get(_TRACK_OF_TAB[tab], "")
             position_done = self._position_done(tab, state, selected is not None)
+            is_current = tab in current_of_track
             tabs.append(
                 self._tab_vector(
                     tx,
@@ -331,10 +368,15 @@ class V3ProgressProjection:
                     tab=tab,
                     selected=selected,
                     position_done=position_done,
-                    is_current=tab in current_of_track,
+                    is_current=is_current,
                     waits=track_waits.get(_TRACK_OF_TAB[tab], []),
                     running=track_running.get(_TRACK_OF_TAB[tab], False),
-                    progress=track_progress.get(_TRACK_OF_TAB[tab], TabProgress()),
+                    progress=self._tab_progress(
+                        tab,
+                        stage_progress.get(tab, TabProgress()),
+                        position_done=position_done,
+                        is_current=is_current,
+                    ),
                     open_activation=open_by_gate.get(_TAB_GATE[tab]) if tab in _TAB_GATE else None,
                 )
             )
@@ -402,6 +444,28 @@ class V3ProgressProjection:
         return tuple(tab for tab, t in _TRACK_OF_TAB.items() if t == track_name)
 
     @staticmethod
+    def _tab_progress(
+        tab: str, stage_aggregate: TabProgress, *, position_done: bool, is_current: bool
+    ) -> TabProgress:
+        """C5 (#473): each tab shows progress for its own stage — the aggregate
+        handed in covers the tab's OWN stage's logical work units, never the
+        whole track's (one earlier-stage success plus one queued next-stage
+        job must not make both stages show 50%). It belongs to the CURRENT tab
+        (the stage in flight) and to DONE tabs (their stage closed at its
+        position); an UNOPENED tab's own stage has nothing to measure yet —
+        its denominator is indeterminate, never another stage's percent (one
+        finished planning job must not paint 100% onto the planning tabs that
+        have not opened)."""
+        if position_done or is_current:
+            return stage_aggregate
+        return TabProgress(
+            required=0,
+            accepted=0,
+            progress_bp=None,
+            basis=f"the {_TAB_LABELS[tab]} stage has not opened; nothing of it has run",
+        )
+
+    @staticmethod
     def _waits_by_track(
         waits: Sequence[WaitRow], selected: dict[str, Any] | None
     ) -> dict[str, list[WaitRow]]:
@@ -456,13 +520,15 @@ class V3ProgressProjection:
         )
         return {"planning": planning, "production": production, "release": release}
 
-    def _progress_by_track(
+    def _progress_by_stage(
         self, tx: Any, season_id: UUID, selected: dict[str, Any] | None, fences: dict[str, int]
     ) -> dict[str, TabProgress]:
-        """The running percent's denominator: distinct logical work units on the
-        displayed scope+track, accepted = those with a current (not fence-stale)
-        SUCCEEDED job — the V1 projection's truth rules on phase-A data. Zero
-        required is indeterminate (progress_bp None), never zero percent."""
+        """The running percent's denominator, PER TAB (C5/#473): each tab's
+        distinct logical work units are those of its OWN stage (the tab's job
+        types) on the displayed scope+track, accepted = those with a current
+        (not fence-stale) SUCCEEDED job — the V1 projection's truth rules on
+        phase-A data. Zero required is indeterminate (progress_bp None), never
+        zero percent."""
         out: dict[str, TabProgress] = {}
         scopes = {
             "planning": ("AND episode_id IS NULL AND extension_id IS NULL", ()),
@@ -473,31 +539,41 @@ class V3ProgressProjection:
             "release": ("", ()),
         }
         for track_name, (episode_filter, extra) in scopes.items():
+            tabs = self._tabs_of_track(track_name)
             if extra is None:
-                out[track_name] = TabProgress(
-                    required=0,
-                    accepted=0,
-                    progress_bp=None,
-                    basis=f"no episode selected: {track_name} work units unknown",
-                )
+                for tab in tabs:
+                    out[tab] = TabProgress(
+                        required=0,
+                        accepted=0,
+                        progress_bp=None,
+                        basis=f"no episode selected: {track_name} work units unknown",
+                    )
                 continue
             rows = tx.fetchall(
-                "SELECT logical_work_id, bool_or(status = 'SUCCEEDED') AS accepted "
+                "SELECT logical_work_id, job_type, bool_or(status = 'SUCCEEDED') AS accepted "
                 "FROM jobs WHERE season_id = %s AND track = %s "
                 + episode_filter
                 + " AND logical_work_id IS NOT NULL "
                 "AND COALESCE((input->>'expected_content_revision')::bigint, 0) >= %s "
-                "GROUP BY logical_work_id",
+                "GROUP BY logical_work_id, job_type",
                 (season_id, track_name, *extra, fences.get(track_name, 0)),
             )
-            required = len(rows)
-            accepted = sum(1 for row in rows if row["accepted"])
-            out[track_name] = TabProgress(
-                required=required,
-                accepted=accepted,
-                progress_bp=min(10_000, accepted * 10_000 // required) if required else None,
-                basis=f"{required} logical work unit(s) on the {track_name} track",
-            )
+            units_of_tab: dict[str, list[bool]] = {tab: [] for tab in tabs}
+            for row in rows:
+                for tab in tabs:
+                    if row["job_type"] in _TAB_STAGE_JOBS[tab]:
+                        units_of_tab[tab].append(bool(row["accepted"]))
+                        break
+            for tab in tabs:
+                units = units_of_tab[tab]
+                required = len(units)
+                accepted = sum(1 for unit in units if unit)
+                out[tab] = TabProgress(
+                    required=required,
+                    accepted=accepted,
+                    progress_bp=min(10_000, accepted * 10_000 // required) if required else None,
+                    basis=f"{required} logical work unit(s) in the {_TAB_LABELS[tab]} stage",
+                )
         return out
 
     @staticmethod

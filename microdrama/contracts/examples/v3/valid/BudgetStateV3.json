@@ -1,0 +1,10 @@
+{
+  "capacity_micro_usd": 1000000,
+  "committed_micro_usd": 8000000,
+  "effective_cap_micro_usd": 10000000,
+  "forecast_micro_usd": 9000000,
+  "paid_dispatch_blocked": false,
+  "phase": "STORY_LOCKED",
+  "schema_version": "1.0",
+  "setup_committed_micro_usd": 2000000
+}

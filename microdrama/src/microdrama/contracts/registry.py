@@ -137,6 +137,16 @@ V3_CORE_PAYLOADS: dict[str, type[BaseModel]] = {
     "SloBelowPayload": v3_contracts.SloBelowPayload,
     "SummaryDailyPayload": v3_contracts.SummaryDailyPayload,
     "LlmRouteEdgePayload": v3_contracts.LlmRouteEdgePayload,
+    # A5: the progress contracts — the poll payload and its parts (C6/#474)
+    "TabProgress": v3_contracts.TabProgress,
+    "TabPrimaryAction": v3_contracts.TabPrimaryAction,
+    "TabVector": v3_contracts.TabVector,
+    "WaitingItem": v3_contracts.WaitingItem,
+    "WaitRow": v3_contracts.WaitRow,
+    "BudgetStateV3": v3_contracts.BudgetStateV3,
+    "ReleaseTodayRow": v3_contracts.ReleaseTodayRow,
+    "EpisodeBoardRow": v3_contracts.EpisodeBoardRow,
+    "V3SeasonProgress": v3_contracts.V3SeasonProgress,
 }
 CORE_PAYLOADS.update(V3_CORE_PAYLOADS)
 ALL_MODELS: dict[str, type[BaseModel]] = {**CORE_PAYLOADS, **SUPPORTING_PAYLOADS}

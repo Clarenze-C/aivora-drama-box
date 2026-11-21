@@ -10,8 +10,10 @@ sender's scan finds nothing to claim.
 The outcome table is spec §8.3 verbatim: ok+message_id → DELIVERED; 429+retry_after
 → NOT_SENT with a persisted retry timestamp; other 4xx → FAILED_PERMANENT + dead
 letter; 5xx/timeout/malformed (and an unfinished CLAIMED at recovery) → AMBIGUOUS,
-which allows **one** flagged ``possible_duplicate`` retry, counted globally per
-intent, then the intent stops visibly (DEAD_LETTER). The sender never sleeps
+which allows **one** ambiguous retry, counted globally per intent, then the intent
+stops visibly (DEAD_LETTER). C2 (#475): after that ambiguity every later attempt
+for the intent carries ``possible_duplicate=True`` until a definitive outcome —
+the duplicate risk stays visible on each wire send. The sender never sleeps
 inside a transaction: every wait is process-side, reading persisted timestamps.
 """
 
@@ -136,9 +138,7 @@ class NotificationSender:
         with self._db.transaction() as tx:
             row = tx.fetchone(
                 "SELECT i.id AS intent_id, i.event_id, i.ambiguous_retries_used, e.event_type, "
-                "e.payload, EXISTS (SELECT 1 FROM notification_attempts pd "
-                "WHERE pd.intent_id = i.id AND pd.possible_duplicate) AS duplicate_flag_used "
-                "FROM notification_intents i "
+                "e.payload FROM notification_intents i "
                 "JOIN domain_events e ON e.event_id = i.event_id "
                 "WHERE i.channel=%s AND i.state='PENDING' "
                 "AND (i.next_attempt_at IS NULL OR i.next_attempt_at <= %s) "
@@ -148,15 +148,14 @@ class NotificationSender:
             )
             if row is None:
                 return None
-            # The flagged ambiguous retry is counted globally per intent (the
-            # partial unique index): only the FIRST attempt after an ambiguous
-            # one is flagged. If that retry itself is rate-limited (NOT_SENT),
-            # the intent returns to PENDING and every later claim must go out
-            # unflagged — a second flagged insert would violate
-            # notification_attempts_one_duplicate and kill the sender.
-            possible_duplicate = (
-                bool(row["ambiguous_retries_used"] >= 1) and not row["duplicate_flag_used"]
-            )
+            # C2 (#475): after an ambiguity every later attempt stays flagged
+            # until a definitive outcome — the original ambiguous send may
+            # already have delivered, so an unflagged later attempt could
+            # deliver a duplicate the operator cannot see. A 429's NOT_SENT is
+            # not definitive (the intent returns to PENDING and is claimed
+            # again); the retry COUNT stays capped per intent
+            # (ambiguous_retries_used — a second ambiguity dead-letters).
+            possible_duplicate = bool(row["ambiguous_retries_used"] >= 1)
             attempt_no = int(
                 tx.fetchval(
                     "SELECT COALESCE(MAX(attempt_no), 0) + 1 FROM notification_attempts "

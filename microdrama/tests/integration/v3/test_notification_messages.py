@@ -125,6 +125,61 @@ def test_ops_edge_events_render_nothing() -> None:
         render_message("llm.cancel_requested", {"invocation_id": str(uid("inv"))})
 
 
+def test_a_payload_failing_its_registered_schema_is_a_visible_render_failure() -> None:
+    """C7/#476a: rendering validates against the registered payload schema —
+    an empty gate.waiting payload raises MessageRenderError (the sender records
+    FAILED_PERMANENT/RENDER_INVALID), never a rendered /gates/None link."""
+    with pytest.raises(MessageRenderError, match="registered schema"):
+        render_message("gate.waiting", {})
+    with pytest.raises(MessageRenderError, match="registered schema"):
+        render_message("gate.waiting", {"activation_id": str(uid("act"))})  # still not the schema
+    # the committed valid examples still render (round-trip through their schemas)
+    for name, payload in _payload_examples().items():
+        assert render_message(name, payload).deep_link.startswith("https://")
+
+
+def test_an_invalid_payload_never_reaches_the_transport_as_delivered(db) -> None:
+    """End to end: an intent whose event payload violates its registered schema
+    stops as FAILED_PERMANENT — the transport sends nothing, /gates/None never
+    goes out, and the dead letter names the render defect."""
+    with db.transaction() as tx:
+        event = append_event(
+            tx,
+            aggregate_type="season",
+            aggregate_id=uid("season"),
+            event_type="gate.waiting",
+            payload={},  # the empty payload the review named
+            correlation_id=uuid4(),
+            occurred_at=NOW,
+        )
+    OutboxDispatcher(
+        db, transport="msg-test", publish=lambda e: None, handlers=(DramaboxBotHandler(),)
+    ).dispatch_pending()
+    transport = FakeTelegramTransport([delivered(1)])
+    NotificationSender(
+        db,
+        transport=transport,
+        clock=SystemClock(),
+        ids=UuidIds(),
+        deep_link_base="https://x.example",
+    ).tick(NOW)
+    assert transport.send_count == 0  # nothing went out — there is no message to send
+    with db.transaction(readonly=True) as tx:
+        intent = tx.fetchone(
+            "SELECT * FROM notification_intents WHERE event_id=%s", (event.event_id,)
+        )
+        attempt = tx.fetchone(
+            "SELECT a.* FROM notification_attempts a JOIN notification_intents i "
+            "ON i.id=a.intent_id WHERE i.event_id=%s",
+            (event.event_id,),
+        )
+    assert intent["state"] == "DEAD_LETTER"  # the intent stops visibly
+    assert intent["dead_letter_reason"] == "PERMANENT_4XX"
+    assert attempt["state"] == "FAILED_PERMANENT"
+    assert attempt["error_kind"] == "RENDER_INVALID"
+    assert attempt["provider_message_id"] is None
+
+
 def test_the_wire_request_carries_no_approval_affordances(db) -> None:
     """Through the whole chain: the live transport's wire body is text+link only."""
     examples = _payload_examples()
@@ -162,6 +217,50 @@ def test_the_wire_request_carries_no_approval_affordances(db) -> None:
     assert wire["text"].count("https://") == 1
 
 
+# --- the live outcome classification (C10/#476d) ------------------------------------------------------
+
+
+class _FakeResponse:
+    def __init__(self, body: str) -> None:
+        self._body = body.encode()
+
+    def read(self) -> bytes:
+        return self._body
+
+    def __enter__(self) -> _FakeResponse:
+        return self
+
+    def __exit__(self, *exc: object) -> bool:
+        return False
+
+
+def test_success_requires_ok_is_boolean_true(monkeypatch) -> None:
+    """C10/#476d: success requires ``ok is True`` — a malformed body carrying
+    "ok": "false" with a message_id is AMBIGUOUS (recoverable, never marked
+    DELIVERED), while boolean true still delivers."""
+    import urllib.request
+
+    class _Creds:
+        token = "scrubbed-token"
+        chat_id = "-100200"
+
+    def serve(body: str):
+        return lambda request, timeout=None: _FakeResponse(body)
+
+    transport = TelegramTransport(_Creds(), send_timeout_s=5)
+    monkeypatch.setattr(
+        urllib.request, "urlopen", serve('{"ok": "false", "result": {"message_id": 42}}')
+    )
+    truthy = transport.send("text", "https://x.example/gates/act")
+    assert truthy.kind == "AMBIGUOUS" and truthy.error_kind == "MALFORMED"
+    assert truthy.message_id is None
+    monkeypatch.setattr(
+        urllib.request, "urlopen", serve('{"ok": true, "result": {"message_id": 7}}')
+    )
+    ok = transport.send("text", "https://x.example/gates/act")
+    assert ok.kind == "DELIVERED" and ok.message_id == 7
+
+
 # --- credentials: FILE paths, named errors, nothing echoed -------------------------------------------
 
 
@@ -195,6 +294,42 @@ def test_missing_credentials_is_a_named_startup_error_not_a_traceback(tmp_path) 
     )
     with pytest.raises(NotificationCredentialsError, match="absent.token"):
         build_transport(settings)
+
+
+def test_the_cli_names_a_missing_credential_file_without_a_traceback(tmp_path) -> None:
+    """C9/#476c: a missing credential file is the concise, NAMED startup error
+    the A6a brief requires when the process itself boots — exit 2, one stderr
+    line naming the file, no traceback, and no pool opened."""
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    env = {
+        **{
+            key: value
+            for key, value in os.environ.items()
+            if key.startswith("MICRODRAMA_") and key != "MICRODRAMA_EXECUTION_MODE"
+        },
+        "PYTHONPATH": str(Path(__file__).resolve().parents[3] / "src"),
+        "MICRODRAMA_DATABASE_URL": "postgresql://invalid@invalid/invalid",
+        "MICRODRAMA_EXECUTION_MODE": "CONTROLLED_ACCOUNT_TEST",
+        "MICRODRAMA_PUBLIC_ACTIONS_ENABLED": "true",
+        "MICRODRAMA_NOTIFICATION_TRANSPORT": "telegram",
+        "MICRODRAMA_NOTIFICATION_TOKEN_PATH": str(tmp_path / "absent.token"),
+        "MICRODRAMA_NOTIFICATION_CHAT_ID_PATH": str(tmp_path / "absent.chat"),
+    }
+    child = subprocess.run(  # noqa: S603 - fixed argv, test-owned interpreter
+        [sys.executable, "-m", "microdrama.notifications", "--once"],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert child.returncode == 2, (child.stdout, child.stderr)
+    assert "absent.token" in child.stderr
+    assert "token file is missing" in child.stderr
+    assert "Traceback" not in child.stderr
 
 
 # --- the live switch: fake default, OFFLINE_MOCK refuses live ----------------------------------------

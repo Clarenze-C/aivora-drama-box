@@ -522,3 +522,54 @@ def test_summary_date_is_a_real_calendar_date() -> None:
 
     with pytest.raises(ValidationError):
         BufferLowPayload(**(_trio_common() | {"summary_date": "2026-02-30"}), days_ahead=1)
+
+
+def test_an_unavailable_slo_metric_carries_none_of_its_values() -> None:
+    """C8/#476b: the unavailable-metric contract is all-or-none — available=False
+    with PARTIAL values (only approved_count=9) fails, exactly as a value with
+    no availability does. An unavailable SLO block names its reason and carries
+    none of approved_count/window_days/catchup_count."""
+    from microdrama.contracts.v3 import SummaryDailyPayload
+
+    health = {
+        "last_success_age_s": 12,
+        "interval_s": 60,
+        "healthy": True,
+        "errors_24h": 0,
+    }
+    with pytest.raises(ValidationError):
+        SummaryDailyPayload.model_validate(
+            _trio_common()
+            | {
+                "health": health,
+                "buffer": {"available": True, "days_ahead": 4},
+                "slo": {
+                    "available": False,
+                    "approved_count": 9,  # partial: the other values absent
+                    "reason": "GATE_INACTIVE",
+                },
+            }
+        )
+    with pytest.raises(ValidationError):
+        SummaryDailyPayload.model_validate(
+            _trio_common()
+            | {
+                "health": health,
+                "buffer": {"available": True, "days_ahead": 4},
+                "slo": {"available": False, "window_days": 7, "reason": "GATE_INACTIVE"},
+            }
+        )
+    # the clean unavailable form still validates
+    gated = SummaryDailyPayload.model_validate(
+        _trio_common()
+        | {
+            "health": health,
+            "buffer": {"available": True, "days_ahead": 4},
+            "slo": {"available": False, "reason": "GATE_INACTIVE"},
+        }
+    )
+    assert (gated.slo.approved_count, gated.slo.window_days, gated.slo.catchup_count) == (
+        None,
+        None,
+        None,
+    )

@@ -10,7 +10,9 @@ stale NEEDS_RECONCILIATION job with the same incompletions (routed in before
 RESUME/admission, N3R3-1), and **a recovery-closed job whose accounting item
 survived the closure** (A3R-4): a quarantined SUCCEEDED or reconciled FAILED
 resolution with an operation whose settlement is still incomplete — the durable
-aftermath item that keeps ``resolve_reconciliation``'s closure accountable. This
+aftermath item that keeps ``resolve_reconciliation``'s closure accountable — and
+(C1/#472) an ORDINARY FAILED job with the same incompletions, so a terminal
+failure's still-held reservation always has a settling path. This
 closes the crash case an in-flight-only scan can never see again: a worker dying
 right after the result transaction commits a terminal operation on a job that can
 never be re-claimed. The durable completion predicate is defined on the operation
@@ -35,8 +37,9 @@ _IN_FLIGHT = ("PENDING_SUBMIT", "SUBMITTED", "RUNNING", "UNKNOWN")
 
 #: A3R-4: the job populations the paid arm serves — CANCELLED (§4.1's original
 #: arm), stale/cancelled-scope NEEDS_RECONCILIATION (routed in before RESUME),
-#: and the recovery-closed SUCCEEDED(quarantined)/FAILED(reconciled) jobs whose
-#: accounting item survived the closure.
+#: the recovery-closed SUCCEEDED(quarantined)/FAILED(reconciled) jobs whose
+#: accounting item survived the closure, and (C1/#472) ORDINARY FAILED jobs,
+#: whose still-held reservation settles through the same arm.
 _PAID_ARM_STATUSES = frozenset({"CANCELLED", "NEEDS_RECONCILIATION", "SUCCEEDED", "FAILED"})
 
 
@@ -88,13 +91,19 @@ def _plain_classification(tx: Tx, row: Any) -> str:
     return "current"
 
 
-def _operation_aftermath_complete(tx: Tx, row: Any) -> tuple[bool, bool, bool]:
+def _operation_aftermath_complete(
+    tx: Tx, row: Any, *, quarantine_evidence: bool = True
+) -> tuple[bool, bool, bool]:
     """(needs_evidence, needs_settlement, needs_job_aftermath) for one terminal
     operation of a CANCELLED or stale NEEDS_RECONCILIATION V3 job — the durable
     completion predicate's per-operation part (N3R4-1: the two populations'
-    predicates are defined separately)."""
+    predicates are defined separately). ``quarantine_evidence`` is False for an
+    ordinary (non-reconciled) FAILED job (C1/#472): its terminal operations were
+    closed by the normal finish path, so only an unsettled reservation (A3R-5's
+    failed-with-usage hold) can still be open — the succeeded-result quarantine
+    rule belongs to cancelled/stale scopes, where installation is the hazard."""
     needs_evidence = False
-    if row["op_state"] == "SUCCEEDED":
+    if quarantine_evidence and row["op_state"] == "SUCCEEDED":
         # a succeeded result on a cancelled/stale scope must never install: its
         # quarantine evidence row must exist
         evidence = tx.fetchval(
@@ -128,8 +137,11 @@ def discover_recovery_candidates(tx: Tx) -> list[RecoveryCandidate]:
     operation incompletions (routed in before RESUME/admission, N3R3-1), and —
     A3R-4 — recovery-closed jobs (a quarantined SUCCEEDED or reconciled FAILED
     resolution) whose operations still have an incomplete aftermath, so the
-    accounting item survives the closure. V1 rows (``track IS NULL``) are never
-    selected."""
+    accounting item survives the closure. C1 (#472) adds the ORDINARY FAILED
+    job: a terminal failure whose operation left an unsettled reservation (or an
+    unresolved operation) is a settlement candidate too — the pass no longer
+    skips ordinary failures, whose exposure would otherwise stay held with no
+    path. V1 rows (``track IS NULL``) are never selected."""
     rows = tx.fetchall(
         "SELECT j.id AS job_id, j.status AS job_status, j.outcome AS job_outcome, "
         "j.track AS track, j.season_id AS season_id, j.episode_id AS episode_id, "
@@ -140,7 +152,7 @@ def discover_recovery_candidates(tx: Tx) -> list[RecoveryCandidate]:
         "WHERE j.track IS NOT NULL "
         "AND (j.status IN ('CANCELLED', 'NEEDS_RECONCILIATION') "
         "OR (j.status = 'SUCCEEDED' AND j.outcome @> '{\"quarantined\": true}'::jsonb) "
-        "OR (j.status = 'FAILED' AND j.outcome @> '{\"reconciled\": true}'::jsonb)) "
+        "OR j.status = 'FAILED') "
         "ORDER BY j.id, po.id"
     )
     candidates: list[RecoveryCandidate] = []
@@ -148,13 +160,16 @@ def discover_recovery_candidates(tx: Tx) -> list[RecoveryCandidate]:
         classification = (
             _plain_classification(tx, row) if row["job_status"] == "NEEDS_RECONCILIATION" else None
         )
+        ordinary_failed = row["job_status"] == "FAILED" and not (
+            (row["job_outcome"] or {}).get("reconciled")
+        )
         unresolved = row["op_state"] in _IN_FLIGHT
         if not unresolved:
             (
                 needs_evidence,
                 needs_settlement,
                 needs_job_aftermath,
-            ) = _operation_aftermath_complete(tx, row)
+            ) = _operation_aftermath_complete(tx, row, quarantine_evidence=not ordinary_failed)
             if not (needs_evidence or needs_settlement or needs_job_aftermath):
                 continue
         else:
@@ -202,9 +217,11 @@ def run_recovery_pass(
       None leaves the operation untouched: UNKNOWN without recoverable external
       evidence stays UNKNOWN for the operator, exposure held), with
       ``paid_settler`` posting money AFTER the settlement transaction commits
-      (LO-2 keeps the 6b advisories ahead of any 6c lock). A3R-4: the arm serves
-      CANCELLED, stale/cancelled-scope NEEDS_RECONCILIATION and recovery-closed
-      jobs; a CURRENT NEEDS_RECONCILIATION job is left for the operator's RESUME
+      (LO-2 keeps the 6b advisories ahead of any 6c lock). A3R-4 + C1 (#472):
+      the arm serves CANCELLED, stale/cancelled-scope NEEDS_RECONCILIATION,
+      recovery-closed and ORDINARY FAILED jobs (a terminal failure's unsettled
+      reservation settles; the job STAYS FAILED); a CURRENT NEEDS_RECONCILIATION
+      job is left for the operator's RESUME
       (A0), never probed here. The settler is idempotent (canonical receipts)
       and re-runs on every pass until the durable completion predicate — the
       reservation closed — succeeds (A3R-3).

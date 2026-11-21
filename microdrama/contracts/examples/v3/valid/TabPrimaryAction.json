@@ -1,0 +1,6 @@
+{
+  "disabled_reason": null,
+  "enabled": true,
+  "label": "Decide Episode builder",
+  "route": "/ui/v3/seasons/00000000-0000-5000-8000-000000000001/gates/STORY_LOCK"
+}

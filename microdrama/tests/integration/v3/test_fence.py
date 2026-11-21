@@ -1301,6 +1301,90 @@ def test_recovery_keeps_unsubmitted_paid_failure_until_accounting_completes(db, 
     assert world.jobs.get(job_id).status is JobStatus.CANCELLED
 
 
+def test_recovery_pass_settles_an_ordinary_failed_paid_job(db, world) -> None:
+    """The v3-cards fix-round BLOCKING finding: discovery now admits ORDINARY
+    FAILED jobs (C1/#472), so the paid arm must settle the population its own
+    sweep feeds it — before the guard was widened the pass raised
+    InvalidTransition on the first ordinary failure, left its reservation held
+    and aborted every remaining candidate."""
+    from microdrama.core.v3_recovery import run_recovery_pass
+
+    # candidate 2 first: the §4.1 CANCELLED population is the remaining
+    # recovery work the abort used to strand (its helper claims a job, so it
+    # must run while no other claimable job is queued)
+    other = _seed_scope(db, world)
+    cancelled_job, cancelled_op, _res = _seed_paid_recovery_job(db, world, other, end="cancelled")
+    # candidate 1: the ORDINARY FAILED job — a terminal failure whose operation
+    # is FAILED with the reservation still ACTIVE (A3R-5's failed-with-usage
+    # hold) and an outcome carrying no reconciliation marker
+    scope = _seed_scope(db, world)
+    enqueued = _enqueue(db, world, scope, key=f"fence:ordfail:{uuid.uuid4().hex[:6]}")
+    reservation_id = _seed_paid_scaffold(db, scope)
+    now = world.fakes.clock.now()
+    with db.transaction() as tx:
+        op = begin_v3(
+            tx,
+            provider="runpod",
+            operation_kind="render.comfy",
+            client_token=f"ordfail:{enqueued.job_id}",
+            request_hash="9" * 64,
+            job_id=enqueued.job_id,
+            deadline_at=now,
+            now=now,
+            reservation_id=reservation_id,
+        )
+        provider_ops.record_result(
+            tx,
+            op.operation_id,
+            ProviderOperationResult(
+                operation_id=op.operation_id,
+                state=ProviderOperationState.FAILED,
+                error_code="PROVIDER_FAILED_WITH_USAGE",
+                provenance=Provenance.LIVE_PROVIDER,
+            ),
+            now=now,
+        )
+        tx.execute(
+            "UPDATE jobs SET status = 'FAILED', defer_reason = NULL WHERE id = %s",
+            (enqueued.job_id,),
+        )
+    settle_calls: list[UUID] = []
+
+    def probe(candidate):  # noqa: ANN001
+        if candidate.operation_state == "FAILED":
+            return ProviderOperationResult(
+                operation_id=candidate.operation_id,
+                state=ProviderOperationState.FAILED,
+                error_code="PROVIDER_FAILED_WITH_USAGE",
+                provenance=Provenance.LIVE_PROVIDER,
+            )
+        return _result(candidate.operation_id)
+
+    def settler(candidate):  # noqa: ANN001
+        settle_calls.append(candidate.operation_id)
+
+    dispositions = run_recovery_pass(
+        world.db,
+        jobs=world.jobs,
+        clock=world.fakes.clock,
+        paid_probe=probe,
+        paid_settler=settler,
+    )
+    # the ordinary failure settled through the arm: the recorded terminal state
+    # recognized idempotently, money posted after the commit — and the job
+    # STAYS FAILED with no settled_after_cancel aftermath (that predicate is
+    # the CANCELLED population's alone, N3R4-1)
+    assert "paid:settled:FAILED" in dispositions
+    assert op.operation_id in settle_calls
+    job = world.jobs.get(enqueued.job_id)
+    assert job.status is JobStatus.FAILED
+    assert "settled_after_cancel" not in (job.outcome or {})
+    # the pass continued past the ordinary failure and settled the remaining work
+    assert "paid:settled:SUCCEEDED" in dispositions
+    assert cancelled_op in settle_calls
+    assert world.jobs.get(cancelled_job).status is JobStatus.CANCELLED
+
+
 def test_settle_under_recovery_llm_arm_never_installs_or_rearms(db, world) -> None:
     """§4.1's LLM arm: settlement-only through settle_under_recovery — a DONE
     answer settles SUCCEEDED with quarantine evidence (job stays CANCELLED,

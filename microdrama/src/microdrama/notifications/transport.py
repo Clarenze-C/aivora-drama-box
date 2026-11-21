@@ -171,7 +171,9 @@ class TelegramTransport:
             message_id = int(result.get("message_id"))
         except (TypeError, ValueError, AttributeError):
             return ambiguous("MALFORMED", "no message_id in the response")
-        if not payload.get("ok"):
+        if payload.get("ok") is not True:
+            # C10 (#476d): success requires boolean true — a truthy non-boolean
+            # ("ok": "false") with a message_id is malformed, never DELIVERED
             return ambiguous("MALFORMED", "ok was not true")
         return delivered(message_id)
 

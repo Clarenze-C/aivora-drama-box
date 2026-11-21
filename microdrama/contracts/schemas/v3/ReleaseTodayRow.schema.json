@@ -1,0 +1,62 @@
+{
+  "$id": "urn:microdrama:contracts:2.18.0:ReleaseTodayRow",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One platform post of the season scheduled today (OQ-A1: UTC date).",
+  "properties": {
+    "episode_id": {
+      "format": "uuid",
+      "title": "Episode Id",
+      "type": "string"
+    },
+    "iana_zone": {
+      "title": "Iana Zone",
+      "type": "string"
+    },
+    "local_time": {
+      "title": "Local Time",
+      "type": "string"
+    },
+    "platform": {
+      "title": "Platform",
+      "type": "string"
+    },
+    "post_id": {
+      "format": "uuid",
+      "title": "Post Id",
+      "type": "string"
+    },
+    "release_slot": {
+      "title": "Release Slot",
+      "type": "string"
+    },
+    "scheduled_utc": {
+      "format": "date-time",
+      "title": "Scheduled Utc",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "description": "Unsupported/stale versions are rejected",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "state": {
+      "title": "State",
+      "type": "string"
+    }
+  },
+  "required": [
+    "post_id",
+    "episode_id",
+    "platform",
+    "release_slot",
+    "state",
+    "local_time",
+    "iana_zone",
+    "scheduled_utc"
+  ],
+  "title": "ReleaseTodayRow",
+  "type": "object"
+}

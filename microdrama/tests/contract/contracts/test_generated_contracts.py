@@ -28,8 +28,8 @@ def test_every_spec_payload_has_valid_and_invalid_examples() -> None:
     ) - set(V3_VALID_BUILDERS)
     assert {case[0] for case in invalid_cases()} >= set(CORE_PAYLOADS)
     assert (
-        len(CORE_PAYLOADS) == 75
-    )  # A1 §4: +V3DecisionCommand, +SeasonRevisionNote; A2 §6: +SeasonCostsV3; A3 §2.2: +V3ScopedStepInput, +TrackCancelledPayload, +TrackRewoundPayload; A4 §3.5: +V3AmendmentPlanRequest, +V3AmendmentConfirmCommand, +AmendmentImpact, +AmendmentAppliedPayload; A6a §8.4: +12 bot event payloads, +LlmRouteEdgePayload
+        len(CORE_PAYLOADS) == 84
+    )  # A1 §4: +V3DecisionCommand, +SeasonRevisionNote; A2 §6: +SeasonCostsV3; A3 §2.2: +V3ScopedStepInput, +TrackCancelledPayload, +TrackRewoundPayload; A4 §3.5: +V3AmendmentPlanRequest, +V3AmendmentConfirmCommand, +AmendmentImpact, +AmendmentAppliedPayload; A6a §8.4: +12 bot event payloads, +LlmRouteEdgePayload; A5 (C6/#474): +9 progress contracts (TabProgress, TabPrimaryAction, TabVector, WaitingItem, WaitRow, BudgetStateV3, ReleaseTodayRow, EpisodeBoardRow, V3SeasonProgress)
 
 
 def test_generated_files_validate() -> None:

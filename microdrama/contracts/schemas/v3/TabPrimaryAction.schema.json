@@ -1,0 +1,44 @@
+{
+  "$id": "urn:microdrama:contracts:2.18.0:TabPrimaryAction",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "N18: exactly one primary action per tab. ``Next`` only navigates past a\ncompleted automatic stage and never approves; only gate buttons advance gates.",
+  "properties": {
+    "disabled_reason": {
+      "anyOf": [
+        {
+          "maxLength": 300,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Disabled Reason"
+    },
+    "enabled": {
+      "title": "Enabled",
+      "type": "boolean"
+    },
+    "label": {
+      "maxLength": 80,
+      "minLength": 1,
+      "title": "Label",
+      "type": "string"
+    },
+    "route": {
+      "maxLength": 300,
+      "minLength": 1,
+      "title": "Route",
+      "type": "string"
+    }
+  },
+  "required": [
+    "label",
+    "route",
+    "enabled"
+  ],
+  "title": "TabPrimaryAction",
+  "type": "object"
+}

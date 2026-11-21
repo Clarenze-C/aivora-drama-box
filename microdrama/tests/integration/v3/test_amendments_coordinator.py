@@ -476,6 +476,51 @@ def test_plan_rewind_validation_mirrors_a3_rules(db, world) -> None:
         )
 
 
+def test_plan_extension_rewind_refuses_a_season_release_target(db, world) -> None:
+    """C3/#466: an extension rewinds the season PLANNING chain only
+    (REWIND_EXTENSION_KEY): a season-only release target such as NOT_SCHEDULED
+    is the module's typed refusal — never a KeyError from reading the extension
+    row's nonexistent release_state column."""
+    scope = _seed_v3_season(db, world, episodes=2)
+    extension_id = uuid.uuid4()
+    with db.transaction() as tx:
+        insert_row(
+            tx,
+            "season_extensions",
+            {
+                "id": extension_id,
+                "season_id": scope["season_id"],
+                "planning_state": "PLANNED",
+                "episode_start": 1,
+                "episode_end": 2,
+                "content_revision": 0,
+                "revision": 0,
+            },
+        )
+    service = _service(world, [_references_provider(scope, {}, {})])
+    # the season release chain's values are not the extension's to rewind
+    with pytest.raises(NotAvailable, match="not a legal backward edge"):
+        service.plan(
+            scope["principal"],
+            scope["season_id"],
+            _plan_request(
+                scope["season_id"],
+                [uuid.uuid4()],
+                extension_id=extension_id,
+                rewind_to="NOT_SCHEDULED",
+            ),
+        )
+    # the extension's own planning chain still rewinds: PLANNED -> BIBLE
+    ok = service.plan(
+        scope["principal"],
+        scope["season_id"],
+        _plan_request(
+            scope["season_id"], [uuid.uuid4()], extension_id=extension_id, rewind_to="BIBLE"
+        ),
+    )
+    assert ok.rewind_to == "BIBLE"
+
+
 def test_prior_amendments_moves_the_hash(db, world) -> None:
     """OQ-A3: a second identical Confirm is stale by construction — the impact
     counts prior amendments of the same scope."""

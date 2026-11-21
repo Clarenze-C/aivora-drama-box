@@ -1,0 +1,12 @@
+{
+  "cause": "QUOTA_5H",
+  "dismissed": false,
+  "effective_at": "2026-11-19T03:30:00Z",
+  "episode_id": "4bf974d9-e535-5031-8e5b-b1e7d75d88cf",
+  "extension_id": null,
+  "job_id": "1cc8d22d-60a2-51f8-ba64-4d3361d23fcb",
+  "operation_id": null,
+  "schema_version": "1.0",
+  "track": "production",
+  "wait_kind": "WAITING_QUOTA"
+}

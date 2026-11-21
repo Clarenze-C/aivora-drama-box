@@ -1,0 +1,59 @@
+{
+  "$id": "urn:microdrama:contracts:2.18.0:BudgetStateV3",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Home's budget state + the season total vs budget (R-11.5) — never a sum\nacross SPEC §11's families; the Costs screen carries the full panels.",
+  "properties": {
+    "capacity_micro_usd": {
+      "minimum": 0,
+      "title": "Capacity Micro Usd",
+      "type": "integer"
+    },
+    "committed_micro_usd": {
+      "minimum": 0,
+      "title": "Committed Micro Usd",
+      "type": "integer"
+    },
+    "effective_cap_micro_usd": {
+      "minimum": 0,
+      "title": "Effective Cap Micro Usd",
+      "type": "integer"
+    },
+    "forecast_micro_usd": {
+      "minimum": 0,
+      "title": "Forecast Micro Usd",
+      "type": "integer"
+    },
+    "paid_dispatch_blocked": {
+      "default": false,
+      "title": "Paid Dispatch Blocked",
+      "type": "boolean"
+    },
+    "phase": {
+      "title": "Phase",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "description": "Unsupported/stale versions are rejected",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "setup_committed_micro_usd": {
+      "minimum": 0,
+      "title": "Setup Committed Micro Usd",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "phase",
+    "committed_micro_usd",
+    "setup_committed_micro_usd",
+    "effective_cap_micro_usd",
+    "forecast_micro_usd",
+    "capacity_micro_usd"
+  ],
+  "title": "BudgetStateV3",
+  "type": "object"
+}

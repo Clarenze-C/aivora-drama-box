@@ -211,8 +211,10 @@ from microdrama.contracts.v3 import (
     AmendmentImpact,
     AmendmentRoot,
     AmendmentTriggerKind,
+    BudgetStateV3,
     BudgetThresholdPayload,
     BufferLowPayload,
+    EpisodeBoardRow,
     GateWaitingPayload,
     InvalidationUnitModel,
     LlmRouteEdgePayload,
@@ -221,12 +223,16 @@ from microdrama.contracts.v3 import (
     ReleaseFailedPayload,
     ReleasePartialPayload,
     ReleasePublishedPayload,
+    ReleaseTodayRow,
     ReviewReadyPayload,
     RevisionNoteTarget,
     RevisionTargetKind,
     SeasonRevisionNote,
     SloBelowPayload,
     SummaryDailyPayload,
+    TabPrimaryAction,
+    TabProgress,
+    TabVector,
     TrackBlockedPayload,
     TrackCancelledPayload,
     TrackRewoundPayload,
@@ -235,7 +241,166 @@ from microdrama.contracts.v3 import (
     V3AmendmentPlanRequest,
     V3DecisionCommand,
     V3ScopedStepInput,
+    V3SeasonProgress,
+    WaitingItem,
+    WaitRow,
 )
+
+# --- A5: the progress contracts (the poll payload's parts) ------------------------------------------
+
+
+def tab_progress() -> TabProgress:
+    return TabProgress(required=4, accepted=3, progress_bp=7_500, basis="4 logical work units")
+
+
+def tab_primary_action() -> TabPrimaryAction:
+    return TabPrimaryAction(
+        label="Decide Episode builder",
+        route="/ui/v3/seasons/00000000-0000-5000-8000-000000000001/gates/STORY_LOCK",
+        enabled=True,
+    )
+
+
+def tab_vector() -> TabVector:
+    return TabVector(
+        tab="3",
+        label="Episode builder",
+        scope="season",
+        status="waiting_for_you",
+        status_reason="STORY_LOCK is open",
+        progress=tab_progress(),
+        primary_action=tab_primary_action(),
+        gate="STORY_LOCK",
+        unavailable_reason="the Episode builder work screen ships with phase B",
+        waiting_for_you=True,
+    )
+
+
+def waiting_item() -> WaitingItem:
+    return WaitingItem(
+        gate="STORY_LOCK",
+        season_id=uid("season-1"),
+        activation_id=uid("activation-1"),
+        binding_sha256="a" * 64,
+        opened_at=_AT,
+        decide_route="/ui/v3/seasons/00000000-0000-5000-8000-000000000001/gates/STORY_LOCK",
+    )
+
+
+def wait_row() -> WaitRow:
+    return WaitRow(
+        track="production",
+        wait_kind="WAITING_QUOTA",
+        effective_at=_LATER,
+        job_id=uid("job-1"),
+        cause="QUOTA_5H",
+        episode_id=uid("episode-1"),
+    )
+
+
+def budget_state_v3() -> BudgetStateV3:
+    return BudgetStateV3(
+        phase="STORY_LOCKED",
+        committed_micro_usd=8_000_000,
+        setup_committed_micro_usd=2_000_000,
+        effective_cap_micro_usd=10_000_000,
+        forecast_micro_usd=9_000_000,
+        capacity_micro_usd=1_000_000,
+    )
+
+
+def release_today_row() -> ReleaseTodayRow:
+    return ReleaseTodayRow(
+        post_id=uid("post-1"),
+        episode_id=uid("episode-1"),
+        platform="tiktok",
+        release_slot="18:05 Bangkok",
+        state="SCHEDULED",
+        local_time="18:05",
+        iana_zone="Asia/Bangkok",
+        scheduled_utc=_AT,
+    )
+
+
+def episode_board_row() -> EpisodeBoardRow:
+    return EpisodeBoardRow(
+        episode_id=uid("episode-1"),
+        episode_number=1,
+        production_state="RENDERING",
+        release_state="UNSCHEDULED",
+        cancelled=False,
+        revision=3,
+        mini=["done", "done", "running", "not_started", "not_started"],
+    )
+
+
+def v3_season_progress() -> V3SeasonProgress:
+    """A compact but complete poll payload: one tab per position, the Home
+    lists, and the episode board — the A5 read model's published shape."""
+    statuses = {
+        "1": ("done", "stage complete", tab_progress()),
+        "2": ("done", "stage complete", tab_progress()),
+        "3": ("waiting_for_you", "STORY_LOCK is open", tab_progress()),
+        "4": ("not_started", None, TabProgress()),
+        "5": ("done", "stage complete", tab_progress()),
+        "6": ("running", "work is in flight", tab_progress()),
+        "7": ("not_started", None, TabProgress()),
+        "8": ("not_started", None, TabProgress()),
+        "9": ("locked", "EPISODE_FINAL approved", tab_progress()),
+        "10": ("not_started", None, TabProgress()),
+        "launch": ("not_started", None, TabProgress()),
+    }
+    labels = {
+        "1": "Script Maker",
+        "2": "Bible",
+        "3": "Episode builder",
+        "4": "Character bible",
+        "5": "Directing",
+        "6": "I2V + voice",
+        "7": "Edit",
+        "8": "Captions/hashtags/thumbnail",
+        "9": "Review + approve",
+        "10": "Teaser",
+        "launch": "Launch",
+    }
+    gates = {"1": "SEASON_CONCEPT", "3": "STORY_LOCK", "4": "CAST_LOCK", "9": "EPISODE_FINAL"}
+    tabs = [
+        TabVector(
+            tab=key,
+            label=labels[key],
+            scope="episode" if key in ("5", "6", "7", "8", "9") else "season",
+            status=statuses[key][0],
+            status_reason=statuses[key][1],
+            progress=statuses[key][2],
+            primary_action=tab_primary_action()
+            if key == "3"
+            else TabPrimaryAction(
+                label="Next",
+                route=f"/ui/v3/seasons/00000000-0000-5000-8000-000000000001?tab={key}",
+                enabled=False,
+                disabled_reason="not started yet",
+            ),
+            gate=gates.get(key),
+            unavailable_reason=None,
+            waiting_for_you=key == "3",
+        )
+        for key in statuses
+    ]
+    return V3SeasonProgress(
+        season_id=uid("season-1"),
+        scope_revision=4,
+        content_revision=2,
+        planning_state="STORY_LOCKED",
+        release_state="NOT_SCHEDULED",
+        tabs=tabs,
+        waiting_for_you=[waiting_item()],
+        waits=[wait_row()],
+        budget=budget_state_v3(),
+        today_releases=[release_today_row()],
+        episodes=[episode_board_row()],
+        selected_episode_id=uid("episode-1"),
+    )
+
 
 T0 = datetime(2026, 10, 20, 0, 0, tzinfo=UTC)
 V2_T0 = datetime(2026, 10, 30, 0, 0, tzinfo=UTC)
@@ -1229,6 +1394,16 @@ V3_VALID_BUILDERS: dict[str, Callable[[], BaseModel]] = {
     "SloBelowPayload": slo_below_payload,
     "SummaryDailyPayload": summary_daily_payload,
     "LlmRouteEdgePayload": llm_route_edge_payload,
+    # A5 — the progress contracts (the poll payload's parts)
+    "TabProgress": tab_progress,
+    "TabPrimaryAction": tab_primary_action,
+    "TabVector": tab_vector,
+    "WaitingItem": waiting_item,
+    "WaitRow": wait_row,
+    "BudgetStateV3": budget_state_v3,
+    "ReleaseTodayRow": release_today_row,
+    "EpisodeBoardRow": episode_board_row,
+    "V3SeasonProgress": v3_season_progress,
 }
 
 
@@ -3782,6 +3957,79 @@ def invalid_cases() -> list[tuple[str, str, str, dict[str, Any]]]:
             "probe_without_read_at",
             "the probe carries its read timestamp",
             _del("probe.read_at")(_json(llm_route_edge_payload())),
+        )
+    )
+    # --- A5 negatives: the progress contracts ------------------------------------------------
+    cases.append(
+        (
+            "TabProgress",
+            "bp_above_100_percent",
+            "a tab's progress never exceeds 100 percent",
+            _set("progress_bp", 10_001)(_json(tab_progress())),
+        )
+    )
+    cases.append(
+        (
+            "TabPrimaryAction",
+            "enabled_with_disabled_reason",
+            "an enabled action states no disabled reason",
+            _set("disabled_reason", "not started yet")(_json(tab_primary_action())),
+        )
+    )
+    cases.append(
+        (
+            "TabVector",
+            "foreign_status",
+            "the status vocabulary is the seven TabStatus values",
+            _set("status", "paused")(_json(tab_vector())),
+        )
+    )
+    cases.append(
+        (
+            "WaitingItem",
+            "missing_gate",
+            "a waiting item names its gate",
+            _del("gate")(_json(waiting_item())),
+        )
+    )
+    cases.append(
+        (
+            "WaitRow",
+            "foreign_wait_kind",
+            "the wait kinds come from track_waits' vocabulary",
+            _set("wait_kind", "WAITING_LUNCH")(_json(wait_row())),
+        )
+    )
+    cases.append(
+        (
+            "BudgetStateV3",
+            "negative_committed",
+            "committed spend is never negative",
+            _set("committed_micro_usd", -1)(_json(budget_state_v3())),
+        )
+    )
+    cases.append(
+        (
+            "ReleaseTodayRow",
+            "missing_platform",
+            "a today release names its platform",
+            _del("platform")(_json(release_today_row())),
+        )
+    )
+    cases.append(
+        (
+            "EpisodeBoardRow",
+            "mini_wrong_length",
+            "the mini-stepper covers exactly tabs 5..9",
+            _set("mini", ["done"] * 4)(_json(episode_board_row())),
+        )
+    )
+    cases.append(
+        (
+            "V3SeasonProgress",
+            "too_few_tabs",
+            "the poll payload carries all eleven tabs",
+            _set("tabs", _json(v3_season_progress())["tabs"][:10])(_json(v3_season_progress())),
         )
     )
     return cases

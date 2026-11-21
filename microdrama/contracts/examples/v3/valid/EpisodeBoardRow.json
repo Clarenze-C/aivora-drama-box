@@ -1,0 +1,16 @@
+{
+  "cancelled": false,
+  "episode_id": "4bf974d9-e535-5031-8e5b-b1e7d75d88cf",
+  "episode_number": 1,
+  "mini": [
+    "done",
+    "done",
+    "running",
+    "not_started",
+    "not_started"
+  ],
+  "production_state": "RENDERING",
+  "release_state": "UNSCHEDULED",
+  "revision": 3,
+  "schema_version": "1.0"
+}

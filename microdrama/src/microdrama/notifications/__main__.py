@@ -74,10 +74,21 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     settings = Settings.from_env()
     if settings.notification_transport == "telegram":
-        # a named startup error before any pool opens, not a traceback mid-tick
-        from microdrama.notifications.credentials import load_bot_credentials
+        # C9 (#476c): the concise, named startup error the brief requires — one
+        # stderr line naming the offending path (never its content), exit 2,
+        # before any pool opens; no traceback
+        from microdrama.notifications.credentials import (
+            NotificationCredentialsError,
+            load_bot_credentials,
+        )
 
-        load_bot_credentials(settings.notification_token_path, settings.notification_chat_id_path)
+        try:
+            load_bot_credentials(
+                settings.notification_token_path, settings.notification_chat_id_path
+            )
+        except NotificationCredentialsError as exc:
+            print(f"notification sender startup failed: {exc}", file=sys.stderr)
+            return 2
     db = Database(dsn, min_size=1, max_size=4).open()
     try:
         migrate(dsn)

@@ -1420,6 +1420,78 @@ class JobService:
                 )
             return _job(updated)
 
+    def retry_failed(
+        self,
+        job_id: UUID,
+        *,
+        actor: Principal,
+    ) -> EnqueueResult:
+        """C1 (#472): the operator's retry for an ordinary terminal-failed V3 job.
+
+        The V3-sanctioned path out of ``BLOCKED_FAILED`` (resolve_reconciliation's
+        own refusal names it): a **replacement job** enqueued at the CURRENT
+        content revision — same job type, work scope and logical work, linked
+        through ``replaces_job_id`` — which passes its own admission fence; the
+        failed row itself is never rewritten. Idempotent per (failed job,
+        current revision): a repeated retry replays the same replacement.
+
+        ``actor`` must be an owner session or an operator. A V1 job (no work
+        scope) is refused: V1 re-enqueue stays with its own callers.
+        """
+        require_principal_kind(
+            actor,
+            OWNER_OR_OPERATOR_KINDS,
+            action="retry a failed job",
+            error=Unauthorized,
+        )
+        with self._db.transaction() as tx:
+            row = tx.fetchone(
+                "SELECT id, job_type, status, priority, max_attempts, input, season_id, "
+                "episode_id, extension_id, track, logical_work_id, correlation_id "
+                "FROM jobs WHERE id = %s",
+                (job_id,),
+            )
+            if row is None:
+                raise NotFound(f"job {job_id} not found")
+            if row["track"] is None:
+                raise WorkflowMismatch(
+                    "retry-from-failure is the V3 replacement arm; this job carries no "
+                    "work scope (V1 jobs re-enqueue through their own callers)",
+                    expected="v3",
+                )
+            if row["status"] != JobStatus.FAILED.value:
+                raise InvalidTransition(f"job is {row['status']}, not FAILED", status=row["status"])
+            from microdrama.core.v3_tracks import current_revision, resolve_fence_scope
+
+            current = current_revision(tx, resolve_fence_scope(row))
+            spec = JOB_SPECS_BY_TYPE.get(row["job_type"])
+            if spec is None:
+                raise SchemaInvalid(f"unknown job type {row['job_type']!r}")
+            try:
+                payload = spec.input_model.model_validate(
+                    {**row["input"], "expected_content_revision": current}
+                )
+            except ValueError as exc:
+                raise SchemaInvalid(
+                    "the stored payload does not rebuild against its job type's contract "
+                    f"({row['job_type']}): {exc}"
+                ) from exc
+            return self.enqueue(
+                tx,
+                job_type=row["job_type"],
+                semantic_key=f"retry:{job_id}:{current}",
+                payload=payload,
+                season_id=row["season_id"],
+                episode_id=row["episode_id"],
+                extension_id=row["extension_id"],
+                correlation_id=row["correlation_id"],
+                track=row["track"],
+                logical_work_id=row["logical_work_id"],
+                replaces_job_id=job_id,
+                max_attempts=row["max_attempts"],
+                priority=row["priority"],
+            )
+
     def settle_cancelled_operations(
         self,
         tx: Tx,
@@ -1443,9 +1515,12 @@ class JobService:
         NEEDS_RECONCILIATION for the operator's resolution); and
         **recovery-closed** jobs (a quarantined SUCCEEDED or reconciled FAILED
         resolution whose accounting item survived the closure — N3R4-1's separate
-        predicates: only CANCELLED jobs take ``settled_after_cancel``). A CURRENT
-        NEEDS_RECONCILIATION job is refused: it resumes through the operator
-        (A0), and its operations stay with the resumed worker / the A0
+        predicates: only CANCELLED jobs take ``settled_after_cancel``), and —
+        C1 (#472) — **ordinary FAILED** jobs: a terminal failure whose operation
+        left an unsettled reservation settles through the same observation-only
+        arm (evidence and accounting; the job STAYS FAILED, no aftermath). A
+        CURRENT NEEDS_RECONCILIATION job is refused: it resumes through the
+        operator (A0), and its operations stay with the resumed worker / the A0
         reconciler.
 
         Per-kind legal transitions through ``record_result`` only: SUBMITTED /
@@ -1514,12 +1589,12 @@ class JobService:
                     status=row["status"],
                 )
         elif row["status"] == JobStatus.FAILED.value:
-            if not (row["outcome"] or {}).get("reconciled"):
-                raise InvalidTransition(
-                    "settle_cancelled_operations serves recovery-closed jobs; this "
-                    "FAILED job was not closed by reconciliation",
-                    status=row["status"],
-                )
+            # C1 (#472): an ORDINARY FAILED job is served too — a terminal
+            # failure whose operation left an unsettled reservation (A3R-5's
+            # failed-with-usage hold) settles here; the job STAYS FAILED and
+            # takes no ``settled_after_cancel`` aftermath (that predicate is
+            # the CANCELLED population's alone, N3R4-1).
+            pass
         elif row["status"] != JobStatus.CANCELLED.value:
             raise InvalidTransition(
                 "settle_cancelled_operations serves CANCELLED jobs and the §4.1 "
