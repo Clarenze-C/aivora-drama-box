@@ -125,6 +125,59 @@ def test_ops_edge_events_render_nothing() -> None:
         render_message("llm.cancel_requested", {"invocation_id": str(uid("inv"))})
 
 
+def test_a_payload_failing_its_registered_schema_is_a_visible_render_failure() -> None:
+    """C7/#476a: rendering validates against the registered payload schema —
+    an empty gate.waiting payload raises MessageRenderError (the sender records
+    FAILED_PERMANENT/RENDER_INVALID), never a rendered /gates/None link."""
+    with pytest.raises(MessageRenderError, match="registered schema"):
+        render_message("gate.waiting", {})
+    with pytest.raises(MessageRenderError, match="registered schema"):
+        render_message("gate.waiting", {"activation_id": str(uid("act"))})  # still not the schema
+    # the committed valid examples still render (round-trip through their schemas)
+    for name, payload in _payload_examples().items():
+        assert render_message(name, payload).deep_link.startswith("https://")
+
+
+def test_an_invalid_payload_never_reaches_the_transport_as_delivered(db) -> None:
+    """End to end: an intent whose event payload violates its registered schema
+    stops as FAILED_PERMANENT — the transport sends nothing, /gates/None never
+    goes out, and the dead letter names the render defect."""
+    with db.transaction() as tx:
+        event = append_event(
+            tx,
+            aggregate_type="season",
+            aggregate_id=uid("season"),
+            event_type="gate.waiting",
+            payload={},  # the empty payload the review named
+            correlation_id=uuid4(),
+            occurred_at=NOW,
+        )
+    OutboxDispatcher(
+        db, transport="msg-test", publish=lambda e: None, handlers=(DramaboxBotHandler(),)
+    ).dispatch_pending()
+    transport = FakeTelegramTransport([delivered(1)])
+    NotificationSender(
+        db,
+        transport=transport,
+        clock=SystemClock(),
+        ids=UuidIds(),
+        deep_link_base="https://x.example",
+    ).tick(NOW)
+    assert transport.send_count == 0  # nothing went out — there is no message to send
+    with db.transaction(readonly=True) as tx:
+        intent = tx.fetchone("SELECT * FROM notification_intents WHERE event_id=%s", (event.event_id,))
+        attempt = tx.fetchone(
+            "SELECT a.* FROM notification_attempts a JOIN notification_intents i "
+            "ON i.id=a.intent_id WHERE i.event_id=%s",
+            (event.event_id,),
+        )
+    assert intent["state"] == "DEAD_LETTER"  # the intent stops visibly
+    assert intent["dead_letter_reason"] == "PERMANENT_4XX"
+    assert attempt["state"] == "FAILED_PERMANENT"
+    assert attempt["error_kind"] == "RENDER_INVALID"
+    assert attempt["provider_message_id"] is None
+
+
 def test_the_wire_request_carries_no_approval_affordances(db) -> None:
     """Through the whole chain: the live transport's wire body is text+link only."""
     examples = _payload_examples()
