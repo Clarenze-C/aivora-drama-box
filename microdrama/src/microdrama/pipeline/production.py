@@ -313,14 +313,14 @@ class ProductionWorld:
 
     settings: Settings
     db: Database
-    store: FilesystemObjectStore
+    store: FilesystemObjectStore | None
     clock: Clock
     ids: IdGenerator
     jobs: JobService
     idempotency: IdempotencyService
     budget: BudgetService
     auth: AuthService
-    review: ReviewService
+    review: ReviewService | None
     v3_decision: Any
     v3_tracks: TrackService
     v3_amendments: Any
@@ -402,7 +402,7 @@ def build_production_world(
     *,
     clock: Clock | None = None,
     ids: IdGenerator | None = None,
-    store: FilesystemObjectStore | None = None,
+    with_store: bool = True,
 ) -> ProductionWorld:
     """The production composition entry point (phase-A §2.7, A0 §5.7).
 
@@ -411,10 +411,15 @@ def build_production_world(
     additionally refuses a set ``MICRODRAMA_TEST_WORKER_WORLD`` loudly), and no
     provider enabled without a current qualification: the gate runs at the end
     of the build and the world refuses to exist otherwise.
+
+    ``with_store=False`` composes the scheduler's storeless world (spec §9.2.2:
+    the object store is a serve/worker dependency, never the scheduler's) — no
+    store, no review service.
     """
     clock = clock or SystemClock()
     ids = ids or UuidIds()
-    if store is None:
+    store: FilesystemObjectStore | None = None
+    if with_store:
         if settings.object_store_root is None:
             raise ValueError("the production composition needs an object store root")
         store = FilesystemObjectStore(settings.object_store_root)
@@ -432,18 +437,20 @@ def build_production_world(
     budget = BudgetService(db, clock, ids, settings, idempotency=idempotency)
     jobs = JobService(db, clock, ids)
     auth = AuthService(db, _DatabaseClock(db), ids)
-    review = ReviewService(
-        db,
-        clock,
-        ids,
-        jobs=jobs,
-        idempotency=idempotency,
-        budget=budget,
-        store=store,
-        release_conditions_fn=not_configured_release_conditions,
-        approval_hooks=(),
-        identity_lock_hook=None,
-    )
+    review = None
+    if store is not None:
+        review = ReviewService(
+            db,
+            clock,
+            ids,
+            jobs=jobs,
+            idempotency=idempotency,
+            budget=budget,
+            store=store,
+            release_conditions_fn=not_configured_release_conditions,
+            approval_hooks=(),
+            identity_lock_hook=None,
+        )
     llm_client = LlmGatewayClient(settings.llm_gateway_socket)
     llm_reconciler = LlmReconciler(jobs, db, llm_client, clock)
     tracks = TrackService(
@@ -481,6 +488,71 @@ def build_production_world(
     return world
 
 
+#: The provider-bound catalog triggers the production scheduler does NOT fire
+#: (absent until D ships their adapters; A6c note §3). The registry itself is
+#: untouched — the selection is the composition's.
+_PROVIDER_BOUND_TRIGGERS = frozenset({"w05-render-dispatch", "w05-render-poll", "w12-gpu-janitor"})
+
+
+def production_triggers() -> frozenset[str]:
+    """The durable trigger set: every catalog schedule id except the
+    render/GPU-provider-bound ones."""
+    from microdrama.scheduling.registry import default_catalog
+
+    return frozenset(
+        {s.schedule_id for s in default_catalog().schedules} - _PROVIDER_BOUND_TRIGGERS
+    )
+
+
+class QualificationExpiredAtSend(Exception):
+    """The sender's dispatch seam refused a send: an enabled provider's
+    qualification is no longer current (nothing was sent)."""
+
+
+class QualifiedTransport:
+    """The sender's dispatch seam (A6c note §5.2): every send re-checks the
+    enabled providers' qualification currency first; a non-current row refuses
+    the attempt (raises, nothing sent) — the same shape the worker's
+    ``dispatch_admission`` gate gives jobs."""
+
+    def __init__(self, db: Database, settings: Settings, inner: Any, *, now_fn: Any) -> None:
+        self._db = db
+        self._settings = settings
+        self._inner = inner
+        self._now_fn = now_fn
+
+    def send(self, text: str, deep_link: str, *, possible_duplicate: bool = False):
+        pieces = qualification_missing(self._db, self._settings, now=self._now_fn())
+        if pieces:
+            raise QualificationExpiredAtSend("; ".join(pieces))
+        return self._inner.send(text, deep_link, possible_duplicate=possible_duplicate)
+
+
+def production_sender_transport(db: Database, settings: Settings):
+    """The sender's production arm (A6a's explicit A6c hook): the role checks
+    (DB reachable, migrations at the head), the qualification gate for the live
+    transport, then the transport Settings selects — the fake transport stays
+    the default and needs no qualification. The telegram credential pre-check
+    already ran in the entry point before any of this."""
+    from microdrama.notifications.transport import build_transport
+
+    try:
+        with db.transaction(readonly=True) as tx:
+            tx.fetchval("SELECT 1")
+    except Exception as exc:  # noqa: BLE001 - a named exit, never a traceback
+        fail_closed(ROLE_SENDER, [f"database unreachable: {exc}"])
+    missing = _missing_migration_versions(db)
+    if missing:
+        fail_closed(ROLE_SENDER, [f"migrations not at head (missing {', '.join(missing)})"])
+    pieces = qualification_missing(db, settings, now=SystemClock().now())
+    if pieces:
+        fail_closed(ROLE_SENDER, pieces)
+    transport = build_transport(settings)
+    if telegram_enabled(settings):
+        transport = QualifiedTransport(db, settings, transport, now_fn=SystemClock().now)
+    return transport
+
+
 def production_components(world: ProductionWorld):
     """The serve app's components from the production world. Unlike staging
     (which wires no queue probe), the production composition wires one over the
@@ -504,7 +576,9 @@ __all__ = [
     "EnabledProvider",
     "ProductionStartupRefused",
     "ProductionWorld",
+    "QualificationExpiredAtSend",
     "QualificationStatus",
+    "QualifiedTransport",
     "ROLE_SCHEDULER",
     "ROLE_SENDER",
     "ROLE_SERVE",
@@ -518,6 +592,8 @@ __all__ = [
     "llm_gateway_enabled",
     "prepare_production_role",
     "production_components",
+    "production_sender_transport",
+    "production_triggers",
     "qualification_dispatch_blockers",
     "qualification_missing",
     "qualification_status",

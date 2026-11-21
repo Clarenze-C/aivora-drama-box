@@ -692,7 +692,11 @@ def test_scheduler_production_cold_boot_without_its_own_health(db_dsn, tmp_path)
 def test_scheduler_production_fails_closed_on_head(db_dsn, tmp_path) -> None:
     dsn = _fresh_stale_db(db_dsn)
     code, out, err = _run(
-        "microdrama.scheduling", dsn, str(tmp_path / "unused"), "--composition", "production",
+        "microdrama.scheduling",
+        dsn,
+        str(tmp_path / "unused"),
+        "--composition",
+        "production",
         env_extra={"MICRODRAMA_SKIP_MIGRATE": "1"},
     )
     assert code == 2
@@ -736,8 +740,12 @@ def test_sender_production_runs_with_the_fake_transport_under_offline_env(db_dsn
     migrate(db_dsn)
     token = tmp_path / "token"  # deliberately absent: nothing may read it
     code, out, err = _run(
-        "microdrama.notifications", db_dsn, str(tmp_path / "unused"),
-        "--composition", "production", "--once",
+        "microdrama.notifications",
+        db_dsn,
+        str(tmp_path / "unused"),
+        "--composition",
+        "production",
+        "--once",
         env_extra={
             "MICRODRAMA_NOTIFICATION_TOKEN_PATH": str(token),
             "MICRODRAMA_NOTIFICATION_CHAT_ID_PATH": str(tmp_path / "chat"),
@@ -750,8 +758,12 @@ def test_sender_production_runs_with_the_fake_transport_under_offline_env(db_dsn
 def test_sender_production_fails_closed_on_head(db_dsn, tmp_path) -> None:
     dsn = _fresh_stale_db(db_dsn)
     code, out, err = _run(
-        "microdrama.notifications", dsn, str(tmp_path / "unused"),
-        "--composition", "production", "--once",
+        "microdrama.notifications",
+        dsn,
+        str(tmp_path / "unused"),
+        "--composition",
+        "production",
+        "--once",
         env_extra={"MICRODRAMA_SKIP_MIGRATE": "1"},
     )
     assert code == 2
@@ -769,8 +781,12 @@ def test_sender_production_telegram_refuses_without_a_qualification(db_dsn, tmp_
     chat = tmp_path / "chat"
     chat.write_text("100\n")
     code, out, err = _run(
-        "microdrama.notifications", db_dsn, str(tmp_path / "unused"),
-        "--composition", "production", "--once",
+        "microdrama.notifications",
+        db_dsn,
+        str(tmp_path / "unused"),
+        "--composition",
+        "production",
+        "--once",
         env_extra={
             "MICRODRAMA_EXECUTION_MODE": "CONTROLLED_ACCOUNT_TEST",
             "MICRODRAMA_PUBLIC_ACTIONS_ENABLED": "true",
@@ -804,17 +820,25 @@ def test_sender_production_telegram_runs_with_a_current_qualification(db_dsn, tm
         "MICRODRAMA_NOTIFICATION_CHAT_ID_PATH": str(chat),
     }
     settings = Settings.from_env(_child_env(db_dsn, str(tmp_path), **env))
-    _qualify(
-        Database(db_dsn),
-        provider=PROVIDER_TELEGRAM,
-        configuration_hash=configuration_hash(PROVIDER_TELEGRAM, settings),
-        qualified_at=datetime.now(UTC) - timedelta(hours=1),
-        expires_at=datetime.now(UTC) + timedelta(days=7),
-    )
+    seed_db = Database(db_dsn).open()
+    try:
+        _qualify(
+            seed_db,
+            provider=PROVIDER_TELEGRAM,
+            configuration_hash=configuration_hash(PROVIDER_TELEGRAM, settings),
+            qualified_at=datetime.now(UTC) - timedelta(hours=1),
+            expires_at=datetime.now(UTC) + timedelta(days=7),
+        )
+    finally:
+        seed_db.close()
     # no intents exist, so the live transport is never dialled
     code, out, err = _run(
-        "microdrama.notifications", db_dsn, str(tmp_path / "unused"),
-        "--composition", "production", "--once",
+        "microdrama.notifications",
+        db_dsn,
+        str(tmp_path / "unused"),
+        "--composition",
+        "production",
+        "--once",
         env_extra=env,
     )
     assert code == 0, err
@@ -824,9 +848,7 @@ def test_sender_no_flag_path_is_unchanged(db_dsn, tmp_path) -> None:
     from microdrama.persistence import migrate
 
     migrate(db_dsn)
-    code, out, err = _run(
-        "microdrama.notifications", db_dsn, str(tmp_path / "unused"), "--once"
-    )
+    code, out, err = _run("microdrama.notifications", db_dsn, str(tmp_path / "unused"), "--once")
     assert code == 0, err
 
 
@@ -838,10 +860,10 @@ class _StubTransport:
         self.sent: list[str] = []
 
     def send(self, text: str, deep_link: str, *, possible_duplicate: bool = False):
-        self.sent.append(text)
-        from microdrama.notifications.transport import SendOutcome
+        from microdrama.notifications.transport import delivered
 
-        return SendOutcome(delivered=True, message_id=1)
+        self.sent.append(text)
+        return delivered(1)
 
 
 def test_qualified_transport_sends_only_while_the_row_is_current(db: Database, tmp_path) -> None:
@@ -850,8 +872,8 @@ def test_qualified_transport_sends_only_while_the_row_is_current(db: Database, t
     transport is never called)."""
     from microdrama.pipeline.production import (
         PROVIDER_TELEGRAM,
-        QualifiedTransport,
         QualificationExpiredAtSend,
+        QualifiedTransport,
         configuration_hash,
     )
 
@@ -869,7 +891,7 @@ def test_qualified_transport_sends_only_while_the_row_is_current(db: Database, t
     )
     stub = _StubTransport()
     now = {"at": NOW}
-    wrapped = QualifiedTransport(db, settings, stub, clock=lambda: now["at"])
+    wrapped = QualifiedTransport(db, settings, stub, now_fn=lambda: now["at"])
     wrapped.send("hello", "https://x")
     assert stub.sent == ["hello"]
     # time passes the row's expiry after startup: the send is refused

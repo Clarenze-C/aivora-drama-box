@@ -7,8 +7,9 @@ The process is stateless apart from the ``notification_*`` rows, and it is a
 process, never a queue lane (spec §4): the per-queue worker set is untouched.
 
 The offline composition is the default (fake transport — no credential read, no
-network). ``--composition production`` is A6c's wiring; until then it fails
-closed with a named error.
+network). ``--composition production`` is A6c's wiring: the sender role checks
+(DB at the migration head) and the qualification gate for the live transport
+(``pipeline.production.production_sender_transport``).
 """
 
 from __future__ import annotations
@@ -22,8 +23,7 @@ from microdrama.persistence import Database, migrate
 
 
 def build_sender(db: Database, settings: Settings, *, composition: str = "offline"):
-    """The composition hook: offline (fake transport) today, production is A6c's."""
-    from microdrama.contracts.errors import NotAvailable
+    """The composition hook: offline (fake transport) | production (A6c)."""
     from microdrama.core.clock import SystemClock, UuidIds
     from microdrama.notifications.sender import NotificationSender
     from microdrama.notifications.transport import build_transport
@@ -31,12 +31,13 @@ def build_sender(db: Database, settings: Settings, *, composition: str = "offlin
     if composition == "offline":
         transport = build_transport(settings)
     elif composition == "production":
-        # A6c wires the qualified production composition (spec §9.2); refusing
-        # here keeps the flag honest instead of silently degrading offline
-        raise NotAvailable(
-            "the production notification composition arrives with A6c; "
-            "run without --composition for the offline default"
-        )
+        # A6c (spec §9.2): the qualified production composition — the sender's
+        # role checks and the live transport's qualification gate live in the
+        # composition module; the fake transport stays the default and needs
+        # no qualification
+        from microdrama.pipeline.production import production_sender_transport
+
+        transport = production_sender_transport(db, settings)
     else:
         raise SystemExit(f"unknown composition: {composition}")
     return NotificationSender(
@@ -80,7 +81,11 @@ def main(argv: list[str] | None = None) -> int:
         load_bot_credentials(settings.notification_token_path, settings.notification_chat_id_path)
     db = Database(dsn, min_size=1, max_size=4).open()
     try:
-        migrate(dsn)
+        # A6c: honoured exactly as serve/worker honour it, so the production
+        # arm's migrations-at-head check is reachable (a skipped migrate against
+        # a stale database fails closed by name instead of silently migrating)
+        if os.environ.get("MICRODRAMA_SKIP_MIGRATE") != "1":
+            migrate(dsn)
         sender = build_sender(db, settings, composition=args.composition)
         if args.once:
             sender.tick()
