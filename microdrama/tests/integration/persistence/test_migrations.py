@@ -1661,7 +1661,7 @@ def test_a6a_0040_notifications_upgrade(pg_server_dsn: str) -> None:
         with db.transaction(readonly=True) as tx:
             before = [dict(r) for r in tx.fetchall("SELECT * FROM domain_events ORDER BY 1")]
 
-        assert migrate(dsn) == ["0040"]
+        assert migrate(dsn) == ["0040", "0050"]
 
         with db.transaction(readonly=True) as tx:
             after = [dict(r) for r in tx.fetchall("SELECT * FROM domain_events ORDER BY 1")]
@@ -1788,7 +1788,7 @@ def test_a6b_0050_scheduler_tables_upgrade(pg_server_dsn: str) -> None:
                 for t in ("seasons", "episodes", "approval_events", "jobs")
             }
 
-    assert migrate(dsn) == ["0050"]
+    assert migrate(dsn) == ["0040", "0050"]
 
     with Database(dsn) as db:
         with db.transaction(readonly=True) as tx:
