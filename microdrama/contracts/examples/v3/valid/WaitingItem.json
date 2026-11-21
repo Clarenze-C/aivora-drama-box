@@ -1,0 +1,11 @@
+{
+  "activation_id": "5f8f192d-246f-5e86-a14f-cd18fdb89a2b",
+  "binding_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "decide_route": "/ui/v3/seasons/00000000-0000-5000-8000-000000000001/gates/STORY_LOCK",
+  "episode_id": null,
+  "extension_id": null,
+  "gate": "STORY_LOCK",
+  "opened_at": "2026-11-19T02:00:00Z",
+  "schema_version": "1.0",
+  "season_id": "fb40e0a9-8723-547c-b6ef-13987b795012"
+}

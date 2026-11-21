@@ -1,0 +1,41 @@
+{
+  "$id": "urn:microdrama:contracts:2.18.0:TabProgress",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The tab's denominator, always explained; indeterminate is never fabricated.",
+  "properties": {
+    "accepted": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Accepted",
+      "type": "integer"
+    },
+    "basis": {
+      "default": "",
+      "title": "Basis",
+      "type": "string"
+    },
+    "progress_bp": {
+      "anyOf": [
+        {
+          "maximum": 10000,
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Progress Bp"
+    },
+    "required": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Required",
+      "type": "integer"
+    }
+  },
+  "title": "TabProgress",
+  "type": "object"
+}

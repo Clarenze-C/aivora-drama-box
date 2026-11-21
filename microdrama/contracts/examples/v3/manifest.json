@@ -11,6 +11,12 @@
     "model": "AmendmentImpact",
     "reason": "a closure always marks at least the amended scope"
   },
+  "examples/v3/invalid/BudgetStateV3__negative_committed.json": {
+    "expect": "invalid",
+    "json_schema_rejects": true,
+    "model": "BudgetStateV3",
+    "reason": "committed spend is never negative"
+  },
   "examples/v3/invalid/BudgetThresholdPayload__threshold_out_of_range.json": {
     "expect": "invalid",
     "json_schema_rejects": true,
@@ -22,6 +28,12 @@
     "json_schema_rejects": true,
     "model": "BufferLowPayload",
     "reason": "the claimed summary date is a real ISO calendar date"
+  },
+  "examples/v3/invalid/EpisodeBoardRow__mini_wrong_length.json": {
+    "expect": "invalid",
+    "json_schema_rejects": true,
+    "model": "EpisodeBoardRow",
+    "reason": "the mini-stepper covers exactly tabs 5..9"
   },
   "examples/v3/invalid/GateWaitingPayload__missing_activation.json": {
     "expect": "invalid",
@@ -59,6 +71,12 @@
     "model": "ReleasePublishedPayload",
     "reason": "a published release names at least one platform"
   },
+  "examples/v3/invalid/ReleaseTodayRow__missing_platform.json": {
+    "expect": "invalid",
+    "json_schema_rejects": true,
+    "model": "ReleaseTodayRow",
+    "reason": "a today release names its platform"
+  },
   "examples/v3/invalid/ReviewReadyPayload__no_episode.json": {
     "expect": "invalid",
     "json_schema_rejects": true,
@@ -82,6 +100,24 @@
     "json_schema_rejects": true,
     "model": "SummaryDailyPayload",
     "reason": "an unavailable metric carries its reason, never its value"
+  },
+  "examples/v3/invalid/TabPrimaryAction__enabled_with_disabled_reason.json": {
+    "expect": "invalid",
+    "json_schema_rejects": true,
+    "model": "TabPrimaryAction",
+    "reason": "an enabled action states no disabled reason"
+  },
+  "examples/v3/invalid/TabProgress__bp_above_100_percent.json": {
+    "expect": "invalid",
+    "json_schema_rejects": true,
+    "model": "TabProgress",
+    "reason": "a tab's progress never exceeds 100 percent"
+  },
+  "examples/v3/invalid/TabVector__foreign_status.json": {
+    "expect": "invalid",
+    "json_schema_rejects": true,
+    "model": "TabVector",
+    "reason": "the status vocabulary is the seven TabStatus values"
   },
   "examples/v3/invalid/TrackBlockedPayload__foreign_track.json": {
     "expect": "invalid",
@@ -173,6 +209,24 @@
     "model": "V3ScopedStepInput",
     "reason": "the expected content revision is never negative"
   },
+  "examples/v3/invalid/V3SeasonProgress__too_few_tabs.json": {
+    "expect": "invalid",
+    "json_schema_rejects": true,
+    "model": "V3SeasonProgress",
+    "reason": "the poll payload carries all eleven tabs"
+  },
+  "examples/v3/invalid/WaitRow__foreign_wait_kind.json": {
+    "expect": "invalid",
+    "json_schema_rejects": true,
+    "model": "WaitRow",
+    "reason": "the wait kinds come from track_waits' vocabulary"
+  },
+  "examples/v3/invalid/WaitingItem__missing_gate.json": {
+    "expect": "invalid",
+    "json_schema_rejects": true,
+    "model": "WaitingItem",
+    "reason": "a waiting item names its gate"
+  },
   "examples/v3/valid/AmendmentAppliedPayload.json": {
     "canonical_sha256": "9df3123676b16ba28e50a9c880a525bc35ea8c40d31ac463ef0485cf358e7d75",
     "expect": "valid",
@@ -183,6 +237,11 @@
     "expect": "valid",
     "model": "AmendmentImpact"
   },
+  "examples/v3/valid/BudgetStateV3.json": {
+    "canonical_sha256": "0d35aaaa8982884ea88188c9df03b59d4a6f0e614a6947abb067e7732011f302",
+    "expect": "valid",
+    "model": "BudgetStateV3"
+  },
   "examples/v3/valid/BudgetThresholdPayload.json": {
     "canonical_sha256": "09971d811d3295a192ea2b9c1394c3e26782505847daed6c0fd88fc45d8d1ac7",
     "expect": "valid",
@@ -192,6 +251,11 @@
     "canonical_sha256": "559de0cda4e5fc52051d88852ff6b0e2510eb930738a93d91abce4747451c267",
     "expect": "valid",
     "model": "BufferLowPayload"
+  },
+  "examples/v3/valid/EpisodeBoardRow.json": {
+    "canonical_sha256": "30ee6b79817b13ccbf1f4ec778855f7fc34af0756be66ec5f345f2862f80375e",
+    "expect": "valid",
+    "model": "EpisodeBoardRow"
   },
   "examples/v3/valid/GateWaitingPayload.json": {
     "canonical_sha256": "b2f7fe467e387d81bd9ea862032fde09d84ba04149dc37123a8efdc233fee772",
@@ -223,6 +287,11 @@
     "expect": "valid",
     "model": "ReleasePublishedPayload"
   },
+  "examples/v3/valid/ReleaseTodayRow.json": {
+    "canonical_sha256": "245019fe60e700921d94016a1f5c6ec337398ad2d5bb8eb5c91ac3ea4f2582e1",
+    "expect": "valid",
+    "model": "ReleaseTodayRow"
+  },
   "examples/v3/valid/ReviewReadyPayload.json": {
     "canonical_sha256": "1ff4dd6033e1184c24423f50b0e6fd58dafa90cea82d2a4145b9b9938e145d9a",
     "expect": "valid",
@@ -242,6 +311,21 @@
     "canonical_sha256": "700cc8e3307841d1850f7c867012ba06167fb048b9d611a931d7842fe5d9ef6a",
     "expect": "valid",
     "model": "SummaryDailyPayload"
+  },
+  "examples/v3/valid/TabPrimaryAction.json": {
+    "canonical_sha256": "92edced65575846452bd60c22f653cf25366fcdda75fcefbade9e0c328bfe9e8",
+    "expect": "valid",
+    "model": "TabPrimaryAction"
+  },
+  "examples/v3/valid/TabProgress.json": {
+    "canonical_sha256": "ba83bcbfb7f0d6dab9434ef203f235a5ca2d13573b30b59af8608206eca5bcfb",
+    "expect": "valid",
+    "model": "TabProgress"
+  },
+  "examples/v3/valid/TabVector.json": {
+    "canonical_sha256": "becd5f4a3b49791519c9de32d81061ea13f21a50707b07eaa16a2e26c8b950bf",
+    "expect": "valid",
+    "model": "TabVector"
   },
   "examples/v3/valid/TrackBlockedPayload.json": {
     "canonical_sha256": "d15bf79e9d8d6dc0fceb06e99ec8af58b46e9e599590615b179029b02cbbe358",
@@ -292,5 +376,20 @@
     "canonical_sha256": "4d30555d9b2cc4ba86493509c4f7d9daa8b4b386f4ed30117b78f7fdf5b733b8",
     "expect": "valid",
     "model": "V3ScopedStepInput"
+  },
+  "examples/v3/valid/V3SeasonProgress.json": {
+    "canonical_sha256": "78caf55b15d9575cbcb9cd0981a3a1883d9e931e5152259740b8a6f313ac21f9",
+    "expect": "valid",
+    "model": "V3SeasonProgress"
+  },
+  "examples/v3/valid/WaitRow.json": {
+    "canonical_sha256": "db7eade29399a55d9ed17338408cd8876417fab5f9fc28e69f56d49f5fc33452",
+    "expect": "valid",
+    "model": "WaitRow"
+  },
+  "examples/v3/valid/WaitingItem.json": {
+    "canonical_sha256": "54f59545d5acbaa564a84ef00c1f66f0c540aeee0326949b9b008ee481c679c5",
+    "expect": "valid",
+    "model": "WaitingItem"
   }
 }

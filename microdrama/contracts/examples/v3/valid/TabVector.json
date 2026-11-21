@@ -1,0 +1,23 @@
+{
+  "gate": "STORY_LOCK",
+  "label": "Episode builder",
+  "primary_action": {
+    "disabled_reason": null,
+    "enabled": true,
+    "label": "Decide Episode builder",
+    "route": "/ui/v3/seasons/00000000-0000-5000-8000-000000000001/gates/STORY_LOCK"
+  },
+  "progress": {
+    "accepted": 3,
+    "basis": "4 logical work units",
+    "progress_bp": 7500,
+    "required": 4
+  },
+  "schema_version": "1.0",
+  "scope": "season",
+  "status": "waiting_for_you",
+  "status_reason": "STORY_LOCK is open",
+  "tab": "3",
+  "unavailable_reason": "the Episode builder work screen ships with phase B",
+  "waiting_for_you": true
+}

@@ -1,0 +1,77 @@
+{
+  "$defs": {
+    "TabStatus": {
+      "description": "SPEC §3.2's seven tab statuses, exactly.",
+      "enum": [
+        "not_started",
+        "running",
+        "waiting_for_you",
+        "done",
+        "locked",
+        "waiting_for_quota",
+        "blocked"
+      ],
+      "title": "TabStatus",
+      "type": "string"
+    }
+  },
+  "$id": "urn:microdrama:contracts:2.18.0:EpisodeBoardRow",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One episode of the board: the mini-stepper for tabs 5–9 (the same rule\norder, computed for THIS episode) plus its own status text.",
+  "properties": {
+    "cancelled": {
+      "title": "Cancelled",
+      "type": "boolean"
+    },
+    "episode_id": {
+      "format": "uuid",
+      "title": "Episode Id",
+      "type": "string"
+    },
+    "episode_number": {
+      "title": "Episode Number",
+      "type": "integer"
+    },
+    "mini": {
+      "items": {
+        "$ref": "#/$defs/TabStatus"
+      },
+      "maxItems": 5,
+      "minItems": 5,
+      "title": "Mini",
+      "type": "array"
+    },
+    "production_state": {
+      "title": "Production State",
+      "type": "string"
+    },
+    "release_state": {
+      "title": "Release State",
+      "type": "string"
+    },
+    "revision": {
+      "minimum": 0,
+      "title": "Revision",
+      "type": "integer"
+    },
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "description": "Unsupported/stale versions are rejected",
+      "title": "Schema Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "episode_id",
+    "episode_number",
+    "production_state",
+    "release_state",
+    "cancelled",
+    "revision",
+    "mini"
+  ],
+  "title": "EpisodeBoardRow",
+  "type": "object"
+}

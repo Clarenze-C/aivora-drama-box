@@ -1,0 +1,332 @@
+{
+  "budget": {
+    "capacity_micro_usd": 1000000,
+    "committed_micro_usd": 8000000,
+    "effective_cap_micro_usd": 10000000,
+    "forecast_micro_usd": 9000000,
+    "paid_dispatch_blocked": false,
+    "phase": "STORY_LOCKED",
+    "schema_version": "1.0",
+    "setup_committed_micro_usd": 2000000
+  },
+  "content_revision": 2,
+  "episodes": [
+    {
+      "cancelled": false,
+      "episode_id": "4bf974d9-e535-5031-8e5b-b1e7d75d88cf",
+      "episode_number": 1,
+      "mini": [
+        "done",
+        "done",
+        "running",
+        "not_started",
+        "not_started"
+      ],
+      "production_state": "RENDERING",
+      "release_state": "UNSCHEDULED",
+      "revision": 3,
+      "schema_version": "1.0"
+    }
+  ],
+  "planning_state": "STORY_LOCKED",
+  "release_state": "NOT_SCHEDULED",
+  "schema_version": "1.0",
+  "scope_revision": 4,
+  "season_id": "fb40e0a9-8723-547c-b6ef-13987b795012",
+  "selected_episode_id": "4bf974d9-e535-5031-8e5b-b1e7d75d88cf",
+  "tabs": [
+    {
+      "gate": "SEASON_CONCEPT",
+      "label": "Script Maker",
+      "primary_action": {
+        "disabled_reason": "not started yet",
+        "enabled": false,
+        "label": "Next",
+        "route": "/ui/v3/seasons/00000000-0000-5000-8000-000000000001?tab=1"
+      },
+      "progress": {
+        "accepted": 3,
+        "basis": "4 logical work units",
+        "progress_bp": 7500,
+        "required": 4
+      },
+      "schema_version": "1.0",
+      "scope": "season",
+      "status": "done",
+      "status_reason": "stage complete",
+      "tab": "1",
+      "unavailable_reason": null,
+      "waiting_for_you": false
+    },
+    {
+      "gate": null,
+      "label": "Bible",
+      "primary_action": {
+        "disabled_reason": "not started yet",
+        "enabled": false,
+        "label": "Next",
+        "route": "/ui/v3/seasons/00000000-0000-5000-8000-000000000001?tab=2"
+      },
+      "progress": {
+        "accepted": 3,
+        "basis": "4 logical work units",
+        "progress_bp": 7500,
+        "required": 4
+      },
+      "schema_version": "1.0",
+      "scope": "season",
+      "status": "done",
+      "status_reason": "stage complete",
+      "tab": "2",
+      "unavailable_reason": null,
+      "waiting_for_you": false
+    },
+    {
+      "gate": "STORY_LOCK",
+      "label": "Episode builder",
+      "primary_action": {
+        "disabled_reason": null,
+        "enabled": true,
+        "label": "Decide Episode builder",
+        "route": "/ui/v3/seasons/00000000-0000-5000-8000-000000000001/gates/STORY_LOCK"
+      },
+      "progress": {
+        "accepted": 3,
+        "basis": "4 logical work units",
+        "progress_bp": 7500,
+        "required": 4
+      },
+      "schema_version": "1.0",
+      "scope": "season",
+      "status": "waiting_for_you",
+      "status_reason": "STORY_LOCK is open",
+      "tab": "3",
+      "unavailable_reason": null,
+      "waiting_for_you": true
+    },
+    {
+      "gate": "CAST_LOCK",
+      "label": "Character bible",
+      "primary_action": {
+        "disabled_reason": "not started yet",
+        "enabled": false,
+        "label": "Next",
+        "route": "/ui/v3/seasons/00000000-0000-5000-8000-000000000001?tab=4"
+      },
+      "progress": {
+        "accepted": 0,
+        "basis": "",
+        "progress_bp": null,
+        "required": 0
+      },
+      "schema_version": "1.0",
+      "scope": "season",
+      "status": "not_started",
+      "status_reason": null,
+      "tab": "4",
+      "unavailable_reason": null,
+      "waiting_for_you": false
+    },
+    {
+      "gate": null,
+      "label": "Directing",
+      "primary_action": {
+        "disabled_reason": "not started yet",
+        "enabled": false,
+        "label": "Next",
+        "route": "/ui/v3/seasons/00000000-0000-5000-8000-000000000001?tab=5"
+      },
+      "progress": {
+        "accepted": 3,
+        "basis": "4 logical work units",
+        "progress_bp": 7500,
+        "required": 4
+      },
+      "schema_version": "1.0",
+      "scope": "episode",
+      "status": "done",
+      "status_reason": "stage complete",
+      "tab": "5",
+      "unavailable_reason": null,
+      "waiting_for_you": false
+    },
+    {
+      "gate": null,
+      "label": "I2V + voice",
+      "primary_action": {
+        "disabled_reason": "not started yet",
+        "enabled": false,
+        "label": "Next",
+        "route": "/ui/v3/seasons/00000000-0000-5000-8000-000000000001?tab=6"
+      },
+      "progress": {
+        "accepted": 3,
+        "basis": "4 logical work units",
+        "progress_bp": 7500,
+        "required": 4
+      },
+      "schema_version": "1.0",
+      "scope": "episode",
+      "status": "running",
+      "status_reason": "work is in flight",
+      "tab": "6",
+      "unavailable_reason": null,
+      "waiting_for_you": false
+    },
+    {
+      "gate": null,
+      "label": "Edit",
+      "primary_action": {
+        "disabled_reason": "not started yet",
+        "enabled": false,
+        "label": "Next",
+        "route": "/ui/v3/seasons/00000000-0000-5000-8000-000000000001?tab=7"
+      },
+      "progress": {
+        "accepted": 0,
+        "basis": "",
+        "progress_bp": null,
+        "required": 0
+      },
+      "schema_version": "1.0",
+      "scope": "episode",
+      "status": "not_started",
+      "status_reason": null,
+      "tab": "7",
+      "unavailable_reason": null,
+      "waiting_for_you": false
+    },
+    {
+      "gate": null,
+      "label": "Captions/hashtags/thumbnail",
+      "primary_action": {
+        "disabled_reason": "not started yet",
+        "enabled": false,
+        "label": "Next",
+        "route": "/ui/v3/seasons/00000000-0000-5000-8000-000000000001?tab=8"
+      },
+      "progress": {
+        "accepted": 0,
+        "basis": "",
+        "progress_bp": null,
+        "required": 0
+      },
+      "schema_version": "1.0",
+      "scope": "episode",
+      "status": "not_started",
+      "status_reason": null,
+      "tab": "8",
+      "unavailable_reason": null,
+      "waiting_for_you": false
+    },
+    {
+      "gate": "EPISODE_FINAL",
+      "label": "Review + approve",
+      "primary_action": {
+        "disabled_reason": "not started yet",
+        "enabled": false,
+        "label": "Next",
+        "route": "/ui/v3/seasons/00000000-0000-5000-8000-000000000001?tab=9"
+      },
+      "progress": {
+        "accepted": 3,
+        "basis": "4 logical work units",
+        "progress_bp": 7500,
+        "required": 4
+      },
+      "schema_version": "1.0",
+      "scope": "episode",
+      "status": "locked",
+      "status_reason": "EPISODE_FINAL approved",
+      "tab": "9",
+      "unavailable_reason": null,
+      "waiting_for_you": false
+    },
+    {
+      "gate": null,
+      "label": "Teaser",
+      "primary_action": {
+        "disabled_reason": "not started yet",
+        "enabled": false,
+        "label": "Next",
+        "route": "/ui/v3/seasons/00000000-0000-5000-8000-000000000001?tab=10"
+      },
+      "progress": {
+        "accepted": 0,
+        "basis": "",
+        "progress_bp": null,
+        "required": 0
+      },
+      "schema_version": "1.0",
+      "scope": "season",
+      "status": "not_started",
+      "status_reason": null,
+      "tab": "10",
+      "unavailable_reason": null,
+      "waiting_for_you": false
+    },
+    {
+      "gate": null,
+      "label": "Launch",
+      "primary_action": {
+        "disabled_reason": "not started yet",
+        "enabled": false,
+        "label": "Next",
+        "route": "/ui/v3/seasons/00000000-0000-5000-8000-000000000001?tab=launch"
+      },
+      "progress": {
+        "accepted": 0,
+        "basis": "",
+        "progress_bp": null,
+        "required": 0
+      },
+      "schema_version": "1.0",
+      "scope": "season",
+      "status": "not_started",
+      "status_reason": null,
+      "tab": "launch",
+      "unavailable_reason": null,
+      "waiting_for_you": false
+    }
+  ],
+  "today_releases": [
+    {
+      "episode_id": "4bf974d9-e535-5031-8e5b-b1e7d75d88cf",
+      "iana_zone": "Asia/Bangkok",
+      "local_time": "18:05",
+      "platform": "tiktok",
+      "post_id": "633bd120-fd00-5b35-8c91-d36aa5b79908",
+      "release_slot": "18:05 Bangkok",
+      "scheduled_utc": "2026-11-19T02:00:00Z",
+      "schema_version": "1.0",
+      "state": "SCHEDULED"
+    }
+  ],
+  "waiting_for_you": [
+    {
+      "activation_id": "5f8f192d-246f-5e86-a14f-cd18fdb89a2b",
+      "binding_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "decide_route": "/ui/v3/seasons/00000000-0000-5000-8000-000000000001/gates/STORY_LOCK",
+      "episode_id": null,
+      "extension_id": null,
+      "gate": "STORY_LOCK",
+      "opened_at": "2026-11-19T02:00:00Z",
+      "schema_version": "1.0",
+      "season_id": "fb40e0a9-8723-547c-b6ef-13987b795012"
+    }
+  ],
+  "waits": [
+    {
+      "cause": "QUOTA_5H",
+      "dismissed": false,
+      "effective_at": "2026-11-19T03:30:00Z",
+      "episode_id": "4bf974d9-e535-5031-8e5b-b1e7d75d88cf",
+      "extension_id": null,
+      "job_id": "1cc8d22d-60a2-51f8-ba64-4d3361d23fcb",
+      "operation_id": null,
+      "schema_version": "1.0",
+      "track": "production",
+      "wait_kind": "WAITING_QUOTA"
+    }
+  ]
+}
