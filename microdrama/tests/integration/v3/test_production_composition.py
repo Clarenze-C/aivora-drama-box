@@ -899,3 +899,73 @@ def test_qualified_transport_sends_only_while_the_row_is_current(db: Database, t
     with pytest.raises(QualificationExpiredAtSend):
         wrapped.send("again", "https://x")
     assert stub.sent == ["hello"], "the refused send never reached the transport"
+
+
+# --- P5: serve readiness consumes scheduler freshness (A6b OQ-2; spec §9.2.2) ----------------
+
+
+def _boot_scheduler_ticks(db: Database, *, status: str = "SUCCEEDED", age_s: int = 30) -> None:
+    from datetime import timedelta
+
+    finished = datetime.now(UTC) - timedelta(seconds=age_s)
+    with db.transaction() as tx:
+        tx.execute(
+            "INSERT INTO scheduler_ticks (id, started_at, finished_at, host, pid, status) "
+            "VALUES (%s, %s, %s, 'a6c-host', 42, %s)",
+            (uuid.uuid4(), finished, finished, status),
+        )
+
+
+def test_production_readiness_reports_scheduler_freshness(
+    db: Database, offline_settings, tmp_path
+) -> None:
+    from fastapi.testclient import TestClient
+
+    from microdrama.api.app import create_app
+    from microdrama.pipeline.production import build_production_world, production_components
+
+    settings = offline_settings.model_copy(update={"object_store_root": tmp_path / "store"})
+    world = build_production_world(settings, db)
+    client = TestClient(create_app(production_components(world)), raise_server_exceptions=False)
+
+    # cold: no SUCCEEDED tick at all → scheduler UNAVAILABLE, ready 503
+    ready = client.get("/ready")
+    assert ready.status_code == 503
+    body = ready.json()
+    assert body["scheduler"] == "UNAVAILABLE"
+    assert body["ready"] is False
+
+    # a fresh SUCCEEDED tick within 3 × the interval (default 60 s) → OK, ready
+    _boot_scheduler_ticks(db, age_s=30)
+    ready = client.get("/ready")
+    assert ready.status_code == 200
+    body = ready.json()
+    assert body["scheduler"] == "OK"
+    assert body["ready"] is True
+
+    # a stale tick (far outside 3 × the interval) → UNAVAILABLE again
+    _boot_scheduler_ticks(db, age_s=3600)
+    ready = client.get("/ready")
+    assert ready.status_code == 503
+    assert ready.json()["scheduler"] == "UNAVAILABLE"
+
+
+def test_staging_readiness_never_reports_or_blocks_on_scheduler(db: Database, tmp_path) -> None:
+    """The other end of §9.2.2's rule: staging wires no scheduler probe, so the
+    component reads NOT_CONFIGURED and readiness ignores it entirely — no tick
+    rows exist and staging /ready is unaffected."""
+    from fastapi.testclient import TestClient
+
+    from microdrama.api.app import create_app
+    from microdrama.api.compose import build_components, build_services
+    from microdrama.config import Settings
+    from microdrama.contracts.routes import ComponentState
+
+    services = build_services(Settings(object_store_root=tmp_path / "store"), db)
+    components = build_components(services, queue_probe=lambda: ComponentState.OK)
+    client = TestClient(create_app(components), raise_server_exceptions=False)
+    ready = client.get("/ready")
+    assert ready.status_code == 200
+    body = ready.json()
+    assert body["scheduler"] == "NOT_CONFIGURED"
+    assert body["ready"] is True

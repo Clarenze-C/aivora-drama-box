@@ -73,3 +73,15 @@ def test_llm_gateway_parameters_default_and_env() -> None:
     )
     assert from_env.llm_gateway_socket == "/run/other/gw.sock"
     assert from_env.llm_expected_policy_identity == "dramabox-llm@v1"
+
+
+def test_scheduler_health_interval_default_and_env() -> None:
+    """A6b OQ-2: the interval A6b injected as a parameter is carried into
+    Settings when A6c lands (default 60 s — the host timer's cadence)."""
+    assert Settings().scheduler_health_interval_s == 60
+    assert (
+        Settings.from_env({"MICRODRAMA_SCHEDULER_HEALTH_INTERVAL_S": "120"}).scheduler_health_interval_s
+        == 120
+    )
+    with pytest.raises(ValidationError):
+        Settings(scheduler_health_interval_s=0)
