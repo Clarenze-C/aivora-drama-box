@@ -1692,10 +1692,12 @@ class TriggerScheduler:
             "slo": {
                 "available": slo_gate,
                 "approved_count": approved_count,
-                "window_days": metrics.SLO_WINDOW_DAYS,
+                # C8 (#476b): an unavailable SLO metric carries NONE of its
+                # measurement values — not the config window, not a zero catch-up
+                "window_days": metrics.SLO_WINDOW_DAYS if slo_gate else None,
                 "required_numerator": metrics.SLO_REQUIRED_NUMERATOR,
                 "required_denominator": metrics.SLO_REQUIRED_DENOMINATOR,
-                "catchup_count": catchup if slo_gate else 0,
+                "catchup_count": catchup if slo_gate else None,
                 "catchup_window_days": metrics.CATCHUP_WINDOW_DAYS,
                 "reason": None if slo_gate else "GATE_INACTIVE",
             },

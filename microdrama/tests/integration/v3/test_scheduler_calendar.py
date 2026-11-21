@@ -471,6 +471,10 @@ def test_gated_scope_reports_unavailable_and_alerts_nothing(db, tmp_path) -> Non
     assert payload["slo"]["available"] is False
     assert payload["slo"]["reason"] == "GATE_INACTIVE"
     assert payload["slo"]["approved_count"] is None
+    # C8/#476b: the unavailable SLO metric carries NONE of its measurement
+    # values — not the pinned config window, not a zero catch-up count
+    assert payload["slo"]["window_days"] is None
+    assert payload["slo"]["catchup_count"] is None
     assert _events(db, "buffer.low") == []
     assert _events(db, "slo.below") == []
 
