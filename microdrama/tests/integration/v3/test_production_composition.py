@@ -648,3 +648,232 @@ def test_serve_without_the_flag_keeps_the_staging_guard(monkeypatch, tmp_path) -
     with pytest.raises(SystemExit) as caught:
         serve.main(["--composition", "staging", "serve"])
     assert caught.value.code == 2
+
+
+# --- P4: the scheduler role (spec §9.2.1–9.2.2: DB + head only; never its own health) --------
+
+
+def test_scheduler_production_cold_boot_without_its_own_health(db_dsn, tmp_path) -> None:
+    """A-T15: the loneliest cold boot still fires — no scheduler_ticks row, stale
+    ticks and absent metrics can never refuse the scheduler's startup. The
+    scheduler also has NO object-store dependency (no root configured)."""
+    from microdrama.persistence import migrate
+
+    migrate(db_dsn)
+    # a stale successful tick from two days ago: health is unhealthy, startup does not care
+    import psycopg
+
+    with psycopg.connect(db_dsn) as conn:
+        conn.execute(
+            "INSERT INTO scheduler_ticks (id, started_at, finished_at, host, pid, status) "
+            "VALUES (%s, now() - interval '2 days', now() - interval '2 days', 'a6c-host', 42, "
+            "'SUCCEEDED')",
+            (uuid.uuid4(),),
+        )
+    env = {"MICRODRAMA_EXECUTION_MODE": "OFFLINE_MOCK"}
+    child = subprocess.Popen(  # noqa: S603 - fixed argv, test-owned interpreter
+        [sys.executable, "-m", "microdrama.scheduling", "--composition", "production"],
+        env=_child_env(db_dsn, str(tmp_path / "unused"), **env),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    out, err = child.communicate(timeout=90)
+    assert child.returncode == 0, err
+    report = json.loads(out.strip().splitlines()[-1])
+    assert report["errors"] == []
+    with psycopg.connect(db_dsn) as conn:
+        status = conn.execute(
+            "SELECT status FROM scheduler_ticks ORDER BY started_at DESC LIMIT 1"
+        ).fetchone()[0]
+    assert status == "SUCCEEDED"
+
+
+def test_scheduler_production_fails_closed_on_head(db_dsn, tmp_path) -> None:
+    dsn = _fresh_stale_db(db_dsn)
+    code, out, err = _run(
+        "microdrama.scheduling", dsn, str(tmp_path / "unused"), "--composition", "production",
+        env_extra={"MICRODRAMA_SKIP_MIGRATE": "1"},
+    )
+    assert code == 2
+    assert "migrations not at head" in err
+
+
+def test_scheduler_no_flag_path_is_unchanged(db_dsn, tmp_path) -> None:
+    """The no-flag path keeps today's shape: one-shot, the offline world build,
+    `fire()` with no restriction — the staging composition."""
+    from microdrama.persistence import migrate
+
+    migrate(db_dsn)
+    code, out, err = _run("microdrama.scheduling", db_dsn, str(tmp_path / "store"))
+    assert code == 0, err
+    report = json.loads(out.strip().splitlines()[-1])
+    assert report["errors"] == []
+
+
+def test_scheduler_production_fires_only_the_durable_trigger_set() -> None:
+    """The production selection (A6c note §3): the registry is untouched; the
+    composition fires every catalog trigger except the render/GPU-provider-bound
+    ones (absent until D)."""
+    from microdrama.pipeline.production import production_triggers
+    from microdrama.scheduling.registry import default_catalog
+
+    catalog_ids = {s.schedule_id for s in default_catalog().schedules}
+    excluded = catalog_ids - set(production_triggers())
+    assert excluded == {"w05-render-dispatch", "w05-render-poll", "w12-gpu-janitor"}
+    assert "v3-daily-summary" in production_triggers()
+    assert "llm-reconciler" in production_triggers()
+
+
+# --- P4: the sender role (A6a's explicit A6c hook, replaced) --------------------------------
+
+
+def test_sender_production_runs_with_the_fake_transport_under_offline_env(db_dsn, tmp_path) -> None:
+    """The production sender wiring under the offline env: the fake transport is
+    selected (no provider enabled), no credential read, no network — one tick."""
+    from microdrama.persistence import migrate
+
+    migrate(db_dsn)
+    token = tmp_path / "token"  # deliberately absent: nothing may read it
+    code, out, err = _run(
+        "microdrama.notifications", db_dsn, str(tmp_path / "unused"),
+        "--composition", "production", "--once",
+        env_extra={
+            "MICRODRAMA_NOTIFICATION_TOKEN_PATH": str(token),
+            "MICRODRAMA_NOTIFICATION_CHAT_ID_PATH": str(tmp_path / "chat"),
+        },
+    )
+    assert code == 0, err
+    assert not token.exists()
+
+
+def test_sender_production_fails_closed_on_head(db_dsn, tmp_path) -> None:
+    dsn = _fresh_stale_db(db_dsn)
+    code, out, err = _run(
+        "microdrama.notifications", dsn, str(tmp_path / "unused"),
+        "--composition", "production", "--once",
+        env_extra={"MICRODRAMA_SKIP_MIGRATE": "1"},
+    )
+    assert code == 2
+    assert "migrations not at head" in err
+
+
+def test_sender_production_telegram_refuses_without_a_qualification(db_dsn, tmp_path) -> None:
+    """The live transport is an enabled provider: the credential pre-check
+    passes (files exist), then the qualification gate refuses by name."""
+    from microdrama.persistence import migrate
+
+    migrate(db_dsn)
+    token = tmp_path / "token"
+    token.write_text("test-token\n")
+    chat = tmp_path / "chat"
+    chat.write_text("100\n")
+    code, out, err = _run(
+        "microdrama.notifications", db_dsn, str(tmp_path / "unused"),
+        "--composition", "production", "--once",
+        env_extra={
+            "MICRODRAMA_EXECUTION_MODE": "CONTROLLED_ACCOUNT_TEST",
+            "MICRODRAMA_PUBLIC_ACTIONS_ENABLED": "true",
+            "MICRODRAMA_NOTIFICATION_TRANSPORT": "telegram",
+            "MICRODRAMA_NOTIFICATION_TOKEN_PATH": str(token),
+            "MICRODRAMA_NOTIFICATION_CHAT_ID_PATH": str(chat),
+        },
+    )
+    assert code == 2
+    assert "provider telegram: qualification missing" in err
+
+
+def test_sender_production_telegram_runs_with_a_current_qualification(db_dsn, tmp_path) -> None:
+    from microdrama.config import Settings
+    from microdrama.persistence import migrate
+    from microdrama.pipeline.production import (
+        PROVIDER_TELEGRAM,
+        configuration_hash,
+    )
+
+    migrate(db_dsn)
+    token = tmp_path / "token"
+    token.write_text("test-token\n")
+    chat = tmp_path / "chat"
+    chat.write_text("100\n")
+    env = {
+        "MICRODRAMA_EXECUTION_MODE": "CONTROLLED_ACCOUNT_TEST",
+        "MICRODRAMA_PUBLIC_ACTIONS_ENABLED": "true",
+        "MICRODRAMA_NOTIFICATION_TRANSPORT": "telegram",
+        "MICRODRAMA_NOTIFICATION_TOKEN_PATH": str(token),
+        "MICRODRAMA_NOTIFICATION_CHAT_ID_PATH": str(chat),
+    }
+    settings = Settings.from_env(_child_env(db_dsn, str(tmp_path), **env))
+    _qualify(
+        Database(db_dsn),
+        provider=PROVIDER_TELEGRAM,
+        configuration_hash=configuration_hash(PROVIDER_TELEGRAM, settings),
+        qualified_at=datetime.now(UTC) - timedelta(hours=1),
+        expires_at=datetime.now(UTC) + timedelta(days=7),
+    )
+    # no intents exist, so the live transport is never dialled
+    code, out, err = _run(
+        "microdrama.notifications", db_dsn, str(tmp_path / "unused"),
+        "--composition", "production", "--once",
+        env_extra=env,
+    )
+    assert code == 0, err
+
+
+def test_sender_no_flag_path_is_unchanged(db_dsn, tmp_path) -> None:
+    from microdrama.persistence import migrate
+
+    migrate(db_dsn)
+    code, out, err = _run(
+        "microdrama.notifications", db_dsn, str(tmp_path / "unused"), "--once"
+    )
+    assert code == 0, err
+
+
+# --- P4: the sender's dispatch seam (QualifiedTransport) ------------------------------------
+
+
+class _StubTransport:
+    def __init__(self) -> None:
+        self.sent: list[str] = []
+
+    def send(self, text: str, deep_link: str, *, possible_duplicate: bool = False):
+        self.sent.append(text)
+        from microdrama.notifications.transport import SendOutcome
+
+        return SendOutcome(delivered=True, message_id=1)
+
+
+def test_qualified_transport_sends_only_while_the_row_is_current(db: Database, tmp_path) -> None:
+    """Defense in depth (A6c note §5.2): the send-time re-check refuses the
+    attempt when the row expires after startup — nothing is sent (the inner
+    transport is never called)."""
+    from microdrama.pipeline.production import (
+        PROVIDER_TELEGRAM,
+        QualifiedTransport,
+        QualificationExpiredAtSend,
+        configuration_hash,
+    )
+
+    settings = _telegram_settings(
+        notification_token_path=tmp_path / "token",
+        notification_chat_id_path=tmp_path / "chat",
+    )
+    h = configuration_hash(PROVIDER_TELEGRAM, settings)
+    _qualify(
+        db,
+        provider=PROVIDER_TELEGRAM,
+        configuration_hash=h,
+        qualified_at=NOW - timedelta(days=1),
+        expires_at=NOW + timedelta(days=30),
+    )
+    stub = _StubTransport()
+    now = {"at": NOW}
+    wrapped = QualifiedTransport(db, settings, stub, clock=lambda: now["at"])
+    wrapped.send("hello", "https://x")
+    assert stub.sent == ["hello"]
+    # time passes the row's expiry after startup: the send is refused
+    now["at"] = NOW + timedelta(days=31)
+    with pytest.raises(QualificationExpiredAtSend):
+        wrapped.send("again", "https://x")
+    assert stub.sent == ["hello"], "the refused send never reached the transport"
