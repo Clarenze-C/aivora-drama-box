@@ -966,3 +966,206 @@ def test_staging_readiness_never_reports_or_blocks_on_scheduler(db: Database, tm
     body = ready.json()
     assert body["scheduler"] == "NOT_CONFIGURED"
     assert body["ready"] is True
+
+
+# --- A6c fix round: the four BLOCKING review findings -----------------------------------------
+
+
+def _intent_row(db: Database, event_id) -> dict:
+    with db.transaction(readonly=True) as tx:
+        return dict(tx.fetchone("SELECT * FROM notification_intents WHERE event_id=%s", (event_id,)))
+
+
+def test_production_worker_claims_only_queues_its_handlers_cover(
+    db: Database, offline_settings, tmp_path
+) -> None:
+    """[BLOCKING fix] The composed queue claim is filtered by the handler map's
+    coverage: with A6c's empty declared set (C/D/F register theirs later) the
+    production worker claims NO queue — an existing job on any of the three
+    queues (including one the production scheduler enqueues) stays QUEUED,
+    never fails NO_HANDLER."""
+    from microdrama.contracts.jobs import CommunityEventRef, PlatformPostRef
+    from microdrama.pipeline.production import build_production_world
+    from microdrama.workers.runtime import counting_handler
+
+    settings = offline_settings.model_copy(update={"object_store_root": tmp_path / "store"})
+    world = build_production_world(settings, db)
+    with db.transaction() as tx:
+        world.jobs.enqueue(
+            tx,
+            job_type="publish.poll_status",
+            semantic_key="a6c-fix:unhandled",
+            payload=PlatformPostRef(platform_post_id=uuid.uuid4()),
+        )
+    # the composition's declared set: empty — nothing is claimable
+    runtime = world.runtime()
+    cycle = runtime.run_cycle()
+    assert cycle.reports == (), "an empty handler map must claim no queue at all"
+    with db.transaction(readonly=True) as tx:
+        status = tx.fetchval("SELECT status FROM jobs WHERE semantic_key='a6c-fix:unhandled'")
+    assert status == "QUEUED", "the unhandled job stays pending, never NO_HANDLER"
+
+    # a handler for one queue's type claims exactly that queue — the other
+    # queues' jobs stay pending for the deployment that can run them
+    with db.transaction() as tx:
+        world.jobs.enqueue(
+            tx,
+            job_type="community.ingest_event",
+            semantic_key="a6c-fix:covered",
+            payload=CommunityEventRef(community_event_id=uuid.uuid4()),
+        )
+    covered = world.runtime({"community.ingest_event": counting_handler({}, "ingest")})
+    report = covered.run_cycle()
+    assert [(r.job_type, r.action) for r in report.reports] == [
+        ("community.ingest_event", "EXECUTED")
+    ]
+    with db.transaction(readonly=True) as tx:
+        status = tx.fetchval("SELECT status FROM jobs WHERE semantic_key='a6c-fix:unhandled'")
+    assert status == "QUEUED"
+
+
+def test_qualification_refusal_at_send_is_not_sent_retryable_never_dead_letter(
+    db: Database, tmp_path
+) -> None:
+    """[BLOCKING fix] The send-time qualification refusal is the transport
+    contract's NOT_SENT (definitely nothing was sent): two refusals leave the
+    intent PENDING — the dead-letter path is for real ambiguity, never for a
+    pre-send refusal — and the notification delivers after requalification."""
+    from microdrama.contracts.examples import gate_waiting_payload
+    from microdrama.core.clock import SystemClock, UuidIds
+    from microdrama.core.events import OutboxDispatcher, append_event
+    from microdrama.notifications import DramaboxBotHandler
+    from microdrama.notifications.sender import NotificationSender
+    from microdrama.notifications.transport import FakeTelegramTransport, delivered
+    from microdrama.pipeline.production import (
+        PROVIDER_TELEGRAM,
+        QualifiedTransport,
+        configuration_hash,
+    )
+
+    settings = _telegram_settings(
+        notification_token_path=tmp_path / "token",
+        notification_chat_id_path=tmp_path / "chat",
+    )
+    h = configuration_hash(PROVIDER_TELEGRAM, settings)
+    _qualify(
+        db,
+        provider=PROVIDER_TELEGRAM,
+        configuration_hash=h,
+        qualified_at=NOW - timedelta(days=1),
+        expires_at=NOW + timedelta(hours=1),
+    )
+    # one PENDING intent through the real outbox fanout (the A6a pattern)
+    with db.transaction() as tx:
+        event = append_event(
+            tx,
+            aggregate_type="season",
+            aggregate_id=uuid.uuid4(),
+            event_type="gate.waiting",
+            payload=gate_waiting_payload().model_dump(mode="json")
+            | {"activation_id": str(uuid.uuid4())},
+            correlation_id=uuid.uuid4(),
+            occurred_at=NOW,
+        )
+    OutboxDispatcher(
+        db, transport="a6c-fix", publish=lambda e: None, handlers=(DramaboxBotHandler(),)
+    ).dispatch_pending()
+
+    inner = FakeTelegramTransport([delivered(7)])
+    gate_now = {"at": NOW + timedelta(hours=2)}  # past the row's expiry
+    transport = QualifiedTransport(db, settings, inner, now_fn=lambda: gate_now["at"])
+    sender = NotificationSender(
+        db, transport=transport, clock=SystemClock(), ids=UuidIds(), claim_visibility_s=60
+    )
+
+    t0 = NOW + timedelta(hours=2)
+    sender.tick(t0)  # refusal 1
+    sender.tick(t0 + timedelta(seconds=60))  # refusal 2 — dead-lettered before the fix
+    row = _intent_row(db, event.event_id)
+    assert row["state"] == "PENDING", "a pre-send refusal is retryable, never terminal"
+    assert row["dead_letter_reason"] is None
+    assert inner.sent == [], "nothing ever reached the transport while refused"
+
+    # requalification (a later, current row): the next tick delivers
+    _qualify(
+        db,
+        provider=PROVIDER_TELEGRAM,
+        configuration_hash=h,
+        qualified_at=t0 + timedelta(seconds=90),
+        expires_at=NOW + timedelta(days=30),
+    )
+    sender.tick(t0 + timedelta(seconds=120))
+    row = _intent_row(db, event.event_id)
+    assert row["state"] == "DELIVERED"
+    assert len(inner.sent) == 1
+
+
+def test_skip_migrate_head_check_refuses_unknown_and_changed_migrations(
+    db: Database, offline_settings, tmp_path
+) -> None:
+    """[BLOCKING fix] MICRODRAMA_SKIP_MIGRATE=1 skips apply, never verification:
+    an applied version this code does not know (a newer schema) and an applied
+    migration whose checksum changed are both named refusals — a role never
+    starts against an incompatible schema."""
+    from microdrama.pipeline.production import check_role_dependencies
+
+    store = tmp_path / "store"
+    store.mkdir()
+    settings = offline_settings.model_copy(update={"object_store_root": store})
+    assert check_role_dependencies(db, settings, role="worker") == []  # the head baseline
+
+    with db.transaction() as tx:
+        tx.execute(
+            "INSERT INTO schema_migrations (version, name, checksum) "
+            "VALUES ('0099', 'from_newer_code', %s)",
+            ("f" * 64,),
+        )
+    pieces = check_role_dependencies(db, settings, role="worker")
+    assert len(pieces) == 1
+    assert "migrations not at head" in pieces[0]
+    assert "unknown to this code: 0099" in pieces[0]
+
+    with db.transaction() as tx:
+        tx.execute(
+            "UPDATE schema_migrations SET checksum = '0' || substring(checksum from 2) "
+            "WHERE version = '0001'"
+        )
+    pieces = check_role_dependencies(db, settings, role="worker")
+    assert len(pieces) == 1
+    assert "changed checksums: 0001" in pieces[0]
+
+
+def test_production_refuses_an_enabled_gateway_without_the_expected_policy_identity(
+    db: Database, tmp_path
+) -> None:
+    """[BLOCKING fix] A0 §5.7's gate is gateway health WITH the expected policy
+    identity: the lenient None pin would pass any healthy-but-changed gateway
+    while the qualification hash sits still — the composition refuses to build
+    and the worker's startup names the piece, even with a current row."""
+    from microdrama.pipeline.production import (
+        PROVIDER_LLM_GATEWAY,
+        ProductionStartupRefused,
+        build_production_world,
+        check_role_dependencies,
+        configuration_hash,
+    )
+
+    settings = _llm_settings(object_store_root=tmp_path / "store")  # the pin defaults to None
+    # a current row over the unpinned identity: the qualification gate alone
+    # must not excuse the missing pin
+    _qualify(
+        db,
+        provider=PROVIDER_LLM_GATEWAY,
+        configuration_hash=configuration_hash(PROVIDER_LLM_GATEWAY, settings),
+        qualified_at=NOW - timedelta(days=1),
+        expires_at=NOW + timedelta(days=30),
+    )
+    with pytest.raises(ProductionStartupRefused) as refused:
+        build_production_world(settings, db)
+    assert any("llm_expected_policy_identity" in p for p in refused.value.pieces)
+    pieces = check_role_dependencies(db, settings, role="worker")
+    assert len(pieces) == 1 and "llm_expected_policy_identity" in pieces[0]
+    # a pinned configuration is refused only by the gateway's own health piece
+    pinned = settings.model_copy(update={"llm_expected_policy_identity": "sha256:abc"})
+    pieces = check_role_dependencies(db, pinned, role="worker")
+    assert len(pieces) == 1 and "llm_expected_policy_identity" not in pieces[0]
