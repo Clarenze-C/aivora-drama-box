@@ -19,13 +19,21 @@ OutcomeKind = Literal["DELIVERED", "NOT_SENT", "FAILED_PERMANENT", "AMBIGUOUS"]
 
 @dataclass(frozen=True)
 class SendOutcome:
-    """One classified transport result (spec §8.3's table, one row)."""
+    """One classified transport result (spec §8.3's table, one row).
+
+    ``consumes_attempt`` is False only for a refusal that never reached the
+    provider (e.g. the composition's qualification gate, production.py's
+    ``QualifiedTransport``): the sender records the attempt NOT_SENT — the
+    truthful "nothing was sent" — but restores the intent's delivery budget,
+    so a refusal held for hours never reaches ATTEMPTS_EXHAUSTED.
+    """
 
     kind: OutcomeKind
     message_id: int | None = None
     retry_after_seconds: int | None = None
     error_kind: str | None = None
     error_detail: str | None = None
+    consumes_attempt: bool = True
 
 
 #: A delivered message id, for scripted fakes that want stable identities.
