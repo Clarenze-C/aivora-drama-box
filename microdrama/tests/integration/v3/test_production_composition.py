@@ -1105,6 +1105,104 @@ def test_qualification_refusal_at_send_is_not_sent_retryable_never_dead_letter(
     assert len(inner.sent) == 1
 
 
+def test_a_refusal_held_past_the_whole_attempt_budget_never_dead_letters_the_intent(
+    db: Database, tmp_path
+) -> None:
+    """[BLOCKING fix, check round 2] A qualification refusal resolves no outcome
+    budget: eight refusals at the 60-second cadence — the entire default attempt
+    window — leave the intent PENDING with attempts_used untouched (the refusal
+    rows are recorded as NOT_SENT, but none of them counts), and requalification
+    delivers. Before the fix the eighth refusal dead-lettered the unsent intent
+    ATTEMPTS_EXHAUSTED, so a requalified provider could never deliver it."""
+    from microdrama.contracts.examples import gate_waiting_payload
+    from microdrama.core.clock import SystemClock, UuidIds
+    from microdrama.core.events import OutboxDispatcher, append_event
+    from microdrama.notifications import DramaboxBotHandler
+    from microdrama.notifications.sender import NotificationSender
+    from microdrama.notifications.transport import FakeTelegramTransport, delivered
+    from microdrama.pipeline.production import (
+        PROVIDER_TELEGRAM,
+        QUALIFICATION_RETRY_AFTER_S,
+        QualifiedTransport,
+        configuration_hash,
+    )
+
+    settings = _telegram_settings(
+        notification_token_path=tmp_path / "token",
+        notification_chat_id_path=tmp_path / "chat",
+    )
+    h = configuration_hash(PROVIDER_TELEGRAM, settings)
+    _qualify(
+        db,
+        provider=PROVIDER_TELEGRAM,
+        configuration_hash=h,
+        qualified_at=NOW - timedelta(days=1),
+        expires_at=NOW + timedelta(hours=1),
+    )
+    with db.transaction() as tx:
+        event = append_event(
+            tx,
+            aggregate_type="season",
+            aggregate_id=uuid.uuid4(),
+            event_type="gate.waiting",
+            payload=gate_waiting_payload().model_dump(mode="json")
+            | {"activation_id": str(uuid.uuid4())},
+            correlation_id=uuid.uuid4(),
+            occurred_at=NOW,
+        )
+    OutboxDispatcher(
+        db, transport="a6c-fix", publish=lambda e: None, handlers=(DramaboxBotHandler(),)
+    ).dispatch_pending()
+
+    inner = FakeTelegramTransport([delivered(7)])
+    gate_now = {"at": NOW + timedelta(hours=2)}  # past the row's expiry
+    transport = QualifiedTransport(db, settings, inner, now_fn=lambda: gate_now["at"])
+    sender = NotificationSender(
+        db, transport=transport, clock=SystemClock(), ids=UuidIds(), claim_visibility_s=60
+    )
+
+    t0 = NOW + timedelta(hours=2)
+    for i in range(8):  # the whole default budget: 8 attempts at 60 s ≈ 7 minutes refused
+        moment = t0 + timedelta(seconds=60 * i)
+        gate_now["at"] = moment
+        sender.tick(moment)
+    row = _intent_row(db, event.event_id)
+    assert row["state"] == "PENDING", "a refusal never dead-letters the intent"
+    assert row["dead_letter_reason"] is None
+    assert row["attempts_used"] == 0, "a refusal consumes no delivery attempt"
+    with db.transaction(readonly=True) as tx:
+        refusal_rows = [
+            dict(r)
+            for r in tx.fetchall(
+                "SELECT a.* FROM notification_attempts a JOIN notification_intents i "
+                "ON i.id=a.intent_id WHERE i.event_id=%s ORDER BY a.attempt_no",
+                (event.event_id,),
+            )
+        ]
+    assert len(refusal_rows) == 8, "every refusal stays visible in the attempt history"
+    assert all(
+        r["state"] == "NOT_SENT" and r["error_kind"] == "QUALIFICATION_EXPIRED"
+        for r in refusal_rows
+    )
+    assert inner.sent == [], "nothing ever reached the transport while refused"
+    assert refusal_rows[0]["retry_after_seconds"] == QUALIFICATION_RETRY_AFTER_S
+
+    # requalification (a later, current row): the next tick delivers
+    _qualify(
+        db,
+        provider=PROVIDER_TELEGRAM,
+        configuration_hash=h,
+        qualified_at=t0,
+        expires_at=NOW + timedelta(days=30),
+    )
+    gate_now["at"] = t0 + timedelta(seconds=540)
+    result = sender.tick(gate_now["at"])
+    assert result.sent == 1
+    row = _intent_row(db, event.event_id)
+    assert row["state"] == "DELIVERED"
+    assert len(inner.sent) == 1
+
+
 def test_skip_migrate_head_check_refuses_unknown_and_changed_migrations(
     db: Database, db_dsn: str, offline_settings, tmp_path
 ) -> None:

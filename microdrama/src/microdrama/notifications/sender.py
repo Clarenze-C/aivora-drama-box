@@ -11,7 +11,10 @@ The outcome table is spec §8.3 verbatim: ok+message_id → DELIVERED; 429+retry
 → NOT_SENT with a persisted retry timestamp; other 4xx → FAILED_PERMANENT + dead
 letter; 5xx/timeout/malformed (and an unfinished CLAIMED at recovery) → AMBIGUOUS,
 which allows **one** flagged ``possible_duplicate`` retry, counted globally per
-intent, then the intent stops visibly (DEAD_LETTER). The sender never sleeps
+intent, then the intent stops visibly (DEAD_LETTER). A refusal that never
+reached the provider (``SendOutcome(consumes_attempt=False)``) records its
+NOT_SENT attempt but consumes no delivery budget — the intent stays
+deliverable indefinitely. The sender never sleeps
 inside a transaction: every wait is process-side, reading persisted timestamps.
 """
 
@@ -253,14 +256,17 @@ class NotificationSender:
                     (outcome.message_id, now, now, claim.intent_id),
                 )
             elif outcome.kind == "NOT_SENT":
-                self._schedule_retry_or_dead_letter(
-                    tx,
-                    claim.intent_id,
-                    now,
-                    delay_s=outcome.retry_after_seconds or 0,
-                    reason="ATTEMPTS_EXHAUSTED",
-                    error_kind="RATE_LIMITED",
-                )
+                if outcome.consumes_attempt:
+                    self._schedule_retry_or_dead_letter(
+                        tx,
+                        claim.intent_id,
+                        now,
+                        delay_s=outcome.retry_after_seconds or 0,
+                        reason="ATTEMPTS_EXHAUSTED",
+                        error_kind="RATE_LIMITED",
+                    )
+                else:
+                    self._defer_refusal(tx, claim.intent_id, now, outcome)
             elif outcome.kind == "FAILED_PERMANENT":
                 self._dead_letter(tx, claim.intent_id, now, "PERMANENT_4XX", outcome.error_kind)
             else:  # AMBIGUOUS
@@ -352,6 +358,28 @@ class NotificationSender:
             "UPDATE notification_intents SET state='PENDING', next_attempt_at=%s, "
             "last_error_kind=%s, updated_at=%s WHERE id=%s AND state IN ('PENDING','SENDING')",
             (retry_at, error_kind, now, intent_id),
+        )
+
+    def _defer_refusal(self, tx, intent_id: UUID, now: datetime, outcome: SendOutcome) -> None:
+        """A refusal that never reached the provider (``consumes_attempt=False``).
+
+        The attempt row above is the truthful record (NOT_SENT, nothing was
+        sent), but the claim's budget increment is undone: the intent returns
+        to PENDING, deferred to the outcome's retry time, so a refusal held for
+        hours never reaches ATTEMPTS_EXHAUSTED — the intent delivers once the
+        refusal clears. Only the claiming sender is here (the claim flipped the
+        intent to SENDING), so the decrement removes exactly that increment
+        and ``attempts_used`` never drops below its pre-claim value.
+        """
+        retry_at = datetime.fromtimestamp(
+            now.timestamp() + (outcome.retry_after_seconds or 0), tz=now.tzinfo
+        )
+        # state-guarded: a terminal intent (a late DELIVERED) is never rescheduled
+        tx.execute(
+            "UPDATE notification_intents SET state='PENDING', "
+            "attempts_used = attempts_used - 1, next_attempt_at=%s, last_error_kind=%s, "
+            "updated_at=%s WHERE id=%s AND state IN ('PENDING','SENDING')",
+            (retry_at, outcome.error_kind, now, intent_id),
         )
 
     def _dead_letter(self, tx, intent_id: UUID, now: datetime, reason: str, error_kind: str | None):

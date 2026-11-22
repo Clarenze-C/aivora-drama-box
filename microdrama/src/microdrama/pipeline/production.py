@@ -561,15 +561,19 @@ def production_triggers() -> frozenset[str]:
 
 
 #: The retry cadence of a qualification refusal at send: the row can be
-#: requalified at any moment, so the refused intent comes back after a minute.
+#: requalified at any moment, so the refused intent is deferred after a minute
+#: — without consuming any of its delivery attempts (``consumes_attempt=False``).
 QUALIFICATION_RETRY_AFTER_S = 60
 
 
 class QualifiedTransport:
     """The sender's dispatch seam (A6c note §5.2): every send re-checks the
     enabled providers' qualification currency first; a non-current row refuses
-    the attempt — the transport contract's ``NOT_SENT`` (definitely nothing was
-    sent, retry later), never a raised exception: the sender classifies unknown
+    the attempt — recorded ``NOT_SENT`` (definitely nothing was sent) but
+    consuming no attempt budget (``consumes_attempt=False``): the sender
+    defers the intent instead of resolving it, so an expiry held for hours
+    never dead-letters an unsent notification and it delivers once the row is
+    current again. Never a raised exception: the sender classifies unknown
     exceptions AMBIGUOUS, and two ambiguous outcomes dead-letter an intent that
     was never sent. The same shape the worker's ``dispatch_admission`` gate
     gives jobs."""
@@ -590,6 +594,7 @@ class QualifiedTransport:
                 retry_after_seconds=QUALIFICATION_RETRY_AFTER_S,
                 error_kind="QUALIFICATION_EXPIRED",
                 error_detail="; ".join(pieces)[:200],
+                consumes_attempt=False,
             )
         return self._inner.send(text, deep_link, possible_duplicate=possible_duplicate)
 
