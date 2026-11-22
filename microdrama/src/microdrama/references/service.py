@@ -1525,6 +1525,18 @@ class ReferencesService:
             invalidated_keys: list[str] = []
             invalidated_assets: list[UUID] = []
             dependents = A.dependents_of(tx, claim.season_id, current["asset_id"])
+            # K4 (LOCK-ORDER v1.4 §5): prelock every reference_versions row this
+            # transaction supersedes — the dependents and the current row — FOR
+            # UPDATE, in id order, before the first supersede update.
+            # IdentityLocks.create_lock takes the same prelock over its member
+            # rows, so the two reference_versions writers serialize on the
+            # strongest mode first instead of inverting (dependents-first here
+            # vs kind-ordered members there).
+            tx.fetchall(
+                "SELECT id FROM reference_versions WHERE season_id = %s AND id = ANY(%s) "
+                "ORDER BY id FOR UPDATE",
+                (claim.season_id, [dep["id"] for dep in dependents] + [current["id"]]),
+            )
             for dep in dependents:
                 update_with_revision(
                     tx,

@@ -161,6 +161,18 @@ class IdentityLocks:
                 "unreviewed assets never inherit a lock",
                 cast_assets=len(cast_ids),
             )
+        # K4 (LOCK-ORDER v1.4 §5): prelock every member row FOR UPDATE, in id
+        # order, BEFORE the first identity_lock_assets insert (whose membership
+        # FK takes KEY SHARE on the parent — the old insert-then-update loop was
+        # the LO-5 upgrade shape) and before any member update.
+        # ReferencesService._execute_change takes the same prelock over its row
+        # set, so the two reference_versions writers serialize on the strongest
+        # mode first and never invert.
+        tx.fetchall(
+            "SELECT id FROM reference_versions WHERE season_id = %s AND id = ANY(%s) "
+            "ORDER BY id FOR UPDATE",
+            (season["id"], [member["id"] for member in members]),
+        )
         version = int(
             tx.fetchval(
                 "SELECT COALESCE(MAX(version), 0) + 1 FROM identity_locks WHERE season_id = %s",

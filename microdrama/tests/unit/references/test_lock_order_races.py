@@ -211,3 +211,154 @@ def test_k1b_reference_claim_races_approval_without_deadlock(world: World, db: D
         assert _wait_for_blocked(db, at_least=2), "the claim never queued on the season row"
     racers.join()
     racers.assert_no_deadlock()
+
+
+# --- K4 (LOCK-ORDER v1.4 §5): the reference_versions writers invert ------------------------------
+#
+# ``IdentityLocks.create_lock`` freezes members in ``(ref_kind, ref_key, version)``
+# order — FACE:fon first, a WARDROBE derived from it last — while
+# ``ReferencesService._execute_change`` supersedes dependents first, then the current
+# row: the OPPOSITE order over the same rows, with no prelock on either side and no
+# common guard (the change transaction holds nothing before its supersede loop; the
+# season row its claim took belonged to an earlier, committed transaction). The race
+# parks the change right after its FIRST dependent supersede — it holds the WARDROBE
+# row — and runs the approval until it has locked the FACE member and waits for that
+# WARDROBE: the exact cycle (approval holds FACE, wants WARDROBE; the change holds
+# WARDROBE, wants FACE). Red signature: SQLSTATE 40P01 on either side. Green (the
+# id-ordered FOR UPDATE prelocks, strongest mode first): the prelocks serialize the
+# two writers on the shared rows; the loser fails the typed revision guard — never a
+# deadlock.
+
+
+class _SupersedeParkTx:
+    """A Tx proxy parking the change transaction right after its first
+    ``reference_versions`` SUPERSEDE update — the WARDROBE dependent supersede, K4's
+    first take — with every lock taken so far still held (the same pooled
+    transaction; the tracer still sees each forwarded statement)."""
+
+    def __init__(self, tx: Any, entered: threading.Event, release: threading.Event) -> None:
+        self._tx = tx
+        self._entered = entered
+        self._release = release
+        self._parked = False
+
+    def _after(self, sql: str, params: Any) -> None:
+        if (
+            not self._parked
+            and sql.startswith("UPDATE reference_versions")
+            and "SUPERSEDED" in list(params)
+        ):
+            self._parked = True
+            self._entered.set()
+            assert self._release.wait(timeout=15), "the K4 park was never released"
+
+    def execute(self, sql: str, params: Any = ()) -> Any:  # noqa: ANN401
+        out = self._tx.execute(sql, params)
+        self._after(sql, params)
+        return out
+
+    def fetchone(self, sql: str, params: Any = ()) -> Any:  # noqa: ANN401
+        out = self._tx.fetchone(sql, params)
+        self._after(sql, params)
+        return out
+
+    def fetchall(self, sql: str, params: Any = ()) -> Any:  # noqa: ANN401
+        out = self._tx.fetchall(sql, params)
+        self._after(sql, params)
+        return out
+
+    def fetchval(self, sql: str, params: Any = ()) -> Any:  # noqa: ANN401
+        out = self._tx.fetchval(sql, params)
+        self._after(sql, params)
+        return out
+
+    def __getattr__(self, name: str) -> Any:  # noqa: ANN401
+        return getattr(self._tx, name)
+
+
+def test_k4_create_lock_races_explicit_change_without_deadlock(
+    world: World, db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import contextlib
+
+    from microdrama.contracts.errors import StaleRevision
+    from microdrama.references.models import RefKind
+
+    season_id, scope, ep1, _outcome = world.prepared_episode()
+    # The change rides ep1 itself: AWAITING_FINAL_REVIEW is a changeable state,
+    # its CURRENT script/manifest exist, and prepare cleared the claim column —
+    # exactly the explicit-change flow the ordinary final gate reviews (a
+    # later-episode manifest would need the lock IMP-01 has not minted yet).
+    face = world.row(
+        "SELECT id, asset_id FROM reference_versions WHERE season_id = %s "
+        "AND ref_kind = 'FACE' AND ref_key = %s",
+        (season_id, "face.fon"),
+    )
+    wardrobe = world.row(
+        "SELECT id, asset_id FROM reference_versions WHERE season_id = %s "
+        "AND ref_kind = 'WARDROBE' AND ref_key = %s",
+        (season_id, "wardrobe.fon.1"),
+    )
+    assert face is not None and wardrobe is not None
+    with world.db.transaction() as tx:  # the derived-from link K4 names
+        tx.execute(
+            "INSERT INTO asset_lineage (asset_id, source_asset_id) VALUES (%s, %s)",
+            (wardrobe["asset_id"], face["asset_id"]),
+        )
+    package = _approvable_episode_one(world, ep1, season_id, scope)
+
+    # Park the change's supersede transaction right after its first dependent
+    # supersede; every other transaction (the approval's included — its member
+    # updates carry LOCKED, never SUPERSEDED) passes through untouched.
+    entered = threading.Event()
+    release = threading.Event()
+    bounded = Database.transaction  # the _bounded_races wrapper (the tracer inside)
+
+    @contextlib.contextmanager
+    def parking_transaction(self, *, isolation=None, readonly=False):  # noqa: ANN001
+        kwargs = {"readonly": readonly}
+        if isolation is not None:
+            kwargs["isolation"] = isolation
+        with bounded(self, **kwargs) as tx:
+            yield tx if readonly else _SupersedeParkTx(tx, entered, release)
+
+    monkeypatch.setattr(Database, "transaction", parking_transaction)
+
+    racers = Racers(
+        change=lambda: world.service.explicit_change(
+            ep1,
+            RefKind.FACE,
+            "face.fon",
+            new_prompt="face anchor: Fon, the daughter reopening the stall. changed",
+            reason="k4 race",
+        ),
+        approval=lambda: world.approve_episode(ep1, package),
+    )
+    racers.start("change")
+    assert entered.wait(timeout=15), (
+        f"the change never reached its first supersede: {racers.results}"
+    )
+    racers.start("approval")
+    try:
+        assert _wait_for_blocked(db, at_least=1), "the approval never queued on the change's rows"
+    finally:
+        release.set()
+    racers.join()
+    racers.assert_no_deadlock()
+    # The prelocks serialize the writers on the shared rows: exactly one loses, on
+    # the typed revision guard, and only the winner's writes landed.
+    losers = [value for value in racers.results.values() if isinstance(value, BaseException)]
+    assert len(losers) == 1, racers.results
+    assert isinstance(losers[0], StaleRevision), losers
+    face_rows = world.rows(
+        "SELECT version, state FROM reference_versions WHERE season_id = %s "
+        "AND ref_kind = 'FACE' AND ref_key = %s ORDER BY version",
+        (season_id, "face.fon"),
+    )
+    lock_row = world.row("SELECT id FROM identity_locks WHERE season_id = %s", (season_id,))
+    if isinstance(racers.results["change"], BaseException):
+        assert [row["state"] for row in face_rows] == ["LOCKED"]  # the approval won
+        assert lock_row is not None
+    else:
+        assert face_rows[0]["state"] == "SUPERSEDED" and len(face_rows) == 2  # the change won
+        assert lock_row is None  # the approval rolled back whole
