@@ -1,0 +1,25 @@
+# ai-chain: K4 lockfix (V1 reference_versions lock inversion, LOCK-ORDER v1.4 §5 K4) on feat/v3-integrate2 after the A6c merge.
+# Opus orchestrator 22 Nov 2026. Size M: one scoped Codex review (high).
+# v3+contract is the LAST verify command so the AT-8 waiver scripts (at8-advance*.sh) apply unchanged.
+name = "dramabox-k4-lockfix"
+workstream = "drama-box"
+cwd = "/root/AIVORA/drama-box/.scratch/v3-integrate2"
+build_brief = "/root/AIVORA/drama-box/docs/microdrama-system/v3-workflow/k4-lockfix-build-brief.md"
+out_dir = "/root/AIVORA/drama-box/docs/microdrama-system/v3-workflow/chains/k4-lockfix"
+scope = ["^microdrama/.*"]
+safety_path = true
+size = "M"
+build_effort = "high"
+fix_effort = "high"
+review_effort = "high"
+check_effort = "high"
+verify_timeout_s = 7200
+verify = [
+  "head -3 /root/AIVORA/drama-box/docs/microdrama-system/v3-workflow/k4-lockfix-REPORT.md | grep -q 'K4 LOCKFIX: DONE'",
+  "cd microdrama && make lint",
+  "cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/k4-lockfix-chain-verify-unit-basetemp tests/unit",
+  "cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/k4-lockfix-chain-verify-pipeline-basetemp tests/integration/pipeline",
+  "cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH make v3-pilot",
+  "cd microdrama && for i in $(seq 1 20); do env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/k4-lockfix-chain-verify-at8-basetemp tests/integration/v3/test_runtime_lanes.py::test_at8_isolation_two_processes_serve_their_own_queues || exit 1; done",
+  "cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/k4-lockfix-chain-verify-basetemp tests/integration/v3 tests/contract",
+]

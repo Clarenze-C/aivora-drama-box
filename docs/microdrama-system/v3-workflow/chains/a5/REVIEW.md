@@ -1,0 +1,14 @@
+VERDICT: NO-GO
+FINDINGS:
+- [BLOCKING][prod] microdrama/src/microdrama/review/v3_ui.py:42 — The poll reads its endpoint from `<body>`, but the template places it on an inner `<div>`; every V3 page exits before registering polling or failure recovery.
+- [BLOCKING][prod] microdrama/src/microdrama/review/v3_ui.py:65 — Refresh updates only tab attributes, bars and badges; gate links, icons, Home lists and budget values remain stale even after successful polls.
+- [BLOCKING][prod] microdrama/src/microdrama/review/v3_ui.py:171 — The progress endpoint ignores episode selection, and its template URL carries none; polling always projects the first episode over whichever episode the operator selected.
+- [BLOCKING][prod] microdrama/src/microdrama/review/templates/v3_base.html:24 — Tab links omit the selected episode whenever their primary action is disabled; clicking an unfinished tab silently switches episode 2 back to episode 1.
+- [BLOCKING][prod] microdrama/src/microdrama/review/v3_progress.py:98 — Tabs 6–8 complete at their starting states rather than their closing states; during RENDERING, rendering appears done with Next enabled while its running job appears under Edit.
+- [BLOCKING][prod] microdrama/src/microdrama/review/v3_progress.py:707 — Episode mini-steppers never inspect running jobs; the board reports not_started for an episode whose header correctly reports running, violating the shared status rules.
+- [BLOCKING][prod] microdrama/src/microdrama/review/v3_ui.py:239 — Recovery lists only operation-recovery candidates, excluding ordinary failed jobs and reconciling jobs without operations; blocked work can produce “nothing to recover” with no action available.
+- [BLOCKING][prod] microdrama/src/microdrama/review/v3_ui.py:334 — RESUME grants a RUNNING lease to a fabricated UI worker without executing or dispatching the job; normal workers cannot claim it, and unresolved operations return to reconciliation after lease expiry.
+- [BLOCKING][prod] microdrama/src/microdrama/review/templates/v3_amendment_impact.html:49 — Confirm omits the episode_id submitted for the impact; episode-scoped amendments become season-scoped commands and fail revision/hash validation even when the shown impact is fresh.
+- [BLOCKING][prod] microdrama/src/microdrama/review/v3_progress.py:730 — The Home budget cap reads only the SEASON account; before STORY LOCK it reports zero despite an approved SEASON_SETUP budget, contradicting the displayed commitment and remaining capacity.
+- [SHOULD-FIX][prod] microdrama/src/microdrama/review/v3_progress.py:595 — Every tab receives its entire track’s progress; one successful planning job can display 100% on unopened planning tabs instead of progress for each stage.
+- [SHOULD-FIX][prod] microdrama/src/microdrama/contracts/v3.py:410 — The new progress contracts are absent from ALL_MODELS and generated schemas/examples; the passing contract drift check never checks the A5 payloads.

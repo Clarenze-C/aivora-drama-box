@@ -1,0 +1,26 @@
+# ai-chain: merge the A6c fix (faffa8d) into feat/v3-integrate2 (9757d42); one conflict in notifications/sender.py.
+# Opus orchestrator 22 Nov 2026. The review is scoped to the conflict resolution (a6c-merge-review.md).
+# v3+contract is the LAST verify command so the AT-8 waiver scripts (at8-advance*.sh) apply unchanged.
+name = "dramabox-a6c-merge"
+workstream = "drama-box"
+cwd = "/root/AIVORA/drama-box/.scratch/v3-integrate2"
+build_brief = "/root/AIVORA/drama-box/docs/microdrama-system/v3-workflow/a6c-merge-build-brief.md"
+out_dir = "/root/AIVORA/drama-box/docs/microdrama-system/v3-workflow/chains/a6c-merge"
+review_template = "/root/AIVORA/drama-box/docs/microdrama-system/v3-workflow/chains/a6c-merge-review.md"
+scope = ["^microdrama/.*"]
+safety_path = true
+size = "S"
+build_effort = "high"
+fix_effort = "high"
+review_effort = "high"
+check_effort = "high"
+verify_timeout_s = 7200
+verify = [
+  "head -3 /root/AIVORA/drama-box/docs/microdrama-system/v3-workflow/a6c-merge-REPORT.md | grep -q 'A6C MERGE: DONE'",
+  "cd microdrama && make lint",
+  "cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/a6c-merge-chain-verify-unit-basetemp tests/unit",
+  "cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/a6c-merge-chain-verify-pipeline-basetemp tests/integration/pipeline",
+  "cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH make v3-pilot",
+  "cd microdrama && for i in $(seq 1 20); do env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/a6c-merge-chain-verify-at8-basetemp tests/integration/v3/test_runtime_lanes.py::test_at8_isolation_two_processes_serve_their_own_queues || exit 1; done",
+  "cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/a6c-merge-chain-verify-basetemp tests/integration/v3 tests/contract",
+]

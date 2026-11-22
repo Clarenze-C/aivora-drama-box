@@ -1,0 +1,258 @@
+
+== verify verify 2026-11-18T22:57:20Z HEAD e8ceefd2dc
+
+$ head -8 /root/AIVORA/drama-box/docs/microdrama-system/v3-workflow/a4-build-REPORT.md | grep -q 'A4: ALL PACKAGES DONE'
+[exit 0]
+
+$ cd microdrama && make lint
+.venv/bin/python -m ruff check src tests tools
+All checks passed!
+.venv/bin/python -m ruff format --check src tests tools
+678 files already formatted
+[exit 0]
+
+$ cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/a4-chain-verify-basetemp tests/integration/v3 tests/contract
+........................................................................ [  8%]
+........................................................................ [ 17%]
+........................................................................ [ 26%]
+........................................................................ [ 35%]
+........................................................................ [ 44%]
+..........................................................F............. [ 53%]
+........................................................................ [ 62%]
+........................................................................ [ 70%]
+........................................................................ [ 79%]
+........................................................................ [ 88%]
+........................................................................ [ 97%]
+....................                                                     [100%]
+=================================== FAILURES ===================================
+________________________________ test_job_specs ________________________________
+
+    def test_job_specs() -> None:
+>       assert len(JOB_SPECS_BY_TYPE) == len(JOB_SPECS)
+E       AssertionError: assert 30 == 23
+E        +  where 30 = len({'research.collect_and_propose': JobSpec(job_type='research.collect_and_propose', queue=<QueueName.PRODUCTION: 'produc...sodeStepInput'>, paid=True, version=1, description='Reuse/generate references and voice lines; actual durations'), ...})
+E        +  and   23 = len((JobSpec(job_type='research.collect_and_propose', queue=<QueueName.PRODUCTION: 'production'>, owner_module='research',....contracts.jobs.EpisodeStepInput'>, paid=True, version=1, description='EDL → FFmpeg master, mix, caption tracks'), ...))
+
+tests/contract/contracts/test_states_routes_jobs.py:113: AssertionError
+=========================== short test summary info ============================
+FAILED tests/contract/contracts/test_states_routes_jobs.py::test_job_specs - ...
+1 failed, 811 passed in 756.20s (0:12:36)
+[exit 1]
+
+== verify verify 2026-11-19T03:48:54Z HEAD ec6b96ccc0
+
+$ head -8 /root/AIVORA/drama-box/docs/microdrama-system/v3-workflow/a4-build-REPORT.md | grep -q 'A4: ALL PACKAGES DONE'
+[exit 0]
+
+$ cd microdrama && make lint
+.venv/bin/python -m ruff check src tests tools
+All checks passed!
+.venv/bin/python -m ruff format --check src tests tools
+679 files already formatted
+[exit 0]
+
+$ cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/a4-chain-verify-unit-basetemp tests/unit
+........................................................................ [  2%]
+........................................................................ [  4%]
+........................................................................ [  6%]
+........................................................................ [  8%]
+........................................................................ [ 11%]
+........................................................................ [ 13%]
+........................................................................ [ 15%]
+........................................................................ [ 17%]
+........................................................................ [ 19%]
+........................................................................ [ 22%]
+........................................................................ [ 24%]
+........................................................................ [ 26%]
+........................................................................ [ 28%]
+........................................................................ [ 30%]
+........................................................................ [ 33%]
+........................................................................ [ 35%]
+........................................................................ [ 37%]
+........................................................................ [ 39%]
+........................................................................ [ 41%]
+........................................................................ [ 44%]
+........................................................................ [ 46%]
+........................................................................ [ 48%]
+........................................................................ [ 50%]
+........................................................................ [ 53%]
+........................................................................ [ 55%]
+........................................................................ [ 57%]
+........................................................................ [ 59%]
+........................................................................ [ 61%]
+........................................................................ [ 64%]
+........................................................................ [ 66%]
+........................................................................ [ 68%]
+........................................................................ [ 70%]
+........................................................................ [ 72%]
+........................................................................ [ 75%]
+........................................................................ [ 77%]
+........................................................................ [ 79%]
+........................................................................ [ 81%]
+........................................................................ [ 83%]
+........................................................................ [ 86%]
+........................................................................ [ 88%]
+........................................................................ [ 90%]
+........................................................................ [ 92%]
+........................................................................ [ 94%]
+........................................................................ [ 97%]
+........................................................................ [ 99%]
+....................                                                     [100%]
+=============================== warnings summary ===============================
+tests/unit/budget/test_t045_invoice_period.py::test_billed_zero_matches_an_empty_query_after_the_lag
+  /root/AIVORA/drama-box/.scratch/a0d-gateway/microdrama/.venv/lib/python3.13/site-packages/pydantic/main.py:520: UserWarning: Pydantic serializer warnings:
+    PydanticSerializationUnexpectedValue(Expected `enum` - serialized value may not be as expected [field_name='result_state', input_value='EMPTY', input_type=str])
+    return self.__pydantic_serializer__.to_python(
+
+tests/unit/editing/test_creative_derivatives.py::test_poster_asset_persists_lineage_replays_and_projects_into_gate2
+  /root/AIVORA/drama-box/.scratch/a0d-gateway/microdrama/.venv/lib/python3.13/site-packages/pydantic/main.py:520: UserWarning: Pydantic serializer warnings:
+    PydanticSerializationUnexpectedValue(Expected `ReleaseSlotPlan` - serialized value may not be as expected [field_name='release_scope', input_value={'slot': {'series_id': UU...'capability_version': 1}, input_type=dict])
+    PydanticSerializationUnexpectedValue(Expected `QASummary` - serialized value may not be as expected [field_name='qa', input_value={'blocking_finding_ids': ...ETIC: 'FAKE_SYNTHETIC'>}, input_type=dict])
+    return self.__pydantic_serializer__.to_python(
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+3260 passed, 2 warnings in 3845.26s (1:04:05)
+[exit 0]
+
+$ cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/a4-chain-verify-basetemp tests/integration/v3 tests/contract
+........................................................................ [  8%]
+........................................................................ [ 17%]
+........................................................................ [ 26%]
+........................................................................ [ 35%]
+........F............................................................... [ 44%]
+........................................................................ [ 53%]
+........................................................................ [ 62%]
+........................................................................ [ 70%]
+........................................................................ [ 79%]
+........................................................................ [ 88%]
+........................................................................ [ 97%]
+....................                                                     [100%]
+=================================== FAILURES ===================================
+___________ test_at8_isolation_two_processes_serve_their_own_queues ____________
+
+db_dsn = 'user=microdrama dbname=md_t_0331a6292589 host=127.0.0.1 port=35535'
+db = <microdrama.persistence.db.Database object at 0x7dce88722510>
+world = PipelineWorld(settings=Settings(execution_mode=<ExecutionMode.OFFLINE_MOCK: 'OFFLINE_MOCK'>, paid_requests_enabled=Fal...e object at 0x7dce88127750>, v3_amendments=<microdrama.core.v3_amendments.V3AmendmentService object at 0x7dce81f56600>)
+tmp_path = PosixPath('/tmp/claude-0/a4-chain-verify-basetemp/test_at8_isolation_two_process0')
+
+    def test_at8_isolation_two_processes_serve_their_own_queues(db_dsn, db, world, tmp_path) -> None:
+        """A production handler sleeping 60 s cannot delay a publication job that is
+        due now: a separate ``--queues publication`` process completes it in
+        seconds, while the production job is still RUNNING inside its sleeper."""
+        sleep_job = _enqueue(db, world, "at8.sleep.production", key="at8-iso-sleep")
+        pub_job = _enqueue(db, world, "at8.ok.publication", key="at8-iso-pub")
+        prod = _boot(
+            db_dsn,
+            str(tmp_path / "store"),
+            "--queues",
+            "production",
+            "--name",
+            "w-prod",
+            env_extra={"MICRODRAMA_TEST_WORKER_SLEEP_MS": "60000"},
+        )
+        pub = _boot(db_dsn, str(tmp_path / "store"), "--queues", "publication", "--name", "w-pub")
+        try:
+            elapsed = _wait_status(db, pub_job, JobStatus.SUCCEEDED, timeout=30.0)
+            assert elapsed < 30.0  # ≪ the 60 s production handler
+>           assert _job(db, sleep_job)["status"] == JobStatus.RUNNING.value
+E           AssertionError: assert 'QUEUED' == 'RUNNING'
+E             
+E             - RUNNING
+E             + QUEUED
+
+tests/integration/v3/test_runtime_lanes.py:138: AssertionError
+=========================== short test summary info ============================
+FAILED tests/integration/v3/test_runtime_lanes.py::test_at8_isolation_two_processes_serve_their_own_queues
+1 failed, 811 passed in 842.29s (0:14:02)
+[exit 1]
+
+== verify verify 2026-11-19T21:01:50Z HEAD ec6b96ccc0
+
+$ head -8 /root/AIVORA/drama-box/docs/microdrama-system/v3-workflow/a4-build-REPORT.md | grep -q 'A4: ALL PACKAGES DONE'
+[exit 0]
+
+$ cd microdrama && make lint
+.venv/bin/python -m ruff check src tests tools
+All checks passed!
+.venv/bin/python -m ruff format --check src tests tools
+679 files already formatted
+[exit 0]
+
+$ cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/a4-chain-verify-unit-basetemp tests/unit
+........................................................................ [  2%]
+........................................................................ [  4%]
+........................................................................ [  6%]
+........................................................................ [  8%]
+........................................................................ [ 11%]
+........................................................................ [ 13%]
+........................................................................ [ 15%]
+........................................................................ [ 17%]
+........................................................................ [ 19%]
+........................................................................ [ 22%]
+........................................................................ [ 24%]
+........................................................................ [ 26%]
+........................................................................ [ 28%]
+........................................................................ [ 30%]
+........................................................................ [ 33%]
+........................................................................ [ 35%]
+........................................................................ [ 37%]
+........................................................................ [ 39%]
+........................................................................ [ 41%]
+........................................................................ [ 44%]
+........................................................................ [ 46%]
+........................................................................ [ 48%]
+........................................................................ [ 50%]
+........................................................................ [ 53%]
+........................................................................ [ 55%]
+........................................................................ [ 57%]
+........................................................................ [ 59%]
+........................................................................ [ 61%]
+........................................................................ [ 64%]
+........................................................................ [ 66%]
+........................................................................ [ 68%]
+........................................................................ [ 70%]
+........................................................................ [ 72%]
+........................................................................ [ 75%]
+........................................................................ [ 77%]
+........................................................................ [ 79%]
+........................................................................ [ 81%]
+........................................................................ [ 83%]
+........................................................................ [ 86%]
+........................................................................ [ 88%]
+........................................................................ [ 90%]
+........................................................................ [ 92%]
+........................................................................ [ 94%]
+........................................................................ [ 97%]
+........................................................................ [ 99%]
+....................                                                     [100%]
+=============================== warnings summary ===============================
+tests/unit/budget/test_t045_invoice_period.py::test_billed_zero_matches_an_empty_query_after_the_lag
+  /root/AIVORA/drama-box/.scratch/a0d-gateway/microdrama/.venv/lib/python3.13/site-packages/pydantic/main.py:520: UserWarning: Pydantic serializer warnings:
+    PydanticSerializationUnexpectedValue(Expected `enum` - serialized value may not be as expected [field_name='result_state', input_value='EMPTY', input_type=str])
+    return self.__pydantic_serializer__.to_python(
+
+tests/unit/editing/test_creative_derivatives.py::test_poster_asset_persists_lineage_replays_and_projects_into_gate2
+  /root/AIVORA/drama-box/.scratch/a0d-gateway/microdrama/.venv/lib/python3.13/site-packages/pydantic/main.py:520: UserWarning: Pydantic serializer warnings:
+    PydanticSerializationUnexpectedValue(Expected `ReleaseSlotPlan` - serialized value may not be as expected [field_name='release_scope', input_value={'slot': {'series_id': UU...'capability_version': 1}, input_type=dict])
+    PydanticSerializationUnexpectedValue(Expected `QASummary` - serialized value may not be as expected [field_name='qa', input_value={'blocking_finding_ids': ...ETIC: 'FAKE_SYNTHETIC'>}, input_type=dict])
+    return self.__pydantic_serializer__.to_python(
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+3260 passed, 2 warnings in 3369.47s (0:56:09)
+[exit 0]
+
+$ cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/a4-chain-verify-basetemp tests/integration/v3 tests/contract
+........................................................................ [  8%]
+........................................................................ [ 17%]
+........................................................................ [ 26%]
+........................................................................ [ 35%]
+........................................................................ [ 44%]
+........................................................................ [ 53%]
+........................................................................ [ 62%]
+........................................................................ [ 70%]
+........................................................................ [ 79%]
+........................................................................ [ 88%]
+........................................................................ [ 97%]
+....................                                                     [100%]
+812 passed in 713.02s (0:11:53)
+[exit 0]

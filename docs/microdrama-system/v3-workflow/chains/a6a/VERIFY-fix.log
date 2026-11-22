@@ -1,0 +1,127 @@
+
+== verify verify2 2026-11-20T22:25:27Z HEAD dd5bd10262
+
+$ head -8 /root/AIVORA/drama-box/docs/microdrama-system/v3-workflow/a6a-build-REPORT.md | grep -q 'A6a: ALL PACKAGES DONE'
+[exit 0]
+
+$ cd microdrama && make lint
+.venv/bin/python -m ruff check src tests tools
+All checks passed!
+.venv/bin/python -m ruff format --check src tests tools
+694 files already formatted
+[exit 0]
+
+$ cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/a6a-chain-verify-unit-basetemp tests/unit
+........................................................................ [  2%]
+........................................................................ [  4%]
+........................................................................ [  6%]
+........................................................................ [  8%]
+........................................................................ [ 10%]
+........................................................................ [ 13%]
+........................................................................ [ 15%]
+........................................................................ [ 17%]
+........................................................................ [ 19%]
+........................................................................ [ 21%]
+........................................................................ [ 24%]
+........................................................................ [ 26%]
+........................................................................ [ 28%]
+........................................................................ [ 30%]
+........................................................................ [ 32%]
+........................................................................ [ 35%]
+........................................................................ [ 37%]
+........................................................................ [ 39%]
+........................................................................ [ 41%]
+........................................................................ [ 43%]
+........................................................................ [ 46%]
+........................................................................ [ 48%]
+........................................................................ [ 50%]
+........................................................................ [ 52%]
+........................................................................ [ 54%]
+........................................................................ [ 57%]
+........................................................................ [ 59%]
+........................................................................ [ 61%]
+........................................................................ [ 63%]
+........................................................................ [ 65%]
+........................................................................ [ 68%]
+........................................................................ [ 70%]
+........................................................................ [ 72%]
+........................................................................ [ 74%]
+........................................................................ [ 76%]
+........................................................................ [ 79%]
+........................................................................ [ 81%]
+........................................................................ [ 83%]
+........................................................................ [ 85%]
+........................................................................ [ 87%]
+........................................................................ [ 90%]
+........................................................................ [ 92%]
+........................................................................ [ 94%]
+........................................................................ [ 96%]
+........................................................................ [ 98%]
+.......................................                                  [100%]
+=============================== warnings summary ===============================
+tests/unit/budget/test_t045_invoice_period.py::test_billed_zero_matches_an_empty_query_after_the_lag
+  /root/AIVORA/drama-box/.scratch/a6a-outbox/microdrama/.venv/lib/python3.13/site-packages/pydantic/main.py:520: UserWarning: Pydantic serializer warnings:
+    PydanticSerializationUnexpectedValue(Expected `enum` - serialized value may not be as expected [field_name='result_state', input_value='EMPTY', input_type=str])
+    return self.__pydantic_serializer__.to_python(
+
+tests/unit/editing/test_creative_derivatives.py::test_poster_asset_persists_lineage_replays_and_projects_into_gate2
+  /root/AIVORA/drama-box/.scratch/a6a-outbox/microdrama/.venv/lib/python3.13/site-packages/pydantic/main.py:520: UserWarning: Pydantic serializer warnings:
+    PydanticSerializationUnexpectedValue(Expected `ReleaseSlotPlan` - serialized value may not be as expected [field_name='release_scope', input_value={'slot': {'series_id': UU...'capability_version': 1}, input_type=dict])
+    PydanticSerializationUnexpectedValue(Expected `QASummary` - serialized value may not be as expected [field_name='qa', input_value={'blocking_finding_ids': ...ETIC: 'FAKE_SYNTHETIC'>}, input_type=dict])
+    return self.__pydantic_serializer__.to_python(
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+3279 passed, 2 warnings in 3322.58s (0:55:22)
+[exit 0]
+
+$ cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/a6a-chain-verify-basetemp tests/integration/v3 tests/contract
+........................................................................ [  8%]
+........................................................................ [ 16%]
+........................................................................ [ 25%]
+........................................................................ [ 33%]
+...........................................................F............ [ 41%]
+........................................................................ [ 50%]
+........................................................................ [ 58%]
+........................................................................ [ 66%]
+........................................................................ [ 75%]
+........................................................................ [ 83%]
+........................................................................ [ 91%]
+.......................................................................  [100%]
+=================================== FAILURES ===================================
+___________ test_at8_isolation_two_processes_serve_their_own_queues ____________
+
+db_dsn = 'user=microdrama dbname=md_t_d417c2b073d2 host=127.0.0.1 port=60719'
+db = <microdrama.persistence.db.Database object at 0x7bce510dca70>
+world = PipelineWorld(settings=Settings(execution_mode=<ExecutionMode.OFFLINE_MOCK: 'OFFLINE_MOCK'>, paid_requests_enabled=Fal...e object at 0x7bce4aa2a7d0>, v3_amendments=<microdrama.core.v3_amendments.V3AmendmentService object at 0x7bce4987b890>)
+tmp_path = PosixPath('/tmp/claude-0/a6a-chain-verify-basetemp/test_at8_isolation_two_process0')
+
+    def test_at8_isolation_two_processes_serve_their_own_queues(db_dsn, db, world, tmp_path) -> None:
+        """A production handler sleeping 60 s cannot delay a publication job that is
+        due now: a separate ``--queues publication`` process completes it in
+        seconds, while the production job is still RUNNING inside its sleeper."""
+        sleep_job = _enqueue(db, world, "at8.sleep.production", key="at8-iso-sleep")
+        pub_job = _enqueue(db, world, "at8.ok.publication", key="at8-iso-pub")
+        prod = _boot(
+            db_dsn,
+            str(tmp_path / "store"),
+            "--queues",
+            "production",
+            "--name",
+            "w-prod",
+            env_extra={"MICRODRAMA_TEST_WORKER_SLEEP_MS": "60000"},
+        )
+        pub = _boot(db_dsn, str(tmp_path / "store"), "--queues", "publication", "--name", "w-pub")
+        try:
+            elapsed = _wait_status(db, pub_job, JobStatus.SUCCEEDED, timeout=30.0)
+            assert elapsed < 30.0  # ≪ the 60 s production handler
+>           assert _job(db, sleep_job)["status"] == JobStatus.RUNNING.value
+E           AssertionError: assert 'QUEUED' == 'RUNNING'
+E             
+E             - RUNNING
+E             + QUEUED
+
+tests/integration/v3/test_runtime_lanes.py:138: AssertionError
+=========================== short test summary info ============================
+FAILED tests/integration/v3/test_runtime_lanes.py::test_at8_isolation_two_processes_serve_their_own_queues
+1 failed, 862 passed in 749.21s (0:12:29)
+[exit 1]

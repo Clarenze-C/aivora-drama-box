@@ -1,0 +1,21 @@
+# ai-chain: V3 cards — fix the open Codex review cards (C1..C11) on feat/v3-integrate (d62705e). Opus orchestrator 21 Nov.
+# Verify runs AT-8 20x (C4) before the last command; v3+contract stays LAST so the AT-8 waiver scripts apply unchanged.
+name = "dramabox-v3-cards"
+workstream = "drama-box"
+cwd = "/root/AIVORA/drama-box/.scratch/v3-cards"
+build_brief = "/root/AIVORA/drama-box/docs/microdrama-system/v3-workflow/v3-cards-build-brief.md"
+out_dir = "/root/AIVORA/drama-box/docs/microdrama-system/v3-workflow/chains/v3-cards"
+scope = ["^microdrama/.*"]
+safety_path = true
+size = "M"
+build_effort = "xhigh"
+fix_effort = "xhigh"
+verify_timeout_s = 7200
+verify = [
+  "head -3 /root/AIVORA/drama-box/docs/microdrama-system/v3-workflow/v3-cards-REPORT.md | grep -q 'V3 CARDS: DONE'",
+  "cd microdrama && make lint",
+  "cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/v3-cards-chain-verify-unit-basetemp tests/unit",
+  "cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/v3-cards-chain-verify-pipeline-basetemp tests/integration/pipeline",
+  "cd microdrama && for i in $(seq 1 20); do env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/v3-cards-chain-verify-at8-basetemp tests/integration/v3/test_runtime_lanes.py::test_at8_isolation_two_processes_serve_their_own_queues || exit 1; done",
+  "cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/v3-cards-chain-verify-basetemp tests/integration/v3 tests/contract",
+]

@@ -1,0 +1,7 @@
+VERDICT: NO-GO
+FINDINGS:
+- [BLOCKING][prod] microdrama/src/microdrama/core/v3_amendments.py:865 — A season mark invokes the cascading season cancellation helper, cancelling jobs in unrelated episodes and extensions outside the confirmed closure; valid queued and running work is lost.
+- [BLOCKING][prod] microdrama/src/microdrama/core/v3_amendments.py:729 — Publication invalidation excludes RETRY_WAIT posts, including definitive non-acceptance retries with no submitted_at or external_id; queued submissions retain retryable state after their approval is superseded.
+- [BLOCKING][prod] microdrama/src/microdrama/core/v3_amendments.py:448 — An extension amendment marks and bumps both season and extension, but collects only extension approvals for supersession; the affected season’s approvals remain effective.
+- [BLOCKING][prod] microdrama/src/microdrama/core/v3_amendments.py:857 — Cancellation sweeps follow scope order rather than global job-ID order; a multi-episode closure can lock a higher job ID before a lower one, violating binding LOCK-ORDER LO-1 and failing the enforced tracer.
+- [SHOULD-FIX][prod] microdrama/src/microdrama/core/v3_amendments.py:337 — Extension rewind validation accepts season release targets such as NOT_SCHEDULED, then reads the nonexistent extension release_state column; the request raises KeyError instead of a controlled refusal.

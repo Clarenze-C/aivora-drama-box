@@ -1,10 +1,40 @@
-# Drama Box microdrama handoff — updated 11 November 2026 UTC
+# Drama Box microdrama handoff — updated 22 November 2026 UTC
 
 ## CURRENT — read this first (11 Nov 2026 18:35Z, Opus orchestrator session 21694f19, final handoff)
 
 Everything below this section is history. This section is the live state.
 
-### RESUME HERE: 19 Nov 02:00Z (Opus session bd3ac012; Opus off pace, so this session only routed)
+### RESUME HERE: 22 Nov 17:05Z (Opus session 63a3d0ba; Opus reset 15:59Z, week 0%; operator: routing only, keep Opus quota)
+
+**State.** Phase A is complete and integrated: `feat/v3-integrate2` at `9757d42` in `.scratch/v3-integrate2`. A6c's
+Flash fix `faffa8d` (on `feat/a6c-prod`, closes `production.py:588`) hit one merge conflict in `notifications/sender.py`,
+because v3-cards' #475 fix touched the same code. Nothing is pushed. Phase order (SPEC-v3 §15): B → C → D → E → F → G.
+The **D spec is deliberately last**: it needs T031's real Pika results, which are operator-gated (token, A40, auth, live run).
+
+**Running: unit `s22-driver`** (`.scratch/orchestrator-scripts/s22-driver.sh`). Log:
+`journalctl -u s22-driver -o cat | grep '^\[s22\]'`.
+
+| Lane | What | Output |
+|---|---|---|
+| L1 | ai-chain `dramabox-a6c-merge` (S, `a6c-merge-build-brief.md`): GLM resolves the sender.py conflict so both #475 and the A6c fix hold. The Codex review is scoped to the remerge-diff, plus the one check of `faffa8d` (`chains/a6c-merge-review.md`). Then, only if the LOCK-ORDER check says F1 CLOSED: ai-chain `dramabox-k4-lockfix` (M, `k4-lockfix-build-brief.md`): id-ordered FOR UPDATE prelocks in `create_lock` / `_execute_change`, the same worktree. | `chains/a6c-merge/`, `chains/k4-lockfix/` |
+| L2 | Codex check of the 4 applied LOCK-ORDER v1.4 fixes only (`codex-lock-order-v14-check-brief.md`) | `codex-lock-order-v14-check.md` |
+| L3 | Opus phase B review, **resume** (`opus-review/brief-B2.md`): keeps OB-1/OB-2, new baseline `9757d42`, checks against v1.4 ranks, aims CUTs at the pilot | `opus-review-phase-B.md` (pre-resume copy `.bak-20261122`) |
+
+AT-8 waiver units: `at8-s22-*`, `at8v2-s22-*`.
+
+**Rulings this session.** K4 (LOCK-ORDER v1.4 §5) gets fixed now, before Phase C, because C9 reuses the V1 identity lock.
+GLM was idle anyway.
+
+**Next, in order:**
+1. L2 GO → accept LOCK-ORDER v1.4: copy the draft over `LOCK-ORDER.md`, update its version row, commit. A NO-GO comes to
+   the orchestrator.
+2. L3 DONE → bring the CUT/OPERATOR items to the operator, record the rulings in `DECISIONS.md`, then GLM applies
+   (`opus-review-apply-brief.md`, B v0.6 → v0.7) and drafts the B1 build brief + chain. B builds on `feat/v3-integrate2`'s
+   head after K4.
+3. **Operator:** (a) where `feat/v3-integrate2` merges to (`feat/microdrama-m0-m4`?); (b) when to run T031's live Pika run,
+   which unblocks the D spec.
+
+### RESUME HERE (superseded): 19 Nov 02:00Z (Opus session bd3ac012; Opus off pace, so this session only routed)
 
 **What happened overnight.**
 - A3 ship head `3020124`: the gate (`a3-gate2`) is **red**: 3,259 unit passed and 1 failed,
@@ -98,7 +128,79 @@ watchdog exemption for test ffmpeg. Across the 3 integration runs at ec6b96c the
 each matching a logged kill, and every test passed in at least 2 of the 3 runs. Unit 3,260, contract 478, pilot green ×2.
 **A3 acceptance → operator** (recommendation: accept). **A3 ACCEPTED by the operator (20 Nov ~11:00Z) on this
 evidence** at the A4 head `ec6b96c`; the `a3r6-*` docs are committed with this update. Card #451's CPUQuota fix is superseded
-by the watchdog exemption (operator). Reviews: at 10:40Z only `dramabox-a6b:review` got a Codex slot; a4, a5
+by the watchdog exemption (operator).
+**12:05Z 20 Nov update.** Codex reviews: A4 NO-GO 4 BLOCKING, A5 10, A6a done, A6b 10. A6b's fix round is running; A4, A5 and
+A6a are waiting for a z.ai L slot (2 L allowed, the other one is `ict-opus:d09-fixround1`). Watchdog exemption (operator
+approved 20 Nov): the patched `aivora-critical-monitor.sh` is in the session scratchpad `keep/watchdog/`. If the top CPU hog
+is an ffmpeg/ffprobe with `PYTEST_CURRENT_TEST` in its environment, it kills nothing that round (skipping to the next process
+would have killed `ict_opus.watchdog` in the test). Dry-run tested: a test-owned ffmpeg is skipped, a non-test ffmpeg is
+still killed. The operator installs it. The phase B Opus review is still refused by the pace rule (week 88%); on pace around
+21 Nov 04:00Z.
+**18:05Z 20 Nov update.** The watchdog exemption is INSTALLED (operator asked; backup `/usr/local/bin/aivora-critical-monitor.sh.bak-20261120`).
+**A6b SHIPPED** at 15:38Z: all 10 BLOCKING fixed and confirmed by the Codex check. A4, A5 and A6a have waited ~6.5 h for a z.ai
+L slot; both are held by `sfw-v4:sol` (Flash, SFW first) and `ict-opus:bridge-fix1`. The first `at8v2-*` watchers exited
+early on status `waiting` (a bug in my script); fixed, and relaunched as `at8v2b-{a4,a5,a6a}`. The phase B review is now on
+pace ~21 Nov 10:00Z (week 90%).
+**18:10Z 20 Nov update.** Operator: A4 and A5 fix rounds run as size M (`a4.toml`/`a5.toml`). A4 runs under unit `a4-chain-m`
+(the operator stopped `a4-verify-rerun`), and its fix `dramabox-a4:fix1` has been running since 18:03Z. A5 runs under `a5-chain-m`
+(old runner stopped, exit 143) and waits for the next free slot as M. A6a stays L under `at8-advance-a6a`. The operator is away
+until ~21 Nov 07:15Z. The Opus session waits on `wake-on-dramabox-event.sh` (a chain leaves running/waiting, the phase B review
+changes, or the deadline).
+**20:10Z 20 Nov update.** **A4 SHIPPED** at 20:03Z: head `a04b62c`, all 4 BLOCKING fixed, Codex check GO; verify2's only red
+was AT-8 (waived). Cards: #466 (the A4 SHOULD-FIX, extension rewind KeyError) and #467 (the AT-8 root cause, from A6b's
+review: no startup barrier at `test_runtime_lanes.py:138`; fixing it retires the waiver). **Integration is armed.** Unit
+`v3-integrate-after-ship` waits for A5 and A6a to ship. It then creates worktree `.scratch/v3-integrate` (`feat/v3-integrate`
+at `a04b62c`) and runs ai-chain `dramabox-v3-integrate` (`chains/v3-integrate.toml`): GLM merges A5 → A6a → A6b with `--no-ff`
+(merges, not rebases, so the reviewed SHAs stay intact) per `v3-integrate-build-brief.md` (AT-1…AT-6, including
+`tests/integration/pipeline`). The Codex review is scoped to the conflict resolutions (`git show --remerge-diff`, template
+`chains/v3-integrate-review.md`). AT-8 waivers: units `at8-advance-v3i` and `at8v2c-v3i`.
+**21:40Z 20 Nov update: A5 STOPPED, exit 3, one BLOCKING open → OPERATOR RULING (card #472).** Codex's check confirmed 9 of the
+10 BLOCKING fixed (head `28facdf`). Still open: `review/v3_ui.py:239`, where ordinary FAILED jobs show "no UI action", with
+no retry path. Not money, safety or data-loss, so the default is ship and card. SHOULD-FIX cards: #473 and #474. Integration
+does not wait for the ruling. Unit `v3-integrate-after-ship2` (`v3-integrate-after-ship-v2.sh`) accepts A5 in exactly this
+state (stopped, "open BLOCKING after check", head `28facdf`) and merges it as-is once A6a ships. The brief tells GLM not to
+fix the open item. If the operator wants it fixed, that becomes one fix commit on `feat/a5-ui`, merged on top.
+**23:45Z 20 Nov update.** A6a's fix round is done; verify2's only red was AT-8 (waived at 23:41Z), and its Codex check is
+running. The integration launcher is now v3 (unit `v3-integrate-after-ship3`). v2 had exited during A6a's brief AT-8 stop;
+v3 keeps waiting through stops a waiver resumes, and exits only on gave_up or after 30 h.
+**23:50Z 20 Nov update: A6a STOPPED, exit 3, one BLOCKING open → OPERATOR RULING (card #475).** Head `dd5bd10`. Open:
+`notifications/sender.py:157`, where a retry after AMBIGUOUS → 429 loses `possible_duplicate`. Not money, safety or data-loss;
+the default is ship and card. SHOULD-FIX ×5 are on card #476. **INTEGRATION STARTED at 23:45Z** (unit
+`v3-integrate-after-ship4`, launcher v4, which accepts A5 `28facdf` and A6a `dd5bd10` as ruling-pending). The worktree is
+`.scratch/v3-integrate` (`feat/v3-integrate` at `a04b62c`), and ai-chain `dramabox-v3-integrate` is building. The brief lists both
+open items as "Known open (operator ruling)", so GLM doesn't fix them. Unit `v3-integrate-after-ship3` (v3) is still waiting:
+the auto-mode classifier blocked `systemctl stop`. It's harmless (it needs a6a=shipped, and the chain flock refuses a second
+run); it exits on its own after 30 h.
+**03:50Z 21 Nov update: V3 INTEGRATION SHIPPED (accepted by the Opus orchestrator on the evidence).** `feat/v3-integrate` is at
+`d62705e` in `.scratch/v3-integrate`. Merges, in order: A5 `d9c129d`, A6a `ba8de79`, A6b `f278b70`, then one fix commit,
+`d62705e`: two upgrade tests had asserted that their own migration was the only tail. Codex review (scoped to conflict
+resolutions): GO, 0 findings, so no fix round. Verify: unit 3,345; v3 519 + contract 484 (no AT-8 red); pipeline 53, its first
+full run. AT-1…AT-6 all PASS (`v3-integrate-REPORT.md`); NEEDS RULING: none. I re-checked by hand: merge order, ancestry of
+all three branches, no duplicate migration numbers (A5 has none; 0040 is A6a's, 0050 A6b's).
+**Operator, on return:** (1) rule on #472 (A5) and #475 (A6a); default ship and card. (2) Where `feat/v3-integrate` merges
+to (not done; nothing is pushed). (3) Next Phase A: **A6c** has no design note yet, and **LOCK-ORDER v1.4** (merge E §10.1,
+F §7.6, G's leaf rows, A4's and A6b's proposed rows; `LOCK-ORDER.md` is v1.3) is listed as Opus work. Opus is at 93% of its
+week (reset 22 Nov 16:00Z), and the phase B review (unit `v3-opus-review-b3`, try 100+) gets back on pace only around
+21 Nov 19:00Z. Recommendation: a GLM session (`cms glm`) drafts the A6c design note and the LOCK-ORDER v1.4 draft, Codex
+critiques them, and Opus keeps its quota for B. Uncommitted in drama-box: this HANDOFF, `chains/{a4,a5}.toml` (size M),
+`chains/a6b.toml` (marker fix), and the v3-integrate brief/toml/review template/report.
+**09:30Z 21 Nov: GLM WEEKEND DRIVER RUNNING (operator: keep GLM busy until Opus resets, 22 Nov 15:59Z; Opus at 97%).** Unit
+`glm-weekend-driver` (`glm-weekend-driver.sh`), log `journalctl -u glm-weekend-driver -o cat | grep '^\[wk\]'`. Tracks:
+**T1** `dramabox-v3-cards` (`v3-cards-build-brief.md`): fixes cards C1–C11 (#472, #475, #466, #467/#423 AT-8 barrier with 20× AT-8
+in verify, #473, #474, #476a–e) on `.scratch/v3-cards` (`feat/v3-cards` at `d62705e`). **T2** A6c: GLM drafts `a6c-build-brief.md`
+and `chains/a6c.toml` (`a6c-brief-draft-brief.md`), then ai-chain `dramabox-a6c` on `.scratch/a6c-prod` (`feat/a6c-prod`), with the
+design note written alongside the diff and migrations 0060–0069. **T3** LOCK-ORDER v1.4: GLM draft `LOCK-ORDER-v1.4-draft.md` →
+Codex critique → GLM apply plus a rulings file. `LOCK-ORDER.md` stays untouched until accept. **T4** `dramabox-v3-integrate2`: once T1
+and T2 end OK (shipped, or one BLOCKING open after the check), it merges cards then A6c onto `d62705e` (`v3-integrate2-build-brief.md`).
+AT-8 waiver units: `at8-wk-*` and `at8v2-wk-*`. **For Opus after the reset:** accept LOCK-ORDER v1.4, rule on any NEEDS RULING items,
+and run the phase B review (still pace-blocked).
+**09:10Z 22 Nov update.** The weekend driver finished at 21:11Z 21 Nov. **v3-cards SHIPPED** (`825ba4d`, check GO). **v3-integrate2
+SHIPPED** (`9757d42`, review GO, unit 3,352; cards + A6c merged): **Phase A is complete and integrated.** **A6c STOPPED** with 1
+BLOCKING open (`pipeline/production.py:588`: qualification refusals use up notification retries, so the operator's alert is
+dead-lettered after about 7 min). The operator chose a Flash fix: unit `a6c-flash-fix` (`a6c-flash-fix.sh`, brief
+`a6c-fix-flash-brief.md`) runs build-flash → `build` if not green → merges `feat/a6c-prod` into `feat/v3-integrate2` → v3+contract
+there (log `a6c-fix-int2-tests.log`). LOCK-ORDER v1.4: draft + Codex NO-GO (2 BLOCKING) → 4/4 accepted and applied; waiting for the
+Opus/operator accept. **The phase B review unit gave up at 13:57Z 21 Nov (60 h window); relaunch it after the Opus reset, 22 Nov 16:00Z.** Reviews: at 10:40Z only `dramabox-a6b:review` got a Codex slot; a4, a5
 and a6a got exit 75 and retry every 30 min (next try ~11:10Z).
 3. **C v0.5** (done, see above): (unit `c-spec-v05`, GLM, `phase-c-v05-brief.md`). The operator ruled on C's
    CUT/OPERATOR items on 19 Nov (DECISIONS "Phase C": OC-O1 B, OC-C2 A, OC-C4 A, OC-C1/OC-C3 kept).
