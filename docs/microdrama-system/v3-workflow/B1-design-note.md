@@ -1,6 +1,10 @@
 # B1 design note: V3 story records, stores, prompt registry, and the B contract base
 
-**Version 0.3 DRAFT, 14 Nov 2026. Author: GLM (design note only; one file, no code).**
+**Version 0.4 DRAFT, 22 Nov 2026. Author: GLM (design note only; one file, no code).**
+**v0.4 applies the Opus review of phase-B v0.7** ([`opus-review-phase-B.md`](opus-review-phase-B.md)
++ `DECISIONS.md` §"Phase B", 22 Nov) where it names this note: OB-2 (§2.2 locking, §8 tracer
+registration), OB-3 (§2.5), OB-5 (§0/§1 numbers), OB-6 (§7/§8 helper), OB-1/OB-9 (§5/§8 D5 rows),
+OB-8 (§8 row 5), OB-12/OB-13/OB-14 (§5 D3, §6/§7 rows cut with the spec's §9/§11 cuts).
 **Round-1 critique applied:** [codex-b1-note-critique.md](codex-b1-note-critique.md) (B1-1..B1-12) —
 **all 12 ACCEPTED** per [b1-critique-rulings.md](b1-critique-rulings.md) (GLM ruling, Opus re-check
 Mon); each finding integrated individually per its Replacement paragraphs, B1-1's document-DDL
@@ -13,7 +17,7 @@ v0.2 text. No acceptance row weakened; no BLOCKED finding left unapplied; R3 ver
 under the operator's standing waiver. Nothing here builds until the note is accepted and A0–A3 have
 shipped.
 
-**Binding inputs:** [phase-B-spec.md](phase-B-spec.md) **v0.6 (ACCEPTED)** §0–§13, esp. §2/§2.1–§2.4,
+**Binding inputs:** [phase-B-spec.md](phase-B-spec.md) **v0.7 (ACCEPTED)** §0–§13, esp. §2/§2.1–§2.4,
 §5.4, §7, §9, §11 (B1 row), §12 (B-T1/B-T2); [phase-A-spec.md](phase-A-spec.md) v0.3 §1–§7;
 [A1-design-note.md](A1-design-note.md) v1.4 §2–§6, §9; [A2-design-note.md](A2-design-note.md) v1.3
 §2.2, §4, §11 OQ-2; [A3-design-note.md](A3-design-note.md) v1.3 §1–§3, §5.2;
@@ -53,19 +57,23 @@ columns); the readers + `WORKFLOW_MISMATCH` guards (C-M10); the §2.4 deltas (D2
 (B2–B5), the D5 completion seam itself (B2), the UI (B6).
 
 **Migration-tail re-audit (phase-B §11: "B's migrations are allocated in the B1 note after
-re-auditing the tail").** Verified on the branch @ `a34a9ff`:
+re-auditing the tail").** Verified on the branch @ `a34a9ff` (v0.3) — and re-audited at `9757d42`
+(v0.4, OB-5):
 
 | Fact | Evidence |
 |------|----------|
 | The applied tail on `feat/microdrama-m0-m4` is **0025** | `M/` ends at `0025_t045_billing_finality.sql` |
 | 0026 (T031) exists only staged in the T031 worktree | `.scratch/t031-fix3-worktree/microdrama/migrations/0026_t031_benchmark_experiments.sql`; not in `M/` |
 | A0 (0027) and A1–A3 (0028–0035) are **accepted but not merged here** | no `S/contracts/v3.py`, no `S/core/v3_*.py` (A1), no `story_v3/` package; A1 v1.4 header records the same tail |
+| **(v0.4, OB-5)** the tail on the Phase A complete baseline `feat/v3-integrate2` @ `9757d42` is **0070** | `M/`: …0035 A3 → `0036_v3_amendments` → `0040_v3_notifications` → `0050_v3_scheduler_periods` → `0060_v3_provider_qualifications` → `0070_v3_cards_duplicate_flag`; 0036/0040 are taken, so B takes the 0080 block |
 
 **Consequence (a prerequisite, not a blocker):** phase-B §11's prerequisite — "A1–A3 shipped (gates
-green, migration tail at 0035; C-N18)" — is **not yet met on this branch**; the B1 build starts only
-after A0–A3 land (0026 T031 → 0027 A0 → 0028–0031 A1 → 0032–0034 A2 → 0035 A3). This note allocates
-**symbolic** migrations `B-1..B-4` with **expected** real numbers 0036–0039; the builder re-audits
-the tail at build time and allocates contiguously from `0036`. If A-phase allocations change first,
+green, migration tail at 0070 (`9757d42`); C-N18)" — is met on the Phase A complete baseline
+(`feat/v3-integrate2` @ `9757d42`: 0036 amendments, 0040 notifications, 0050 scheduler periods,
+0060 provider qualifications, 0070 cards-duplicate-flag). This note allocates
+**symbolic** migrations `B-1..B-4` with **expected** real numbers 0080–0083 (the next free block
+after `0070`; OB-5); the builder re-audits
+the tail at build time and allocates contiguously from `0080`. If A-phase allocations change first,
 the B numbers shift **as a block** (order and purposes do not); applied bytes are never edited
 (`S/persistence/migrate.py` checksum discipline, A1 §1).
 
@@ -74,19 +82,20 @@ the existing `SeasonBible` (`S/story/models.py:63`) and `RichBible` (`S/story/sc
 for the sections they already cover, plus the master §4.2 sections, with no deviation from the
 master's field list.
 
-## 1. Migration allocation (symbolic; expected 0036–0039)
+## 1. Migration allocation (symbolic; expected 0080–0083 — OB-5)
 
 One purpose each, A1 §1 style. All four create only new objects; none touches an applied table's
 bytes (the single existing-table edit B needs — none — is deliberately empty; D2 needs no DDL, §5).
 
 | # | Expected | File | Purpose |
 |---|----------|------|---------|
-| **B-1** | 0036 | `0036_v3_story_documents.sql` | `v3_story_documents` + guards + the `contract_type` allowlist CHECK + the current-row partial unique index |
-| **B-2** | 0037 | `0037_v3_generation_rounds.sql` | The generation-round identity store (PB-2) |
-| **B-3** | 0038 | `0038_v3_llm_prompts.sql` | The B1 LLM prompt registry (PB-6) |
-| **B-4** | 0039 | `0039_v3_episode_story_bindings.sql` | `v3_episode_story_bindings` with both fence columns (phase-B §5.4, PB-10) |
+| **B-1** | 0080 | `0080_v3_story_documents.sql` | `v3_story_documents` + guards + the `contract_type` allowlist CHECK + the current-row partial unique index |
+| **B-2** | 0081 | `0081_v3_generation_rounds.sql` | The generation-round identity store (PB-2) |
+| **B-3** | 0082 | `0082_v3_llm_prompts.sql` | The B1 LLM prompt registry (PB-6) |
+| **B-4** | 0083 | `0083_v3_episode_story_bindings.sql` | `v3_episode_story_bindings` with both fence columns (phase-B §5.4, PB-10) |
 
-Ordering: B-1..B-4 are mutually independent (no forward references); they land after 0035 (A3).
+Ordering: B-1..B-4 are mutually independent (no forward references); they land after the Phase A tail
+(`0070` at `9757d42`).
 Guard pattern everywhere: `md_forbid_mutation` (row DELETE + statement TRUNCATE), the
 `md_forbid_non_integer_numbers`-style integer guard on INSERT OR UPDATE via the 0026-style DO loop
 over the new tables, and `md_immutable_columns` — on identity columns for the counter table (§2.4),
@@ -200,8 +209,12 @@ Differences from the V2 mirror, each pinned: (a) slugs instead of class names (�
 `planning_scope_id` explicit, so scope-keyed reads never parse it out of `record_id`; (d) no
 `rights_*` columns — B owns no rights-bearing assets (rights records are C's, master §15 C row).
 
-**`StoryV3Store`** (new, `S/story_v3/store.py`) mirrors `StoryV2Store` (`S/story/v2_store.py:17`):
-`save_bundle(records)` appends a group atomically on the **caller's** transaction, refusing duplicate
+**`StoryV3Store`** (new, `S/story_v3/store.py`) mirrors `StoryV2Store`'s **record rules**
+(`S/story/v2_store.py:17`) **but not its locking (OB-2)**: it takes **no advisory lock** (V2's seed-0
+`pg_advisory_xact_lock`, `S/story/v2_store.py:65`, is dropped) and **no document-row `FOR UPDATE`**
+(`:70` is dropped) — it runs only on the caller's transaction under the held scope-track lock, and its
+rows are guarded by the owning season's L27 row (LOCK-ORDER v1.4.1 §3). `save_bundle(records)` appends
+a group atomically on the **caller's** transaction, refusing duplicate
 `(type, id, version)`, verifying each record's canonical hash before write (`verify_v2_record_hash`
 discipline, `S/contracts/v2.py:87`), enforcing **consecutive versions** (the new version must be
 exactly `current.version + 1`, or `1` for a new record — checked under the caller's held scope-track
@@ -291,8 +304,9 @@ A **counter table, not an append-only document** — it is coordination state, n
 guards make it undeletable and its number integral. Rows are created lazily (`INSERT … ON CONFLICT
 DO NOTHING`, first value 1) inside the same transaction that first needs the identity.
 
-**Advance points (binding, from phase-B §2/§5.2/§9):** (1) `replace_v3_intake` — "advances the
-generation-round identity" (phase-B §9 row); (2) a **terminal-failure retry**, before enqueueing the
+**Advance points (binding, from phase-B §2/§5.2/§9):** (1) intake replacement — "`replace_v3_intake`
+advances the generation-round identity" (post-pilot with OB-14; the D6 `intake.replaced` vocabulary
+stays registered); (2) a **terminal-failure retry**, before enqueueing the
 replacement job — this is what makes the replacement's execution-attempt key (the semantic key
 including the generation-round identity, phase-B §7.1) fresh where the round number is unchanged.
 **Not** advanced on: a Revise round (the round number already freshens the semantic key), transport
@@ -349,8 +363,9 @@ by a comparison of the **complete immutable registration** — canonical text, `
 silently changes meaning; a change is `version + 1`). Lookup: `resolve_prompt(tx, prompt_id,
 version) -> (canonical_text, text_sha256)` **re-verifies text/hash agreement on every read** (the
 hash is recomputed over the stored canonical text; a mismatch refuses), and it resolves **by the
-pinned version** — a `FrozenLlmCall` carries the pinned prompt ID + version + sha256 (A0 §5.1;
-phase-B §7.4), resolution never chooses a latest version, and a frozen call resolves its exact
+pinned version** — the B step input carries the pinned `prompt_ref` (prompt ID + version + sha256;
+phase-B §7.4); A0's `FrozenLlmCall` is unchanged (OB-3), resolution never chooses a latest version,
+and a call resolves its exact
 prompt identity/hash without consulting any "current" pointer. B's tests assert the registry
 contains each referenced prompt (B-T6 clause, prepared here). The `owner_package` CHECK is advisory
 provenance (which package's diff introduced it), not an enforced workflow — it keeps the registry
@@ -542,14 +557,14 @@ B2–B6 will cross, so they are registered now.
 |---|-------|------------------|------------------------------|
 | **D1** | Step keys `step_01` = Script Maker, `step_02` = bible, `step_03` = episodes | A2's `budget_steps` CHECK (`step_01..step_10`, `launch`, `episode_production`) and `md_reservation_step_rules` (A2 §2.2) | **Adopt; no CHECK amendment.** Verified against A2 §2.2's enforced trigger: `SEASON_SETUP` accounts admit reservations under `step_01..step_04`/`step_10`/`launch` — B's three keys are inside the enforced set. Pilot calls are unmetered (`llm.subscription`): **B writes no reservation and posts no charge**; when a metered adapter ships (O-5), B's flows name these keys against the `SEASON_SETUP` account. B1 builds no admission logic |
 | **D2** | Decision-target kinds `PROPOSAL`, `EPISODE_PLAN`, `BIBLE_SECTION`, `SEAM`, `TIER` | A1's `RevisionTargetKind` + validators (A1 §4, `S/contracts/v3.py`) and `V3DecisionCommand`; targets are jsonb validated in Python (A1 §2.3), never a SQL CHECK | **Contract-code delta, no SQL DDL** (ruled at critique — OQ-1): `RevisionTargetKind` gains the five values **with explicit serialized wire values** (`proposal`, `episode_plan`, `bible_section`, `seam`, `tier`) beside A1's unchanged existing lowercase values (`episode`, `character`, `voice`, `reference`, `story_unit`, `note` — A1 §4 serializes kinds as lowercase; B1-7); `V3DecisionCommand` gains an optional typed `target: RevisionNoteTarget | None = None` that is **absent for A1's existing gates by enforcement, not convention** (B1-7): the validator **requires** the proposal target `{kind: PROPOSAL, id: proposal_id}` on a LOCK Approve (phase-B §3.3) and **rejects a non-null decision target on every gate/action combination that does not define one** — A1's existing gates therefore admit only `None`, so A1's behaviour, note and build are not reopened (phase-B §2.4). Regenerated `schemas/v3` ship in B1's contract bump. Target-ID derivations (uuid5, §2.1's namespace): `PROPOSAL` → the slot's `proposal_id`; `EPISODE_PLAN` → the pack record `uuid5(STORY_V3_NS, "episode:<scope>:<n>")`; `SEAM` → `uuid5(STORY_V3_NS, "seam:<scope>")`; `BIBLE_SECTION` → `uuid5(STORY_V3_NS, "bible-section:<scope>:<section_path>")` over the dotted section path in master §4.2 Joey order (`premise`, `thesis`, `timeline`, `era_aesthetics`, `world_rules`, `locations`, `factions`, `characters`, `relationships`, `story_engines`, `production_rules`, plus the V3 sections `camera_package`, `palette`, `lighting_language`, `pacing_rule`, `ledgers`, `initial_continuity`); `TIER` → `uuid5(STORY_V3_NS, "tier:<scope>:<character_key>")`. Validation stays A1's and extends to notes: every decision and note target is checked at decision time against the **activation's recomputed binding units** (A1 §4/§5; phase-B §3.3's Revise note targets included) |
-| **D3** | `edit_tier` command-table row | A1 §6 command format | The full row is §7 below (actor, revision owner, prerequisites, supersede/reopen via A1's `supersede_gate`/`open_gate`, replay); **ships in B5** (C-M3) with the shared internal tier-update/revalidation operation (PB-5) |
+| **D3** | ~~`edit_tier` command-table row~~ — **cut with OB-13** (post-pilot; the standalone command is B7's): tiers are edited only through a `TIER`-targeted STORY LOCK Revise. The number stays retired | A1 §6 command format | — |
 | **D4** | Citation convention | — | This note's header (phase-B §2.4 D4); swept with the note |
-| **D5** | B's caller-transaction completion seam | A1/A3 job lifecycle + lock order (runtime calls the handler first, finishes after — verified `S/workers/runtime.py:245` handler call, `:259` finish; `finish` at `S/core/jobs.py:676`) | **Registered here; ships in B2** (PB5-2): proposal completion + LOCK opening, incl. the B2 commit-boundary crash case; B3 uses it for bible completion + continuation; B4/B5 add the joins. B1 creates everything the seam persists into — `logical_work_id`/`replaces_job_id` (A1 0031), the document store (§2.2), the generation-round store (§2.4) — and **no** seam code |
+| **D5** | B's caller-transaction completion seam | A1/A3 job lifecycle + lock order (runtime calls the handler first, finishes after — verified `S/workers/runtime.py:412` handler call + finish; `finish` at `S/core/jobs.py:1066`; OB-9) | **Registered here; ships in B2** (PB5-2): proposal completion + LOCK opening, incl. the B2 commit-boundary crash case; B3 uses it for bible completion + continuation; B4/B5 add the joins. **The mechanism is pinned in phase-B §2.4 D5/§7.1 (OB-1): the `CompletedInTransaction(job_id)` runtime outcome and `JobService.finish_in(tx, job_id, *, worker_id, outcome, now)` (the `_lock` → `_holds_lease` → `_apply_finish` sequence inside the caller's transaction), with the v1.4 lock chain as pinned there.** B1 creates everything the seam persists into — `logical_work_id`/`replaces_job_id` (A1 0031), the document store (§2.2), the generation-round store (§2.4) — and **no** seam code |
 | **D6** (B1-added) | B1's own enforced vocabularies for B2–B6 | new: `v3_story_documents.contract_type` CHECK (§2.2); `v3_llm_prompts` identity + `owner_package` CHECK (§2.5); the five `story_v3.*` job types (§6) and their enqueue/dispatch split; the **`intake.replaced` event name + payload shape** (§7; B1-10); `STORY_V3_NS` + the uuid5 derivations (§2.1); `V3ProductionLimits` values (§2.3) | Registered so later B packages cross **this** note's enforced vocabularies the same way B crosses A's: a B2+ identifier touching any of these is checked against it before that package's build, and a change is a new register row, not a silent edit |
 
 **Standing-rule compliance beyond the table** (phase-B §2.4): the LOCK Approve target and Revise
-note targets ride D2 (validated against the activation's binding units, A1 §5); `edit_tier`'s
-close/reopen rides A1's `supersede_gate`/`open_gate`; the continuation idiom rides A1's
+note targets ride D2 (validated against the activation's binding units, A1 §5); the continuation
+idiom rides A1's
 `replaces_job_id` validation — one `logical_work_id` per replacement link (A1 §2.4) — so the round
 number scopes the **semantic key**, never the logical work ID (§6).
 
@@ -564,7 +579,7 @@ phase-B §7.2).
 
 | Job type | Input model (extends `V3ScopedStepInput`, A3 §2.2) | Extra input fields | Handler ships |
 |----------|------------------------------------------------------|--------------------|---------------|
-| `story_v3.propose` | `ProposeStepInput` | `round` (per intake), `generation_round`, the frozen intake ref `(record_id, version, content_sha256)` | B2 |
+| `story_v3.propose` | `ProposeStepInput` | `round` (the scope's proposal round — never resets, OB-14), `generation_round`, the frozen intake ref `(record_id, version, content_sha256)` | B2 |
 | `story_v3.bible` | `BibleStepInput` | `round`, `generation_round`, `lock_authority`, the frozen intake ref | B3 |
 | `story_v3.promote_profile` | `PromoteProfileStepInput` | `character_key`, **`round`** (B1-6 — the key formula needs one; allocation below), `generation_round`, the frozen intake ref | B3 |
 | `story_v3.plan_episode` | `PlanEpisodeStepInput` | `episode_number`, `round`, `generation_round`, `lock_authority`, `bible_version`, the frozen intake ref | B4 |
@@ -587,7 +602,7 @@ and replacements chain through `replaces_job_id` under the unchanged `logical_wo
 
 | Job type | Applicable `round` (source) |
 |----------|------------------------------|
-| `story_v3.propose` | the per-intake proposal round: 1 on a fresh or replacement intake; *k+1* on each LOCK Revise (repair attempts are call-level, not round-level — C-N9) |
+| `story_v3.propose` | the scope's proposal round: 1 on the initial intake; *k+1* on each LOCK Revise (repair attempts are call-level, not round-level — C-N9; the round never resets — OB-14) |
 | `story_v3.bible` | the scoped bible generation round: 1 on the initial post-Approve run; *k+1* on each bible regeneration (a bible-section Revise) |
 | `story_v3.promote_profile` | the round of the scoped bible generation whose finalization promoted the role — first promotion carries that bible round; a re-promotion after a later bible revision carries the later round (PB-13) |
 | `story_v3.plan_episode` | the episode's planning round: 1 on the initial plan; *k+1* on each re-plan (episode Revise, repair-round membership, deliberate re-plan — C-M1) |
@@ -617,30 +632,25 @@ row's effect.
 
 | Command | Actor | Scope / revision owner | Prerequisites | Effect (edges) | Writes · jobs · events | Activation |
 |---|---|---|---|---|---|---|
-| `submit_v3_intake(mode, idea_line, hints, requested_count)` | Operator (human session + CSRF) | season / — (via the shared creation helper, B1-5) | `mode = TITLE` only (`TREND` → `MODE_UNAVAILABLE` **before any write**, C-N12); `idea_line` 1–300; `requested_count` 20–30 (default 24, O-B2) | **One outer intake idempotency transaction owns season creation, ownership, setup state, intake, generation identity and proposal enqueue** (B1-5): the composition calls the **shared caller-transaction season-creation helper** carrying A2 §7's audited writes (seasons + `season_tracks` + `season_budget_mutex` + `SEASON_SETUP` account + `season_owners` creator link); A2's `create_v3_season` **delegates to the same helper without nesting `execute`** (its own `execute` opens the transaction and calls it — A2's standalone behaviour, exact event set and replay semantics unchanged). Then: `ConceptIntakeV3` v1; generation-round row created (§2.4); enqueue `story_v3.propose` round 1; planning `IDEA → PROPOSED` runs **only on the scope's initial proposal completion** (PB5-3, via the D5 seam) — not in this command | W: the helper's audited creation writes + intake document + generation-round row, all in the one outer transaction · J: `story_v3.propose` · E: **exactly one `season.created` with payload `{season_id, workflow_version}`** — A2 v1.3 §7's exact creation event, on first success only; **a matching replay emits none** (no `season.created_v3`, no `track.created` — A2 replaced that older set; B1-10) | **B2** (phase-B §11 B2 "Intake + Mode A refusal"; needs A2's `create_v3_season` refactored onto the helper) |
-| `replace_v3_intake(season, mode, idea_line, hints, requested_count)` | Operator (human session + CSRF; owner scope enforced, PB5-1) | season / `season_tracks.revision` | an uncancelled V3 season in `PROPOSED` whose latest concept activation was REJECTED; no open activation; no unfinished proposal work; mode/count rules; expected revision matches | appends a new `ConceptIntakeV3` version (prior decisions preserved, PB-14); **advances the generation-round identity** (§2.4); resets the displayed round; enqueues `story_v3.propose` round 1 of the new intake; scope **retains `PROPOSED`** (PB5-3) | W: intake version, generation-round advance · J: `story_v3.propose` · E: **exactly one `intake.replaced`** with payload `{season_id, intake_record_id, intake_version, generation_round}` — named and registered (D6; B1-10); first success only, none on matching replay | **B2** (PB-14) |
-| `reopen_v3_gate(gate, scope)` | Operator (human session + CSRF; owner scope enforced, PB5-1) | season: `season_tracks.revision`; extension: `season_extensions.revision` (never the season's for an extension scope, PB5-1) | the gate's scope was rejected with its planning state (`PROPOSED` at LOCK, `PLANNED` at STORY LOCK) and required work completed; refused after Approve / during Revise regeneration; expected revision matches (a stale extension revision refused); the gate's phase handler registered; no activation already open for the (gate, scope) | opens a fresh activation over the **recomputed current binding** via A1's `open_gate`, preserving every prior decision — the re-entry path after Reject at either gate | W: `gate_activations` row · J: none · E: `gate.opened` | **B2** (LOCK gate; PB-14); the STORY LOCK gate becomes decidable with **B5**'s handler |
-| `edit_tier(character_key, tier)` | Operator (human session + CSRF) | season / `season_tracks.revision` | a STORY LOCK activation is open | (standalone entry, PB-5) **all atomically, under owner access, the workflow/cancellation guards and the expected-revision check** (B1-8): run **tier revalidation** (the shared internal operation: promotion validation, demand derivation, season critic deterministic checks — refusing V3R-4-violating demotions: a speaker losing its voice demand, a recognisable character losing its identity demand), then persist the tier change and every affected document version (the `CharacterProfile` version; the revised demand/critic/binding records), rebuild the binding over the revised records, supersede the activation (`supersede_gate`), **advance the scope revision once**, and open the successor activation (`open_gate`) stamped with the final revisions; **no `content_revision` bump** | W: `gate_activation_events` SUPERSEDED + new `gate_activations` row + the persisted document versions (profile/demand/critic/binding) + one track revision advance · J: none (revalidation is deterministic) · E: `gate.superseded`, `gate.opened` | **B5** (C-M3) |
-| `create_extension(season, range, calendar, amendment_id)` | Operator (human session + CSRF) | season / `season_tracks.revision` | release `RELEASING`/`COMPLETE`; contiguous range beyond the current count; **the named amendment is an approved `SEASON` amendment of this season's `SEASON` account funding the requested appended count** (phase-A §5.4, PB5-4); calendar explicit | atomically creates the **immutable extension authorization** (exact appended range + cumulative count + amendment ID + human provenance; append-only, guarded; symbolic migration `B-…` allocated in the B5 note — B1 allocates no table for it, see OQ-6) and the `season_extensions` scope (A1 0030); a creation rollback leaves neither (B-T11) | W: authorization row + `season_extensions` row · J: none · E: `extension.opened` + authorization provenance | **B5** (phase-B §11 B5; A1 §12 OQ-1 ruled "phase B") |
+| `submit_v3_intake(mode, idea_line, hints, requested_count)` | Operator (human session + CSRF) | season / — (via `create_v3_season_in` (extracted in B2), B1-5) | `mode = TITLE` only (`TREND` → `MODE_UNAVAILABLE` **before any write**, C-N12); `idea_line` 1–300; `requested_count` 20–30 (default 24, O-B2) | **One outer intake idempotency transaction owns season creation, ownership, setup state, intake, generation identity and proposal enqueue** (B1-5): the composition calls **`create_v3_season_in` (extracted in B2, OB-6)** carrying A2 §7's audited writes (seasons + `season_tracks` + `season_budget_mutex` + `SEASON_SETUP` account + `season_owners` creator link); A2's `create_v3_season` **delegates to it without nesting `execute`** (its own `execute` opens the transaction and calls it — A2's standalone behaviour, exact event set and replay semantics unchanged; B2 extracts it from the inner `action`, `S/core/v3_tracks.py:1046-1084`). Then: `ConceptIntakeV3` v1; generation-round row created (§2.4); enqueue `story_v3.propose` round 1; planning `IDEA → PROPOSED` runs **only on the scope's initial proposal completion** (PB5-3, via the D5 seam) — not in this command | W: the helper's audited creation writes + intake document + generation-round row, all in the one outer transaction · J: `story_v3.propose` · E: **exactly one `season.created` with payload `{season_id, workflow_version}`** — A2 v1.3 §7's exact creation event, on first success only; **a matching replay emits none** (no `season.created_v3`, no `track.created` — A2 replaced that older set; B1-10) | **B2** (phase-B §11 B2 "Intake + Mode A refusal"; needs A2's `create_v3_season`, refactored onto `create_v3_season_in`) |
+| `reopen_v3_gate(gate, scope)` | Operator (human session + CSRF; owner scope enforced, PB5-1) | season: `season_tracks.revision` (PB5-1; the extension-scope entry moves to B7 — OB-12) | the gate's scope was rejected with its planning state (`PROPOSED` at LOCK, `PLANNED` at STORY LOCK) and required work completed; refused after Approve / during Revise regeneration; expected revision matches; the gate's phase handler registered; no activation already open for the (gate, scope) | opens a fresh activation over the **recomputed current binding** via A1's `open_gate`, preserving every prior decision — the re-entry path after Reject at either gate | W: `gate_activations` row · J: none · E: `gate.opened` | **B2** (LOCK gate; PB-14); the STORY LOCK gate becomes decidable with **B5**'s handler |
+
+**Cut from the table with phase-B v0.7 (post-pilot B7):** `replace_v3_intake` + its `intake.replaced`
+event (D6 vocabulary stays registered; OB-14 — a fresh idea is a new `submit_v3_intake`), the standalone
+`edit_tier` (OB-13 — tier edits ride the `TIER`-targeted STORY LOCK Revise), and `create_extension`
+(OB-12 — the extension flow moves to B7 with F11).
 
 **Revision effects and replay refusal, stated per command (B1-10).** `submit_v3_intake`: creates
 the season — `season_tracks` starts at its initial revision and the command advances no revision of
-its own. `replace_v3_intake`: verifies `season_tracks.revision` under the held track lock and does
-**not** advance it (intake replacement is not a gate decision or planning transition; PB5-3 keeps the
-scope `PROPOSED`) — its identity effect is the generation-round advance (§2.4). `reopen_v3_gate`:
-the revision effect is A1 `open_gate`'s own (this command adds no extra advance). `edit_tier`:
-advances the scope revision **exactly once**, inside the atomic sequence above; no `content_revision`
-bump. `create_extension`: verifies `season_tracks.revision`, creates the extension scope at its
-initial revision (A1 0030), and advances neither. For **every** row: a matching replay (same
-idempotency key, same parameters) returns the stored response and writes and emits nothing; the same
-key with different parameters raises `IdempotencyConflict` (A2 §7's rule, restated for each B
-command).
+its own. `reopen_v3_gate`:
+the revision effect is A1 `open_gate`'s own (this command adds no extra advance). For **every** row:
+a matching replay (same idempotency key, same parameters) returns the stored response and writes and
+emits nothing; the same key with different parameters raises `IdempotencyConflict` (A2 §7's rule,
+restated for each B command).
 
-All five rows' transactions are audited in §8. The D5 seam's ordering rule (phase-B §2.4 D5:
-scope track FOR UPDATE **before** job locks; validate fence and lease; persist outputs and
-completion; evaluate the join over **persisted** members; continuation/gate creation commits
-atomically; the runtime does not finish the job again) is B2's to build — B1 registers it and
-creates its persistence targets only.
+Both rows' transactions are audited in §8. The D5 seam's mechanism and lock chain are **pinned in
+phase-B §2.4 D5/§7.1 (OB-1)** — `CompletedInTransaction` + `finish_in`, the v1.4 chain as written
+there; B2 builds it — B1 registers it and creates its persistence targets only.
 
 ## 8. Transaction and lock audit (phase-A §6 order = A1 §9's table)
 
@@ -651,17 +661,14 @@ UPDATE (phase-A §6). Every B1-owned mutation, and every command row §7 pins fo
 
 | Mutation | Locks in order | Verdict |
 |---|---|---|
-| `StoryV3Store.save_bundle` (B2–B5 callers) | caller already holds **#2** scope track (FOR UPDATE in decision/command transactions; the D5 seam mandates it) → **#4** document INSERTs + predecessor current-flag UPDATE (keyed by the held scope; no new lock class) | conforms — documents are domain rows; version-consecutive check runs under the scope lock, so two writers cannot fork a version chain |
+| `StoryV3Store.save_bundle` (B2–B5 callers) | caller already holds **#2** scope track (FOR UPDATE in decision/command transactions; the D5 seam mandates it) → **#4** document INSERTs + predecessor current-flag UPDATE (keyed by the held scope; no new lock class; **no advisory lock, no document-row FOR UPDATE — OB-2**) | conforms — the rows are **guarded by the owning season's L27 row** (LOCK-ORDER v1.4.1 §3); version-consecutive check runs under the scope lock, so two writers cannot fork a version chain. **The B1 build registers `v3_story_documents`, `v3_episode_story_bindings` and the B-2 generation-round rows in `tests/lock_tracer.py` as guarded by L27 (not LEAF, not unregistered — OB-2c; `v3_llm_prompts` is a standalone short transaction, row 4, and needs no guard)** |
 | Generation-round advance (§2.4) | inside the caller's transaction that already holds **#2** FOR UPDATE (`replace_v3_intake`; the retry path) → counter UPDATE | conforms — no separate lock; monotonicity is the held track lock |
 | Generation-round lazy create | **#2** held → `INSERT … ON CONFLICT DO NOTHING` | conforms |
 | Prompt registration (B2–B5, at composition/import) | own short transaction; PK-conflict-tolerant INSERT; **no** track/job/budget locks (registry rows are not scope state) | conforms — no ordering interaction; the byte-compare refusal is conflict-free under the PK |
-| `v3_episode_story_bindings` insert (B5 STORY LOCK Approve) | inside the A1 decision transaction: **1** idempotency → **2** `season_tracks` → **4** seasons/approvals → episode/track INSERTs (A2's `create_v3_episodes`) → binding INSERT (a domain row) → **5** no job enqueues at Approve (step 4 is C's) → single revision advance | conforms — the binding is one more #4-class write in the audited A1/A2 chain |
-| `submit_v3_intake` (B2) | **one outer intake idempotency transaction** (B1-5): **1** idempotency row → the shared caller-transaction creation helper (A2 §7's audited writes — seasons + `season_tracks` + `season_budget_mutex` + `SEASON_SETUP` account + `season_owners`; `create_v3_season` delegates to the same helper, never a nested `execute`) → **#4** intake document + generation-round row → **5** `story_v3.propose` enqueue | conforms — the complete outer sequence is **new-row INSERTs for a brand-new season**: it takes no lock on any pre-existing row, and the phase-A §6 / A2 §8.1 order governs locks on **existing** rows (a transaction must keep the relative order of the locks it takes), so a creation-only transaction has nothing to invert — that is the new-row exception behind v0.1's blanket verdict (B1-5); the enqueue's semantic-key check is a plain read (`S/core/jobs.py:429-438`) |
-| `replace_v3_intake` (B2) | **1** → **2** `season_tracks` FOR UPDATE (owner scope + revision check under it) → **#4** intake version append + generation-round advance → **5** enqueue round 1 | conforms |
-| `reopen_v3_gate` (B2/B5) | **1** → **2** track (or extension track after `season_tracks`, A1 §6-#2 order) → A1's `open_gate` admission checks under it → activation INSERT | conforms — A1's `open_gate` row plus the preflight |
-| `edit_tier` (B5) | **1** → **2** track FOR UPDATE (owner scope + expected revision under it) → **#4** document version persists (profile; revised demand/critic/binding records) + binding rebuild → `supersede_gate` → one track revision advance → `open_gate` INSERTs — one atomic sequence (§7; B1-8) | conforms — the #4 domain writes precede the activation/revision writes inside the same held-**#2** transaction; no `content_revision` bump |
-| `create_extension` (B5) | **1** → **2** `season_tracks` → **#4** seasons + authorization + `season_extensions` INSERT (A1 0030 table) | conforms |
-| D5 completion seam (B2 ships) | handler's caller transaction: **#2** scope track FOR UPDATE **before** job locks → fence/lease validation → **#4** output persists → **#5** job completion write → continuation/gate creation commits atomically; runtime does not finish again (`S/workers/runtime.py:245/:259`, `S/core/jobs.py:676`) | conforms by construction (phase-B §2.4 D5); the B2 commit-boundary crash case is B-T3's |
+| `v3_episode_story_bindings` insert (B5 STORY LOCK Approve) | inside the A1 decision transaction: **1** idempotency → **2** `season_tracks` → **4** seasons/approvals → episode/track INSERTs (A2's `create_v3_episodes`) → binding INSERT (a domain row) → **5** the CD7 `cast_v3.enter_casting` INSERT when registered (LO-6; OB-8) → single revision advance | conforms — the binding is one more #4-class write in the audited A1/A2 chain |
+| `submit_v3_intake` (B2) | **one outer intake idempotency transaction** (B1-5): **1** idempotency row → **`create_v3_season_in` (extracted in B2, OB-6)** (A2 §7's audited writes — seasons + `season_tracks` + `season_budget_mutex` + `SEASON_SETUP` account + `season_owners`; `create_v3_season` delegates to it, never a nested `execute`) → **#4** intake document + generation-round row → **5** `story_v3.propose` enqueue | conforms — the complete outer sequence is **new-row INSERTs for a brand-new season**: it takes no lock on any pre-existing row, and the phase-A §6 / A2 §8.1 order governs locks on **existing** rows (a transaction must keep the relative order of the locks it takes), so a creation-only transaction has nothing to invert — that is the new-row exception behind v0.1's blanket verdict (B1-5); the enqueue's semantic-key check is a plain read (`S/core/jobs.py:429-438`) |
+| `reopen_v3_gate` (B2/B5) | **1** → **2** track → A1's `open_gate` admission checks under it → activation INSERT | conforms — A1's `open_gate` row plus the preflight |
+| D5 completion seam (B2 ships) | handler's caller transaction (phase-B §2.4 D5/§7.1, **as pinned by OB-1**): **#2a** `season_tracks` FOR UPDATE (extension scope: then **#2b** `season_extensions` FOR UPDATE) → `fence` on the held rows (re-entrant) → **#4** `seasons` FOR UPDATE **only if** this completion may advance planning or open a gate → **#5** its own job row via `finish_in` (FOR UPDATE first — never `lease_guard` SHARE first, v1.4 LO-5) → `v3_story_documents` writes (L27-guarded, OB-2) → the join read over persisted members (plain reads) → `advance_planning`/`open_gate` (re-entrant; activation INSERT is LO-6) → continuation `enqueue` (INSERT; fence SHARE re-entrant) → the L2 outbox leaf last (v1.4 §4); the runtime outcome `CompletedInTransaction` + `JobService.finish_in` (`S/workers/runtime.py:412`, `S/core/jobs.py:1066`) | conforms by construction (phase-B §2.4 D5); the B2 commit-boundary crash case is B-T3's; B-T6 asserts the tracer records the chain with no LO-1/LO-5 event |
 | B1 guard/reader reads (`require_workflow`, `read_episode_story`, registry lookups, and the explicit workflow-check transactions opened at `tx`-less entries — e.g. `route_shot`, B1R2-1) | plain reads, no locks | n/a |
 
 No B1 mutation takes a #6/#7 lock (no provider operations, no budget writes in B1's scope). No
@@ -680,12 +687,16 @@ the claim-boundary skip (§6) takes no lock at all (a candidate filter, A1 §7 c
   `S/contracts/v2.py:357`) and a V1 season with `expected_episode_count = 6`
   (`S/contracts/season.py:213`, inside the 1–10 rule). The test migrates that database through
   B-1..B-4 and asserts: every V1/V2 record still validates under its own schema; recomputed hashes
-  byte-identical; no row deleted or rewritten; applied 0001–0035 checksums unchanged; V1/V2
-  generated contracts AST-identical (committed `ast.dump` fixtures); the four new tables guarded
+  byte-identical; no row deleted or rewritten; applied 0001–0070 checksums unchanged; the V1/V2
+  contract modules byte-identical to `9757d42` (`git diff --exit-code 9757d42 --` over
+  `S/contracts/season.py`, `S/contracts/v2.py`, `S/contracts/primitives.py`) and the regenerated
+  V1/V2 schema artifacts byte-identical (OB-10 replaces the `ast.dump` fixtures); the four new
+  tables guarded
   and in the catalog; fresh-create tail asserts B1's numbers.
 - **B-T2 — version selection + guard enumeration + DDL/classification/claim behaviour.**
   `V3ProductionLimits` rejects a V3 record at 180_000 ms and a 10-episode V3 intake (20–30
-  enforced); V1/V2 validators unchanged (AST-identical source, as B-T1); every guarded entry point
+  enforced); V1/V2 validators unchanged (byte-identical to `9757d42` and the regenerated artifacts,
+  as B-T1 — OB-10); every guarded entry point
   from §4 — A1's A-T5 rows **and** the B1 module guards — enumerated through the shared
   `guard_inventory.py` fixture (the entry table **and** the separate binding/dispatch list), each
   refusing a V3 episode with `WORKFLOW_MISMATCH` while V1 rows pass unchanged, **and tested by
@@ -708,11 +719,11 @@ the claim-boundary skip (§6) takes no lock at all (a candidate filter, A1 §7 c
 
 | Clause (owner) | B1's preparation |
 |----------------|------------------|
-| B-T3 (B2): D5 seam, LOCK decisions, intake/replacement/reopen lifecycle, PB-2 retry identity, **generation-linkage recovery (B1-6)** — changed-input collisions (`IdempotencyConflict` on a same-key/different-input enqueue), replacement intake, terminal retry, retention of successful siblings | the document store, generation-round store, the frozen intake references + `ProposalRoundV3` linkage (§2.4), D2 targets, job registration, §7 rows |
+| B-T3 (B2): D5 seam, LOCK decisions, intake/reopen lifecycle, PB-2 retry identity, **generation-linkage recovery (B1-6)** — changed-input collisions (`IdempotencyConflict` on a same-key/different-input enqueue), terminal retry, retention of successful siblings | the document store, generation-round store, the frozen intake references + `ProposalRoundV3` linkage (§2.4), D2 targets, job registration, §7 rows |
 | B-T4 (B3): bible critic, tiers/promotion | `SeasonBibleV3`/`CharacterProfile` records; `character:` standalone key; prompts registry capacity |
-| B-T5/B-T6 (B4): DB-role isolation; `LlmStep` per-call behaviour; registry-referenced prompts | record models free of asset/voice fields (§3 drops verified); `v3_llm_prompts` + `resolve_prompt`; `FrozenLlmCall` prompt pinning surface |
+| B-T5/B-T6 (B4): DB-role isolation; `LlmStep` per-call behaviour; registry-referenced prompts | record models free of asset/voice fields (§3 drops verified); `v3_llm_prompts` + `resolve_prompt`; the step-input `prompt_ref` surface (OB-3) |
 | B-T7/B-T8 (B4/B5): typed-effect findings; demand completeness | `BeatEffect` union; demand-ID derivations; ledger sibling bound to `PayoffDebt.debt_id` |
-| B-T9..B-T11 (B5): STORY LOCK transaction, tier revalidation, extension authorization | `v3_episode_story_bindings` DDL (both fences); `StoryLockBindingV3` hash inputs incl. the PB-9 continuity pin; `create_extension` row |
+| B-T9/B-T10 (B5): STORY LOCK transaction, tier revalidation (Revise entry) | `v3_episode_story_bindings` DDL (both fences); `StoryLockBindingV3` hash inputs incl. the PB-9 continuity pin. **B-T11 and the extension authorization are B7's (OB-12)** |
 | B-T12 (B6): tabs 1–3 | readers/records the UI projects |
 
 ## 10. Risks
@@ -742,10 +753,10 @@ the claim-boundary skip (§6) takes no lock at all (a candidate filter, A1 §7 c
 |---|----------|----------------|
 | OQ-1 | Phase-B §2.4 D2 says "B1 owns a migration in B's range: contract code + regenerated v3 schemas" — but targets are jsonb validated in Python (A1 §2.3), so D2 needs no SQL DDL. Reading? | **Ruled at critique (round 1, closing note: "D2 can be a contract/schema migration without an empty SQL file")**: the delta lands **in B1** (contract code + regenerated `schemas/v3` artifacts) inside B's migration range, with **no** SQL object and no empty-purpose file; B-1..B-4 (§1) are B1's actual migrations |
 | OQ-2 | The claim-boundary skip (§6) is a runtime change in B1 — is a claim filter the right shape, vs. per-deployment queue filtering? | Ship the skip with the concrete runtime contract (§6, B1-11): the immutable handler-availability set is passed into `claim`, unavailable B1 types are excluded **before candidate row locking**, and V1 `NO_HANDLER` stays byte-identical — no new queue lanes. B-T2's clauses (skip-to-runnable with untouched attempts/events; claimability after install) pin it |
-| OQ-3 | Should a Revise round also advance the generation-round identity? | No (§2.4): the round number already freshens the semantic key; advancing on Revise would needlessly change proposal-ID inputs mid-intake. Advance only on `replace_v3_intake` and terminal-failure retry |
+| OQ-3 | Should a Revise round also advance the generation-round identity? | No (§2.4): the round number already freshens the semantic key; advancing on Revise would needlessly change proposal-ID inputs mid-intake. Advance only on intake replacement (post-pilot, OB-14) and terminal-failure retry |
 | OQ-4 | `STORY_V3_NS` value | `uuid5(NAMESPACE_URL, "https://microdrama.invalid/story/v3")` (§2.1) — the script-maker convention; a contract test asserts the constant and one derived ID for stability |
 | OQ-5 | `contract_type` slugs vs V2's class-name keying | Slugs (§2.2); the store's model registry is the single translation point. Class names would double the vocabulary with no gain |
-| OQ-6 | The extension authorization's table (phase-B §8) is created in B5, but `create_extension`'s atomicity is a B1-pinned row (§7). Allocation? | B5's note allocates it (first B-number after B4's needs); B1 deliberately allocates nothing for it — the authorization is meaningless before B5's eligibility machinery. Recorded so B5's note re-audits the tail the same way §0 does |
+| OQ-6 | The extension authorization's table (phase-B §8) is created in B5, but `create_extension`'s atomicity is a B1-pinned row (§7). Allocation? | **(v0.4, OB-12)** the whole question moves to post-pilot B7 with `create_extension`; the v0.3 answer stands for B7: its note allocates the table (first B-number after B4's needs), B1 deliberately allocates nothing for it |
 | OQ-7 | `v3_story_documents.planning_scope_id` has no FK (§2.2) — acceptable? | Yes: extensions arrive with A1 0030's table but the scope-resolution rule (season or extension, same-ownership) is Python-enforced at write time under the scope lock; an FK to two tables is not expressible, and a partial FK to `seasons` only would wrongly admit extension scopes' rows keyed to nothing |
 
 ## 13. Traceability

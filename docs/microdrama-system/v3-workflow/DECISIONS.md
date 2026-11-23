@@ -401,3 +401,13 @@ rulings together with every BLOCKING and SHOULD finding. No further Codex round 
   fixture connection. The SQL statement-capture clause is dropped.
 - **Branch (operator, 22 Nov):** once the A6c merge and the K4 lockfix ship, `feat/v3-integrate2` merges into
   `feat/microdrama-m0-m4` and is pushed to origin. Phase B builds from that head.
+
+## T031 paid run (operator, 23 Nov)
+
+- **Approved and go** (operator, 23 Nov ~00:30Z): run the paid T031 Pika H3 Flex benchmark under the existing $8.00 cap,
+  on one secure-cloud A40 (read at 00:40Z: $0.59/h, stock MEDIUM). The orchestrator runs the operator steps of
+  `T031-run-readiness-spec.md` §7 (quote, sign-off, `execute`), except **Pass A**, which stays the operator's.
+- **Billing evidence (runbook steps 14, 17, 19):** use the RunPod billing data that the RunPod MCP serves
+  (`list-pod-billing`, per pod, hourly buckets), saved as a JSON evidence file, instead of a console capture. Pass it to
+  `tools/t031_billing_verify.py --source CONSOLE --reason "RunPod billing API (MCP list-pod-billing), operator ruling
+  23 Nov"`. Only the file's sha256 is stored.

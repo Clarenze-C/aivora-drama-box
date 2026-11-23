@@ -1,6 +1,8 @@
-# Drama Box v3 — global lock order (normative) — v1.4
+# Drama Box v3 — global lock order (normative) — v1.4.1
 
-Owner: Opus orchestrator. **v1.4, ACCEPTED 22 Nov 2026** by the Opus orchestrator. It is v1.3 (17 Nov)
+Owner: Opus orchestrator. **v1.4, ACCEPTED 22 Nov 2026** by the Opus orchestrator. **v1.4.1 (22 Nov):
+Phase B v0.7 adds one §3 guard row (OB-2, `opus-review-phase-B.md`; operator rulings in `DECISIONS.md`
+§"Phase B").** It is v1.3 (17 Nov)
 plus the lock rows proposed since by the phase E/F/G specs and the A4/A6a/A6b builds (GLM merge, 21 Nov).
 Codex critique: `codex-lock-order-v14-critique.md` (NO-GO, 4 findings, all applied 21 Nov; rulings in
 `lock-order-v14-critique-rulings.md`). Codex check of the fixes: `codex-lock-order-v14-check.md` (GO, 4/4 closed,
@@ -118,6 +120,7 @@ acquisitions after a leaf), but it is the shape the tracer must expect. Verified
 | L23 posting rows / finalization rows | L11 (451047) / L12 (451048) | `service.py:627→631`, `:745→748` |
 | **(v1.4)** F's tables: `v3_release_documents`, `release_slot_identities`, `metadata_drafts` / `metadata_draft_versions`, `publication_admissions`; `corrective_posts` joins with the deferred corrective package (OF-15) | the L27 row of the **owning** season — FOR UPDATE for writers, FOR SHARE for the before-begin barrier | phase-F §7.6 (OF-2): every F transaction takes the season's L27 first; F's tables are written or locked only while that row is held. Source: phase-F-spec §7.6; phase-f-v05-REPORT cross-phase #5 (record "before the F1 note is accepted"). **Not yet built** — no code cite until F1. |
 | **(v1.4)** E's V3 CURRENT rows: the `caption_tracks` / `v3_edit_documents` rows whose retirement an E writer UPDATEs (the per-episode serialiser's subjects) | the rank-4 `episodes` row of the **owning** episode | phase-E §10.1(1): every V3 writer of an episode's `caption_tracks` / `v3_edit_documents` CURRENT rows holds that `episodes` lock first — the retire-UPDATE is LO-8-protected by it. Source: phase-E-spec §10.1 (OE-1); phase-e-v05-REPORT cross-phase #7 (record "before the E1 note is accepted"). **Not yet built** — no code cite until E1. |
+| **(v1.4, B)** `v3_story_documents`, `v3_episode_story_bindings`, the B-2 generation-round rows | the L27 row of the **owning** season (FOR UPDATE for writers) | phase-B §2, B1 §2.2/§8: every B writer holds the season's L27 first. `v3_llm_prompts` is a standalone short transaction (B1 §8 row 4) and needs no guard. |
 
 A guarded row may be locked after rank-7 work: for example, ingestion's per-bucket row lock after the
 previous bucket's budget chain. Its 6b advisory is still mandatory up front under LO-2.
@@ -276,6 +279,7 @@ notes); until then the markdown rows above are the citation home. C §10.1(d)'s 
 | 1.2 | 17 Nov 2026 | A2 build bootstrap rulings (§10): NEW-1 → K1b, NEW-2 → K3, W2 accepted as a waiver on the 40P01-rollback argument, the tracer's SQL-function re-entrancy (A2 report D-2) accepted |
 | 1.3 | 17 Nov 2026 | Codex A2 review: 7b steps → envelope order made normative, with `ORDER BY` required and per-season blocks for multi-season transactions (A2R-6); B-4 corrected to same-identity re-entrancy only (A2R-13) |
 | 1.4 | 22 Nov 2026 | ACCEPTED (Opus, 22 Nov; Codex check GO). Drafted by GLM 21 Nov, Codex critique applied: merges E §10.1, F §7.6, G leaf rows, A4/A6a/A6b proposals; critique round records K4 (open), corrects the CAST LOCK decide to member-locks-first (LO-5), adds `aggregate_sequences` to L2, and fixes the A6a/A6b transaction descriptions (rulings: `lock-order-v14-critique-rulings.md`) |
+| 1.4.1 | 22 Nov 2026 | Phase B v0.7: OB-1/OB-2 rows — the §3 guard row for `v3_story_documents`, `v3_episode_story_bindings` and the B-2 generation-round rows (guard: the owning season's L27; `v3_llm_prompts` unguarded, standalone). OB-1's pinned completion chain uses existing §2 ranks only (#2a/#2b → #4 → #5, L2 leaf last), so no rank row changes. |
 
 ## 9. Critique rulings (one round, closed)
 

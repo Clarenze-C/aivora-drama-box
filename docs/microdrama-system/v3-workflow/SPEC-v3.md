@@ -974,12 +974,17 @@ gate (`make check` + `make pilot`; N9).
 | **F** | Metadata drafts; thumbnails; Gate 2 extensions; teaser contract + gate; calendar + LAUNCH; slot matrix; held/missed/partial; extension flow + viewership windows | E; **T032** for live |
 | **G** | Domain activation; production composition completion; live switches; pilots P0–P2; `PILOT-REPORT.md`; final qualification | A0–F (P0 needs A0–C) |
 
-**Post-pilot deferrals (operator, 18 Nov 2026 — Opus review of phase F, OF-15/OF-16).** (1) The
+**Post-pilot deferrals (operator, 18 Nov 2026 — Opus review of phase F, OF-15/OF-16; extended 22 Nov
+— Opus review of phase B, OB-12/OB-14).** (1) The
 N11 corrective community post (phase F's `corrective_posts` migration, §8.3 and carriers 9001+)
 is deferred until after the first pilot; the reschedule screen still lists inaccurate published
 CTAs and the operator corrects a published CTA by hand. (2) Phase F's season-extension flow
 (decision screen, calendar continuation, viewership windows) moves to post-pilot package F11,
-which owns V3-AT-31; F keeps the carry-forward rule and V3-AT-30's amendment fences. The pilot
+which owns V3-AT-31; F keeps the carry-forward rule and V3-AT-30's amendment fences. (3) Phase B's
+extension flow (the `create_extension` command, the extension authorization, the extension builder
+and the extension-aware STORY LOCK branch) and its intake replacement (`replace_v3_intake`) move to
+post-pilot package **B7**, built with F11; B keeps `ExtensionSeamV3` (written with the bible, revised
+and bound at STORY LOCK) and `reopen_v3_gate`. The pilot
 exercises neither flow.
 
 ### 15.1 Acceptance tests: one accountable phase each
