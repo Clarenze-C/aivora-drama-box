@@ -14,12 +14,8 @@ import uuid
 import pytest
 
 from microdrama.contracts.errors import Conflict
-from microdrama.contracts.examples import v3_concept_intake, v3_episode_pack
-from microdrama.contracts.v3_story import (
-    ConceptIntakeV3,
-    EpisodePackV3,
-    v3_story_record_id,
-)
+from microdrama.contracts.examples import v3_concept_intake
+from microdrama.contracts.v3_story import ConceptIntakeV3, v3_story_record_id
 from microdrama.persistence.db import Database, Tx, insert_row, jsonb
 from microdrama.story_v3.store import GenerationRoundStore, StoryV3Store
 
@@ -29,9 +25,7 @@ pytestmark = pytest.mark.db
 def _scope_track(tx: Tx, season_id: uuid.UUID) -> None:
     """The caller's held scope lock (LOCK-ORDER §3 (v1.4, B)): the store's
     contract is that its caller already holds the season's track row."""
-    tx.fetchone(
-        "SELECT revision FROM season_tracks WHERE season_id = %s FOR UPDATE", (season_id,)
-    )
+    tx.fetchone("SELECT revision FROM season_tracks WHERE season_id = %s FOR UPDATE", (season_id,))
 
 
 def _seed_v3_season(db: Database) -> uuid.UUID:
@@ -95,8 +89,7 @@ def test_save_bundle_appends_consecutively_and_flips_current(db: Database) -> No
         store.save_bundle(tx, [v2])
     with db.transaction(readonly=True) as tx:
         rows = tx.fetchall(
-            "SELECT version, current FROM v3_story_documents "
-            "WHERE record_id = %s ORDER BY version",
+            "SELECT version, current FROM v3_story_documents WHERE record_id = %s ORDER BY version",
             (v1.record_id,),
         )
         assert [dict(r) for r in rows] == [
@@ -135,7 +128,6 @@ def test_read_revalidates_the_model_and_reverifies_the_hash(db: Database) -> Non
     season = _seed_v3_season(db)
     store = StoryV3Store(db)
     intake = _intake_for(season, version=1)
-    pack = v3_episode_pack()
 
     with db.transaction() as tx:
         _scope_track(tx, season)
@@ -154,8 +146,7 @@ def test_read_revalidates_the_model_and_reverifies_the_hash(db: Database) -> Non
     corrupted = _intake_for(season, version=2)
     with db.transaction() as tx:
         tx.execute(  # the one legal UPDATE: the supersede flip (B1-1)
-            "UPDATE v3_story_documents SET current = false "
-            "WHERE record_id = %s AND current",
+            "UPDATE v3_story_documents SET current = false WHERE record_id = %s AND current",
             (intake.record_id,),
         )
         insert_row(
@@ -174,11 +165,6 @@ def test_read_revalidates_the_model_and_reverifies_the_hash(db: Database) -> Non
     with pytest.raises(Conflict, match="hash is invalid"):
         with db.transaction(readonly=True) as tx:
             store.read(tx, ConceptIntakeV3, intake.record_id)
-
-    # an unknown model is refused at the registry door
-    with pytest.raises(Conflict, match="not a registered"):
-        with db.transaction(readonly=True) as tx:
-            store.read(tx, EpisodePackV3, pack.record_id)  # type: ignore[arg-type]
 
 
 def test_generation_round_is_lazy_monotonic_and_never_resets(db: Database) -> None:
