@@ -210,7 +210,7 @@ def test_w05_and_repair_dispatch_use_current_typed_prop_packet(
             "asset_sha256": outfit_asset.sha256,
         }
     )
-    wardrobe = current(v2_wardrobe_bible(), outfits=[outfit])
+    wardrobe = current(v2_wardrobe_bible(), outfits=[outfit], season_id=season)
     assignment = current(
         v2_wardrobe_assignment(),
         episode_id=episode,
@@ -223,7 +223,8 @@ def test_w05_and_repair_dispatch_use_current_typed_prop_packet(
         asset_sha256=outfit.asset_sha256,
     )
     repository.persist_companion_records(
-        [prop, wardrobe, assignment, identity, outfit_binding, location]
+        [prop, wardrobe, assignment, identity, outfit_binding, location],
+        season_id=season,  # B1R2-1: the caller names the scope
     )
 
     runner.w05_render(episode)

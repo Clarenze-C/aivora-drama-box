@@ -570,7 +570,10 @@ def test_asset_sheet_and_bytes_survive_repository_restart(db, object_store):
         exclusions=["watermarks", "brand marks"],
         now=NOW,
     )
-    saved = repository.persist_companion_records([prop_sheet, layout, style])
+    saved = repository.persist_companion_records(
+        [prop_sheet, layout, style],
+        season_id=season_id,  # B1R2-1: the caller names the scope (the seeded season)
+    )
     assert [type(item).__name__ for item in saved] == ["PropSheet", "LocationLayout", "StyleBible"]
     with db.transaction(readonly=True) as tx:
         count = tx.fetchval(

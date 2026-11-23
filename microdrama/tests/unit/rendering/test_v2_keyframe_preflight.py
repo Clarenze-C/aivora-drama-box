@@ -512,6 +512,14 @@ class DirectingDb:
 
 
 def seed_world(db: Database, world: SimpleNamespace) -> None:
+    # B1R2-1: the named scope must ancestry-validate — the example pack's
+    # season gets a real v1 season row so the guard can check it.
+    with db.transaction() as tx:
+        tx.execute(
+            "INSERT INTO seasons (id, state, title_th, title_en) VALUES (%s, 'PROPOSED', %s, %s)"
+            " ON CONFLICT (id) DO NOTHING",
+            (world.pack.season_id, "b1-keyframe-preflight", "b1-keyframe-preflight"),
+        )
     V2ReferenceRepository(db, None).persist_companion_records(
         [
             world.pack,
@@ -526,7 +534,8 @@ def seed_world(db: Database, world: SimpleNamespace) -> None:
             world.layout,
             *world.frames,
             world.prompt,
-        ]
+        ],
+        season_id=world.pack.season_id,  # B1R2-1: the caller names the scope
     )
 
 
