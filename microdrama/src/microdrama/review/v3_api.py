@@ -133,11 +133,14 @@ def build_v3_router(
         feedback_end_ms: Annotated[int | None, Form(ge=0)] = None,
         feedback_comment: Annotated[str | None, Form(max_length=2000)] = None,
         reason: Annotated[str | None, Form(max_length=2000)] = None,
+        target_kind: Annotated[str | None, Form(max_length=40)] = None,
+        target_id: Annotated[UUID | None, Form()] = None,
     ) -> JSONResponse:
         # A1V-6: the form carries the gate-specific command shapes — the episode id
         # (exactly when the gate is EPISODE_FINAL) and one timecoded feedback item
         # (EPISODE_FINAL REVISE requires nonempty feedback); the command model's
-        # own polarity rules stay the single validator.
+        # own polarity rules stay the single validator. B1 §5 D2 adds the decision
+        # target (a STORY LOCK Approve names the proposal it approves).
         payload: dict[str, Any] = {
             "gate": gate.value,
             "action": action,
@@ -163,6 +166,8 @@ def build_v3_router(
             ]
         if reason:
             payload["reason"] = reason
+        if target_kind and target_id is not None:
+            payload["target"] = {"kind": target_kind, "id": str(target_id)}
         try:
             command = V3DecisionCommand.model_validate(payload)
         except ValidationError as exc:

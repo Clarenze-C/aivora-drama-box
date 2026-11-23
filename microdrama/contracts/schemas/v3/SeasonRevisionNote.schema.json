@@ -26,7 +26,12 @@
         "voice",
         "reference",
         "story_unit",
-        "note"
+        "note",
+        "proposal",
+        "episode_plan",
+        "bible_section",
+        "seam",
+        "tier"
       ],
       "title": "RevisionTargetKind",
       "type": "string"

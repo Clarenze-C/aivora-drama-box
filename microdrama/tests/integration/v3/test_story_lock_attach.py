@@ -157,6 +157,9 @@ def _command(world, principal, season_id: UUID, activation_id: UUID, *, key: str
             "expected_content_revision": 0,
             "binding_sha256": BINDING,
             "idempotency_key": key,
+            # B1 §5 D2: a STORY LOCK Approve carries its proposal target (a
+            # stable synthetic slot id — the attach tests have no rounds).
+            "target": {"kind": "proposal", "id": str(uuid.uuid4())},
         }
     )
 

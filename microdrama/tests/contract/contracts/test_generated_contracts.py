@@ -133,11 +133,11 @@ def test_b1_v1_v2_contract_modules_are_byte_identical_to_the_phase_a_baseline() 
 
 
 def test_b1_regenerated_v1_v2_artifacts_are_byte_identical_across_the_b1_diff() -> None:
-    """B-T1/B-T2 (OB-10): the committed V1/V2 (and v3) schema/example trees are
+    """B-T1/B-T2 (OB-10): the committed V1/V2 schema/example trees are
     byte-identical across the B1 diff — `build.main(["--check"])` proves the
     committed artifacts equal the regenerated ones, so an empty B1 diff over the
     trees proves the regenerated artifacts are byte-identical. Only the new
-    `v3_story` trees appear."""
+    `v3_story` trees appear (the v3 trees carry D2's regeneration — see below)."""
     result = _git(
         "diff",
         "--exit-code",
@@ -145,14 +145,42 @@ def test_b1_regenerated_v1_v2_artifacts_are_byte_identical_across_the_b1_diff() 
         "--",
         "contracts/schemas/v1",
         "contracts/schemas/v2",
-        "contracts/schemas/v3",
         "contracts/examples/v1",
         "contracts/examples/v2",
-        "contracts/examples/v3",
         "contracts/VERSION",
         "contracts/COMPATIBILITY.md",
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+#: B1 §5 D2 (P7): the only v3 artifacts the decision-target delta regenerates —
+#: `V3DecisionCommand`'s schema/examples, the models whose schemas embed
+#: `RevisionNoteTarget`, and the examples manifest that hashes them.
+_D2_V3_REGENERATED = {
+    "contracts/schemas/v3/AmendmentImpact.schema.json",
+    "contracts/schemas/v3/SeasonRevisionNote.schema.json",
+    "contracts/schemas/v3/V3AmendmentConfirmCommand.schema.json",
+    "contracts/schemas/v3/V3AmendmentPlanRequest.schema.json",
+    "contracts/schemas/v3/V3DecisionCommand.schema.json",
+    "contracts/examples/v3/invalid/V3DecisionCommand__v3_revise_without_notes.json",
+    "contracts/examples/v3/invalid/V3DecisionCommand__v3_season_revise_with_feedback.json",
+    "contracts/examples/v3/valid/V3DecisionCommand.json",
+    "contracts/examples/v3/valid/V3DecisionCommand__approve.json",
+    "contracts/examples/v3/manifest.json",
+}
+
+
+def test_b1_d2_changes_exactly_the_d2_v3_regeneration_surface() -> None:
+    """B1 §5 D2 (P7): the v3 trees change across the B1 diff by exactly the D2
+    regeneration — the decision-target delta touches the command's schema,
+    examples and the models embedding `RevisionNoteTarget`, nothing else."""
+    result = _git(
+        "diff", "--name-only", B1_BASE, "--", "contracts/schemas/v3", "contracts/examples/v3"
+    )
+    changed = {
+        line.removeprefix("microdrama/") for line in result.stdout.splitlines() if line.strip()
+    }
+    assert changed == _D2_V3_REGENERATED, f"unexpected v3 drift: {changed ^ _D2_V3_REGENERATED}"
 
 
 def test_b1_no_v3_story_model_or_example_under_v1_or_v2() -> None:

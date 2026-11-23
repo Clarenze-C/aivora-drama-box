@@ -22,6 +22,9 @@ from microdrama.core.v3_gates import GateBinding, GateHandlerRegistry, V3Decisio
 from microdrama.persistence.db import Database, Tx, insert_row
 from microdrama.testing.seed import season_scope, seed_episode
 
+#: B1 §5 D2: this file's synthetic proposal slot for STORY LOCK Approves.
+_PROPOSAL_TARGET_ID = uuid.uuid5(uuid.NAMESPACE_URL, "b1-lock-order-proposal")
+
 
 def _seed_a2_budget_scaffold(tx: Tx, season_id: UUID) -> UUID:
     """A2: the budget scaffold the real v3 flow guarantees (create_v3_season +
@@ -211,6 +214,10 @@ def _command(
     }
     if action is ApprovalAction.REVISE:
         payload["notes"] = [{"note_key": "k", "body": "b"}]
+    elif action is ApprovalAction.APPROVE:
+        # B1 §5 D2: a STORY LOCK Approve carries its proposal target — a stable
+        # slot id so the same-key replay builds byte-identical command content.
+        payload["target"] = {"kind": "proposal", "id": str(_PROPOSAL_TARGET_ID)}
     return V3DecisionCommand.model_validate(payload)
 
 

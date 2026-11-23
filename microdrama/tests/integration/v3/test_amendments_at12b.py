@@ -878,6 +878,7 @@ def test_race_confirm_vs_concurrent_decision_both_orders(db, world, a4_bounded) 
             "expected_content_revision": 0,
             "binding_sha256": "a" * 64,
             "idempotency_key": "a4-race-decide-1",
+            "target": {"kind": "proposal", "id": str(uuid.uuid4())},  # B1 §5 D2
         }
     )
     park = _Park()

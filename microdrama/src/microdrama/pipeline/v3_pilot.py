@@ -207,6 +207,12 @@ def _decide_story_lock(db, world, principal, season_id: str, handler: _StoryLock
             "expected_content_revision": track["content_revision"],
             "binding_sha256": binding_hash,
             "idempotency_key": f"v3-pilot-story-lock-{uuid.uuid4().hex[:8]}",
+            # B1 §5 D2: a STORY LOCK Approve names its proposal target. The
+            # offline pilot has no proposal rounds — a stable synthetic slot id.
+            "target": {
+                "kind": "proposal",
+                "id": str(uuid.uuid5(uuid.NAMESPACE_URL, f"v3-pilot-proposal:{season_id}")),
+            },
         }
     )
     return service.decide(principal, uuid.UUID(season_id), command)

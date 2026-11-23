@@ -35,6 +35,13 @@ class RevisionTargetKind(StrEnum):
     REFERENCE = "reference"
     STORY_UNIT = "story_unit"
     NOTE = "note"
+    # B1 §5 D2 (B1-7): the five phase-B decision-target kinds, serialized with
+    # their own explicit lowercase wire values beside A1's unchanged six.
+    PROPOSAL = "proposal"
+    EPISODE_PLAN = "episode_plan"
+    BIBLE_SECTION = "bible_section"
+    SEAM = "seam"
+    TIER = "tier"
 
 
 class RevisionNoteTarget(ContractModel):
@@ -64,6 +71,11 @@ class V3DecisionCommand(VersionedPayload):
     notes: list[SeasonRevisionNote] = Field(default_factory=list)
     feedback: list[TimecodedFeedback] = Field(default_factory=list)  # EPISODE_FINAL only (N1-2)
     reason: str | None = Field(default=None, max_length=2000)
+    # B1 §5 D2 (B1-7): the decision target. Absent for A1's existing gates by
+    # enforcement, not convention — the validator requires the proposal target on
+    # a STORY LOCK Approve and rejects a non-null target on every gate/action
+    # combination that defines none.
+    target: RevisionNoteTarget | None = None
 
     @model_validator(mode="after")
     def _decision_rules(self) -> V3DecisionCommand:
@@ -73,6 +85,21 @@ class V3DecisionCommand(VersionedPayload):
             raise ValueError("an episode id is given exactly when the gate is EPISODE_FINAL")
         if self.extension_id is not None and self.gate is GateType.EPISODE_FINAL:
             raise ValueError("extension identity belongs to season-scope gates only")
+        # D2 target rules (phase-B §3.3): a STORY LOCK Approve names the proposal
+        # it approves — {kind: PROPOSAL, id: proposal_id}, validated against the
+        # bound round's slots by the B2 Approve callback; no other gate/action
+        # combination defines a decision target, so a non-null target is refused.
+        if self.gate is GateType.STORY_LOCK and self.action is ApprovalAction.APPROVE:
+            if self.target is None or self.target.kind is not RevisionTargetKind.PROPOSAL:
+                raise ValueError(
+                    "a STORY LOCK approve carries its decision target "
+                    "{kind: PROPOSAL, id: proposal_id}"
+                )
+        elif self.target is not None:
+            raise ValueError(
+                "a decision target rides a STORY LOCK approve only; "
+                "Revise targets belong to its notes"
+            )
         if self.gate is GateType.EPISODE_FINAL:
             # Gate 2 keeps the timecoded-feedback polarity in both versions:
             # REVISE <=> nonempty feedback; notes never ride a Gate 2 command.

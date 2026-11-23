@@ -363,12 +363,12 @@
     "model": "V3AmendmentPlanRequest"
   },
   "examples/v3/valid/V3DecisionCommand.json": {
-    "canonical_sha256": "c85f66113c0fc9663698924d5f43c9192ac1e054fbe1d5f44bc60e4e21e0aac0",
+    "canonical_sha256": "54ef678a2973954d9e71539a19c41ba864d2c9ba83aeb23bbf89f6f704470698",
     "expect": "valid",
     "model": "V3DecisionCommand"
   },
   "examples/v3/valid/V3DecisionCommand__approve.json": {
-    "canonical_sha256": "f24915738d896d34937e841aa3b2b9d1e28cd5ebf6b849afa1656731ebc2aa08",
+    "canonical_sha256": "db47d1543ca1b58d9f9de90a788e0d687e871c50083df0a7bfb6e7634b8d2793",
     "expect": "valid",
     "model": "V3DecisionCommand"
   },

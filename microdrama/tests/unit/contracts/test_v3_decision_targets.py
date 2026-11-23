@@ -145,9 +145,7 @@ def test_story_lock_revise_and_reject_admit_only_a_null_target(
     action: ApprovalAction,
 ) -> None:
     with pytest.raises(ValidationError, match="(?s)target"):
-        _command(
-            gate=GateType.STORY_LOCK, action=action, target=_target(RevisionTargetKind.TIER)
-        )
+        _command(gate=GateType.STORY_LOCK, action=action, target=_target(RevisionTargetKind.TIER))
     _command(gate=GateType.STORY_LOCK, action=action)
 
 

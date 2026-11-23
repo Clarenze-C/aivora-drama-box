@@ -70,7 +70,12 @@
         "voice",
         "reference",
         "story_unit",
-        "note"
+        "note",
+        "proposal",
+        "episode_plan",
+        "bible_section",
+        "seam",
+        "tier"
       ],
       "title": "RevisionTargetKind",
       "type": "string"
@@ -282,6 +287,17 @@
       "format": "uuid",
       "title": "Season Id",
       "type": "string"
+    },
+    "target": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RevisionNoteTarget"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     }
   },
   "required": [

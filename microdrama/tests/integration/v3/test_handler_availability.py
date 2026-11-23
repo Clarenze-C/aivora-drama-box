@@ -108,7 +108,7 @@ def v3(db: Database, world):
 
 
 def _payload(v3: dict, gate: GateType, action: ApprovalAction, key: str) -> dict:
-    return {
+    payload = {
         "gate": gate.value,
         "action": action.value,
         "season_id": str(v3["season_id"]),
@@ -119,6 +119,9 @@ def _payload(v3: dict, gate: GateType, action: ApprovalAction, key: str) -> dict
         "binding_sha256": v3["binding"],
         "idempotency_key": key,
     }
+    if gate is GateType.STORY_LOCK and action is ApprovalAction.APPROVE:
+        payload["target"] = {"kind": "proposal", "id": str(uuid.uuid4())}  # B1 §5 D2
+    return payload
 
 
 # --- service-level ------------------------------------------------------------------------------
@@ -217,6 +220,8 @@ def test_html_form_route_answers_not_available(db, world, v3) -> None:
             "expected_content_revision": 0,
             "binding_sha256": v3["binding"],
             "idempotency_key": "a-t3-html-storylock",
+            "target_kind": "proposal",  # B1 §5 D2
+            "target_id": str(uuid.uuid4()),
         },
     )
     assert response.status_code == 409
@@ -281,6 +286,10 @@ def test_a1v6_every_gate_and_action_builds_a_valid_command_on_both_surfaces(
                     form.update(note_key="k", note_body="land the reversal")
             if gate is GateType.EPISODE_FINAL:
                 form["episode_id"] = str(v3["episode_id"])
+            if gate is GateType.STORY_LOCK and action is ApprovalAction.APPROVE:
+                # B1 §5 D2: the LOCK Approve target rides both surfaces.
+                form["target_kind"] = "proposal"
+                form["target_id"] = str(uuid.uuid4())
             json_response = client.post(
                 f"/v3/seasons/{v3['season_id']}/gates/{gate.value}/decision",
                 json=payload,
