@@ -2867,3 +2867,72 @@ def _a3_settle(db: Database, world, operation_id: UUID) -> None:
             ),
             now=world.fakes.clock.now(),
         )
+
+
+# --- B1 (OB-2c): the three B1 tables are L27-guarded, never LEAF, never unregistered -------
+
+
+def test_b1_tables_are_l27_guarded_not_leaf(db: Database) -> None:
+    """B1 §8 (OB-2c): the tracer classifies ``v3_story_documents``,
+    ``v3_episode_story_bindings`` and ``v3_generation_rounds`` as guarded by the
+    owning season's L27 row — not LEAF, not unregistered — while
+    ``v3_llm_prompts`` is deliberately unguarded (a standalone short transaction,
+    B1 §8 row 4)."""
+    import lock_tracer as lt
+
+    for table in ("v3_story_documents", "v3_episode_story_bindings", "v3_generation_rounds"):
+        assert table in lt.L27_GUARDED_TABLES
+        assert lt.TABLE_RANKS.get(table) is None or lt.TABLE_RANKS[table] != lt.LEAF
+    assert "v3_llm_prompts" not in lt.L27_GUARDED_TABLES
+    assert "v3_llm_prompts" not in lt.TABLE_RANKS
+
+
+def test_b1_generation_round_row_requires_the_scope_track_lock(db: Database) -> None:
+    """The guard is functional: a waiting lock on a B1 table's row without the
+    owning season's ``season_tracks`` row held is an LO-3 breach; with the guard
+    held first, the same lock is clean."""
+    import lock_tracer as lt
+
+    season_id = uuid.uuid4()
+    with db.transaction() as tx:
+        insert_row(
+            tx,
+            "seasons",
+            {
+                "id": season_id,
+                "state": "PROPOSED",
+                "title_th": "b1",
+                "title_en": "b1",
+                "approved_scope_hash": canonical_hash(season_scope()),
+                "workflow_version": "v3",
+            },
+        )
+        tx.execute(
+            "INSERT INTO season_tracks (id, season_id, planning_state, release_state) "
+            "VALUES (%s, %s, 'IDEA', 'NOT_SCHEDULED')",
+            (uuid.uuid4(), season_id),
+        )
+        tx.execute(
+            "INSERT INTO v3_generation_rounds (planning_scope_id, generation_round) "
+            "VALUES (%s, 1)",
+            (season_id,),
+        )
+
+    with pytest.raises(lt.LockOrderViolation, match="LO-3"):
+        with db.transaction() as tx:
+            tx.fetchone(
+                "SELECT generation_round FROM v3_generation_rounds "
+                "WHERE planning_scope_id = %s FOR UPDATE",
+                (season_id,),
+            )
+
+    with db.transaction() as tx:  # guard held first: the same lock is clean
+        tx.fetchone(
+            "SELECT revision FROM season_tracks WHERE season_id = %s FOR UPDATE", (season_id,)
+        )
+        row = tx.fetchone(
+            "SELECT generation_round FROM v3_generation_rounds "
+            "WHERE planning_scope_id = %s FOR UPDATE",
+            (season_id,),
+        )
+        assert row is not None and row["generation_round"] == 1

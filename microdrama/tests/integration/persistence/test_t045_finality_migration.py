@@ -93,6 +93,10 @@ def test_migration_0025_upgrades_and_reads_back(pg_server_dsn: str) -> None:
             "0050",
             "0060",
             "0070",
+            "0080",
+            "0081",
+            "0082",
+            "0083",
         ]
         with psycopg.connect(dsn) as conn:
             assert {
@@ -337,6 +341,10 @@ def test_migration_0025_backfills_verification_identity_and_drops_the_default(
             "0050",
             "0060",
             "0070",
+            "0080",
+            "0081",
+            "0082",
+            "0083",
         ]
         with psycopg.connect(dsn) as conn:
             stored = conn.execute(

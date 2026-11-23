@@ -135,6 +135,11 @@ EXPECTED_TABLES = {
     "scheduler_effect_intents",
     # A6c (0060)
     "provider_qualifications",
+    # B1 (0080-0083)
+    "v3_story_documents",
+    "v3_generation_rounds",
+    "v3_llm_prompts",
+    "v3_episode_story_bindings",
 }
 
 
@@ -207,6 +212,10 @@ def test_v2_contract_document_migration_and_json_readback(pg_server_dsn: str) ->
         "0050",
         "0060",
         "0070",
+        "0080",
+        "0081",
+        "0082",
+        "0083",
     ]
     with psycopg.connect(dsn) as conn:
         assert conn.execute("SELECT to_regclass('approved_slot_metadata')").fetchone()[0]
@@ -298,6 +307,10 @@ def test_season_story_ledger_migration_preserves_existing_document(pg_server_dsn
         "0050",
         "0060",
         "0070",
+        "0080",
+        "0081",
+        "0082",
+        "0083",
     ]
     ledger = v2_season_story_ledger()
     ledger_body = ledger.model_dump(mode="json")
@@ -377,6 +390,10 @@ def test_pre_0019_backup_restore_recovers_checkpoint(pg_server_dsn: str, tmp_pat
         "0050",
         "0060",
         "0070",
+        "0080",
+        "0081",
+        "0082",
+        "0083",
     ]
     restored_dsn = _fresh_db(pg_server_dsn)
     subprocess.run(
@@ -534,6 +551,10 @@ def test_a_t16_populated_0027_upgrade_to_head(pg_server_dsn: str) -> None:
             "0050",
             "0060",
             "0070",
+            "0080",
+            "0081",
+            "0082",
+            "0083",
         ]
 
         with db.transaction(readonly=True) as tx:
@@ -705,6 +726,10 @@ def test_a2_0032_upgrade_on_populated_v1(pg_server_dsn: str) -> None:
             "0050",
             "0060",
             "0070",
+            "0080",
+            "0081",
+            "0082",
+            "0083",
         ]
 
         with db.transaction(readonly=True) as tx:
@@ -888,7 +913,7 @@ def test_a2_0033_mutex_steps_and_step_attribution(pg_server_dsn: str) -> None:
                 (charge_id, account_id, reservation_id, uuid.uuid4(), jsonb({"kind": "ACCRUAL"})),
             )
 
-        assert migrate(dsn) == ["0033", "0034", "0035", "0036", "0040", "0050", "0060", "0070"]
+        assert migrate(dsn) == ["0033", "0034", "0035", "0036", "0040", "0050", "0060", "0070", "0080", "0081", "0082", "0083"]
 
         with db.transaction(readonly=True) as tx:
             assert (
@@ -1088,7 +1113,7 @@ def test_a2_0034_cap_amendments_and_runtime_role(pg_server_dsn: str, runtime_log
                 (account_id, season_id, episode_id),
             )
 
-        assert migrate(dsn) == ["0034", "0035", "0036", "0040", "0050", "0060", "0070"]
+        assert migrate(dsn) == ["0034", "0035", "0036", "0040", "0050", "0060", "0070", "0080", "0081", "0082", "0083"]
 
         with db.transaction(readonly=True) as tx:
             assert all(state == "APPLIED" for _, _, state in status(dsn))
@@ -1265,7 +1290,7 @@ def test_a3_0035_fence_input_and_stale_artifacts_upgrade(pg_server_dsn: str) -> 
         with db.transaction(readonly=True) as tx:
             jobs_before = [dict(r) for r in tx.fetchall("SELECT * FROM jobs ORDER BY id")]
 
-        assert migrate(dsn) == ["0035", "0036", "0040", "0050", "0060", "0070"]
+        assert migrate(dsn) == ["0035", "0036", "0040", "0050", "0060", "0070", "0080", "0081", "0082", "0083"]
 
         with db.transaction(readonly=True) as tx:
             jobs_after = [dict(r) for r in tx.fetchall("SELECT * FROM jobs ORDER BY id")]
@@ -1524,7 +1549,7 @@ def test_a4_0036_amendments_and_supersessions_upgrade(pg_server_dsn: str) -> Non
                 for t in ("seasons", "episodes", "approval_events", "jobs")
             }
 
-        assert migrate(dsn) == ["0036", "0040", "0050", "0060", "0070"]
+        assert migrate(dsn) == ["0036", "0040", "0050", "0060", "0070", "0080", "0081", "0082", "0083"]
 
         with db.transaction(readonly=True) as tx:
             after = {
@@ -1681,7 +1706,7 @@ def test_a6a_0040_notifications_upgrade(pg_server_dsn: str) -> None:
         with db.transaction(readonly=True) as tx:
             before = [dict(r) for r in tx.fetchall("SELECT * FROM domain_events ORDER BY 1")]
 
-        assert migrate(dsn) == ["0040", "0050", "0060", "0070"]
+        assert migrate(dsn) == ["0040", "0050", "0060", "0070", "0080", "0081", "0082", "0083"]
 
         with db.transaction(readonly=True) as tx:
             after = [dict(r) for r in tx.fetchall("SELECT * FROM domain_events ORDER BY 1")]
@@ -1810,7 +1835,7 @@ def test_a6b_0050_scheduler_tables_upgrade(pg_server_dsn: str) -> None:
                 for t in ("seasons", "episodes", "approval_events", "jobs")
             }
 
-    assert migrate(dsn) == ["0040", "0050", "0060", "0070"]
+    assert migrate(dsn) == ["0040", "0050", "0060", "0070", "0080", "0081", "0082", "0083"]
 
     with Database(dsn) as db:
         with db.transaction(readonly=True) as tx:
@@ -2027,7 +2052,7 @@ def test_a6c_0060_provider_qualifications_upgrade(pg_server_dsn: str) -> None:
                 for r in tx.fetchall("SELECT version, checksum FROM schema_migrations")
             }
 
-    assert migrate(dsn) == ["0060", "0070"]
+    assert migrate(dsn) == ["0060", "0070", "0080", "0081", "0082", "0083"]
 
     with Database(dsn) as db:
         with db.transaction(readonly=True) as tx:
@@ -2038,7 +2063,11 @@ def test_a6c_0060_provider_qualifications_upgrade(pg_server_dsn: str) -> None:
                 r["version"]: r["checksum"]
                 for r in tx.fetchall("SELECT version, checksum FROM schema_migrations")
             }
-            assert {v: c for v, c in after_checksums.items() if v not in ("0060", "0070")} == (  # noqa: E501
+            assert {  # noqa: E501
+                v: c
+                for v, c in after_checksums.items()
+                if v not in ("0060", "0070", "0080", "0081", "0082", "0083")
+            } == (
                 before_checksums
             )
             assert tx.fetchval("SELECT count(*) FROM provider_qualifications") == 0
@@ -2124,3 +2153,441 @@ def test_a6c_0060_provider_qualifications_upgrade(pg_server_dsn: str) -> None:
             "SELECT count(*) FROM pg_indexes WHERE indexname = 'provider_qualifications_identity'"
         ).fetchone()[0]
         assert indexed == 1
+
+
+# --- B1 (0080-0083): the V3 story tables (B-T1 migration half + the B1-1 DDL clauses) ---------------
+
+
+def test_b1_populated_v1_v2_upgrade_through_b1(pg_server_dsn: str) -> None:
+    """B-T1 (migration half, B1 §9): 0080-0083 apply on a populated V1+V2 database.
+
+    V1 rows are seeded through ``S/testing/seed.py`` — a season whose approved
+    scope carries the historical ``expected_episode_count = 6`` (inside the frozen
+    1-10 rule), two episodes, the Gate-1 approval, a job (C-N15). The committed
+    V2 example builders write an ``EpisodePack`` with ``duration_target_ms =
+    240_000`` (inside the frozen 180-300 s band) plus its ``SecretLedger`` and
+    ``SeasonStoryLedger`` companions. After migrating through B-1..B-4: every
+    V1/V2 record still validates under its own schema, recomputed hashes are
+    byte-identical, no row was deleted or rewritten, the applied 0001-0070
+    checksums are unchanged, and the four B1 tables are guarded and in the
+    catalog.
+    """
+    from microdrama.contracts.examples import (
+        season_scope,
+        v2_episode_pack,
+        v2_secret_ledger,
+        v2_season_story_ledger,
+    )
+    from microdrama.contracts.season import SeasonScope
+    from microdrama.contracts.v2 import EpisodePack
+    from microdrama.testing.seed import seed_episode, seed_job, seed_owner, seed_season
+
+    dsn = _fresh_db(pg_server_dsn)
+    assert migrate(dsn, target="0070")[-1] == "0070"
+
+    historical_scope = SeasonScope.model_validate(
+        {**season_scope().model_dump(mode="json"), "expected_episode_count": 6}
+    )
+    base_pack = v2_episode_pack()
+    historical_pack = EpisodePack.seal(
+        **{
+            **base_pack.model_dump(mode="python", exclude={"content_sha256"}),
+            "duration_target_ms": 240_000,
+        }
+    )
+    assert historical_pack.duration_target_ms == 240_000  # inside the frozen V2 band
+    companions = (v2_secret_ledger(), v2_season_story_ledger())
+
+    with Database(dsn) as db:
+        with db.transaction() as tx:
+            owner = seed_owner(tx)
+            season_id = seed_season(
+                tx,
+                owner_id=owner,
+                state="SEASON_APPROVED",
+                approved_scope_hash=canonical_hash(historical_scope),
+            )
+            seed_episode(tx, season_id, state="AWAITING_FINAL_REVIEW")
+            seed_episode(tx, season_id, number=2, state="PLANNED")
+            seed_job(tx, semantic_key="b1:v1-job")
+            for record in (historical_pack, *companions):
+                tx.execute(
+                    "INSERT INTO v2_contract_documents "
+                    "(contract_type, record_id, version, payload, payload_sha256, "
+                    "valid_from, current) VALUES (%s, %s, %s, %s, %s, %s, true)",
+                    (
+                        type(record).__name__,
+                        record.record_id,
+                        record.version,
+                        jsonb(record.model_dump(mode="json")),
+                        canonical_hash(record),
+                        record.valid_from,
+                    ),
+                )
+        with db.transaction(readonly=True) as tx:
+            before_tables = {
+                r["table_name"]
+                for r in tx.fetchall(
+                    "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'"
+                )
+            }
+            before_rows = {
+                t: [dict(r) for r in tx.fetchall(f"SELECT * FROM {t} ORDER BY 1")]  # noqa: S608
+                for t in sorted(before_tables - {"schema_migrations"})
+            }
+            before_checksums = {
+                r["version"]: r["checksum"]
+                for r in tx.fetchall("SELECT version, checksum FROM schema_migrations")
+            }
+
+    assert migrate(dsn) == ["0080", "0081", "0082", "0083"]
+
+    with Database(dsn) as db:
+        with db.transaction(readonly=True) as tx:
+            for table, rows in before_rows.items():
+                after = [dict(r) for r in tx.fetchall(f"SELECT * FROM {table} ORDER BY 1")]  # noqa: S608
+                assert after == rows, f"{table} changed across the B1 upgrade"
+            after_checksums = {
+                r["version"]: r["checksum"]
+                for r in tx.fetchall("SELECT version, checksum FROM schema_migrations")
+            }
+            assert {
+                v: c
+                for v, c in after_checksums.items()
+                if v not in ("0080", "0081", "0082", "0083")
+            } == before_checksums
+            # every stored V2 document re-validates under schema 2.0 and its
+            # recomputed hash is byte-identical
+            for record in (historical_pack, *companions):
+                stored = tx.fetchone(
+                    "SELECT payload, payload_sha256 FROM v2_contract_documents "
+                    "WHERE record_id = %s AND current",
+                    (record.record_id,),
+                )
+                assert stored is not None
+                readback = type(record).model_validate(stored["payload"])
+                assert stored["payload_sha256"] == canonical_hash(readback) == canonical_hash(
+                    record
+                )
+                assert readback == record
+            # the V1 scope still validates and still hashes to the stored value
+            assert canonical_hash(SeasonScope.model_validate(historical_scope.model_dump())) == (
+                tx.fetchval(
+                    "SELECT approved_scope_hash FROM seasons WHERE id = %s", (season_id,)
+                )
+            )
+            for table in ("v3_story_documents", "v3_generation_rounds", "v3_llm_prompts",
+                          "v3_episode_story_bindings"):
+                assert tx.fetchval(f"SELECT count(*) FROM {table}") == 0  # noqa: S608
+        assert all(state == "APPLIED" for _, _, state in status(dsn))
+        assert EXPECTED_TABLES <= _tables(dsn)
+
+
+def _b1_document_values(
+    key: str,
+    *,
+    contract_type: str = "intake",
+    version: int = 1,
+    payload: object | None = None,
+    content_sha256: str | None = None,
+    planning_scope_id: uuid.UUID | None = None,
+    valid_until=None,
+) -> tuple:
+    body = {"schema_version": "3.0", "idea_line": f"idea {key}"}
+    if isinstance(payload, dict):
+        body = payload
+    return (
+        contract_type,
+        uuid.uuid5(uuid.NAMESPACE_URL, key),
+        version,
+        psycopg.types.json.Jsonb(body) if not isinstance(payload, psycopg.types.json.Json) else payload,
+        content_sha256 or "a" * 64,
+        planning_scope_id or uuid.uuid4(),
+        "now()" if valid_until is None else valid_until,
+    )
+
+
+_B1_DOCUMENT_INSERT = (
+    "INSERT INTO v3_story_documents (contract_type, record_id, version, payload, "
+    "content_sha256, planning_scope_id, valid_from) VALUES (%s, %s, %s, %s, %s, %s, %s)"
+)
+
+
+def test_b1_v3_story_documents_ddl_guards(pg_server_dsn: str) -> None:
+    """B-T2 (B1-1 DDL clauses): the document table's immutability is the DDL's.
+
+    Only ``current`` may change on an existing row: an UPDATE touching each frozen
+    column in turn is refused (identity, content, scope, timestamps, validity
+    window), while the ``current`` flip succeeds. The schema-version CHECK
+    requires an explicitly present JSON string: a missing key, a JSON null and a
+    non-string value are all refused on INSERT. The slug allowlist, the version
+    floor, the hash shape, the PK, the one-current partial unique index and the
+    no-delete/no-truncate/integer-numbers guards all hold.
+    """
+    dsn = _fresh_db(pg_server_dsn)
+    assert migrate(dsn) == [
+        m.version for m in discover()
+    ]  # fresh create reaches the B1 tail
+
+    with psycopg.connect(dsn) as conn:
+        legal = _b1_document_values("b1-ddl-legal")
+        with conn.transaction():
+            conn.execute(_B1_DOCUMENT_INSERT, legal)
+
+        # every frozen column refuses UPDATE; only `current` may flip (B1-1)
+        frozen_updates = {
+            "contract_type": "SET contract_type = 'bible'",
+            "record_id": "SET record_id = gen_random_uuid()",
+            "version": "SET version = 2",
+            "payload": "SET payload = payload || '{\"x\": 1}'",
+            "content_sha256": f"SET content_sha256 = {'b' * 64!r}",
+            "planning_scope_id": "SET planning_scope_id = gen_random_uuid()",
+            "valid_from": "SET valid_from = now()",
+            "valid_until": "SET valid_until = now()",
+            "created_at": "SET created_at = now()",
+        }
+        for column, mutation in frozen_updates.items():
+            with pytest.raises(psycopg.Error):
+                with conn.transaction():
+                    conn.execute(
+                        f"UPDATE v3_story_documents {mutation} WHERE record_id = %s",  # noqa: S608
+                        (legal[1],),
+                    )
+        with conn.transaction():
+            conn.execute(
+                "UPDATE v3_story_documents SET current = false WHERE record_id = %s",
+                (legal[1],),
+            )
+        assert (
+            conn.execute(
+                "SELECT current FROM v3_story_documents WHERE record_id = %s", (legal[1],)
+            ).fetchone()[0]
+            is False
+        )
+
+        # the schema-version CHECK: missing key, JSON null, non-string, wrong value
+        for bad_payload in (
+            psycopg.types.json.Jsonb({"idea_line": "no schema key"}),
+            psycopg.types.json.Jsonb({"schema_version": None, "idea_line": "null"}),
+            psycopg.types.json.Jsonb({"schema_version": 3.0}),
+            psycopg.types.json.Jsonb({"schema_version": "2.0"}),
+            psycopg.types.json.Jsonb(["not", "an", "object"]),
+        ):
+            with pytest.raises(psycopg.errors.CheckViolation):
+                with conn.transaction():
+                    values = list(_b1_document_values(f"b1-ddl-bad-{uuid.uuid4().hex[:6]}"))
+                    values[3] = bad_payload
+                    conn.execute(_B1_DOCUMENT_INSERT, tuple(values))
+
+        # slug allowlist, version floor, hash shape, validity window, PK, one-current
+        for kwargs, error in (
+            ({"contract_type": "Intake"}, psycopg.errors.CheckViolation),
+            ({"contract_type": "concept"}, psycopg.errors.CheckViolation),
+            ({"version": 0}, psycopg.errors.CheckViolation),
+            ({"content_sha256": "zz"}, psycopg.errors.CheckViolation),
+            (
+                {"valid_until": "now() - interval '1 hour'"},
+                psycopg.errors.CheckViolation,
+            ),
+            (
+                {"key": "b1-ddl-legal"},  # same (type, record_id, version) PK
+                psycopg.errors.UniqueViolation,
+            ),
+        ):
+            with pytest.raises(error):
+                with conn.transaction():
+                    conn.execute(_B1_DOCUMENT_INSERT, _b1_document_values(**kwargs))
+        # the predecessor flip made `current` false above, so a fresh version at
+        # current=true is legal — and a second current row for one record is not
+        with conn.transaction():
+            conn.execute(
+                _B1_DOCUMENT_INSERT,
+                _b1_document_values("b1-ddl-legal", version=2),
+            )
+        with pytest.raises(psycopg.errors.UniqueViolation):
+            with conn.transaction():  # a second current row for one record
+                conn.execute(
+                    _B1_DOCUMENT_INSERT,
+                    _b1_document_values("b1-ddl-legal", version=2, content_sha256="d" * 64),
+                )
+
+        # append-only discipline: no DELETE, no TRUNCATE, integer numbers only
+        with pytest.raises(psycopg.Error):
+            with conn.transaction():
+                conn.execute("DELETE FROM v3_story_documents WHERE record_id = %s", (legal[1],))
+        with pytest.raises(psycopg.Error), conn.transaction():
+            conn.execute("TRUNCATE v3_story_documents")
+        with pytest.raises(psycopg.errors.CheckViolation):
+            with conn.transaction():
+                values = list(_b1_document_values("b1-ddl-float"))
+                values[3] = psycopg.types.json.Jsonb({"schema_version": "3.0", "n": 1.5})
+                conn.execute(_B1_DOCUMENT_INSERT, tuple(values))
+
+
+def test_b1_counter_registry_and_bindings_ddl(pg_server_dsn: str) -> None:
+    """B-T2 (DDL clauses): the counter, prompt-registry and binding tables.
+
+    The generation-round counter keeps its scope identity immutable while the
+    round itself advances (the race-free UPDATE ... +1 under the scope lock) and
+    never accepts a value below 1. The prompt registry admits only its
+    owner_package vocabulary (B2-B5; no B1 rows) and is append-only. The binding
+    table enforces both fence floors and the UNIQUE (episode_id,
+    content_revision) rule — later amendments append at the new content_revision.
+    """
+    import hashlib
+
+    dsn = _fresh_db(pg_server_dsn)
+    assert migrate(dsn) == [m.version for m in discover()]
+    with Database(dsn) as db:
+        with db.transaction() as tx:
+            owner = seed_owner(tx)
+            season_id = seed_season(tx, owner_id=owner, state="SEASON_APPROVED")
+            episode_id = seed_episode(tx, season_id)
+            approval_id = tx.fetchval(
+                "SELECT approval_event_id FROM seasons WHERE id = %s", (season_id,)
+            )
+
+    with psycopg.connect(dsn) as conn:
+        # --- v3_generation_rounds: lazy create, advance, identity immutability ---
+        scope = uuid.uuid4()
+        with conn.transaction():
+            conn.execute(
+                "INSERT INTO v3_generation_rounds (planning_scope_id, generation_round) "
+                "VALUES (%s, 1)",
+                (scope,),
+            )
+        advanced = conn.execute(
+            "UPDATE v3_generation_rounds SET generation_round = generation_round + 1 "
+            "WHERE planning_scope_id = %s RETURNING generation_round",
+            (scope,),
+        ).fetchone()[0]
+        assert advanced == 2
+        with conn.transaction():
+            conn.execute(
+                "UPDATE v3_generation_rounds SET updated_at = now() WHERE planning_scope_id = %s",
+                (scope,),
+            )
+        with pytest.raises(psycopg.errors.CheckViolation):
+            with conn.transaction():
+                conn.execute(
+                    "INSERT INTO v3_generation_rounds (planning_scope_id, generation_round) "
+                    "VALUES (%s, 0)",
+                    (uuid.uuid4(),),
+                )
+        with pytest.raises(psycopg.Error):
+            with conn.transaction():
+                conn.execute(
+                    "UPDATE v3_generation_rounds SET planning_scope_id = gen_random_uuid()"
+                )
+        with pytest.raises(psycopg.errors.UniqueViolation):
+            with conn.transaction():  # one row per scope, ever
+                conn.execute(
+                    "INSERT INTO v3_generation_rounds (planning_scope_id, generation_round) "
+                    "VALUES (%s, 5)",
+                    (scope,),
+                )
+        with pytest.raises(psycopg.Error):
+            with conn.transaction():
+                conn.execute("DELETE FROM v3_generation_rounds")
+        with pytest.raises(psycopg.Error), conn.transaction():
+            conn.execute("TRUNCATE v3_generation_rounds")
+
+        # --- v3_llm_prompts: vocabulary, calculated hash, append-only -------------
+        text = "แนวคิด: {idea_line}"
+        text_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        with conn.transaction():
+            conn.execute(
+                "INSERT INTO v3_llm_prompts (prompt_id, version, canonical_text, text_sha256, "
+                "owner_package) VALUES ('b2.proposal', 1, %s, %s, 'B2')",
+                (text, text_hash),
+            )
+        for params, error in (
+            (("b2.proposal", 2, text, text_hash, "B1"), psycopg.errors.CheckViolation),
+            (("B2.Proposal", 1, text, text_hash, "B2"), psycopg.errors.CheckViolation),
+            (("b2.x", 0, text, text_hash, "B2"), psycopg.errors.CheckViolation),
+            (("b2.x", 1, "", text_hash, "B2"), psycopg.errors.CheckViolation),
+            (("b2.x", 1, text, "zz", "B2"), psycopg.errors.CheckViolation),
+        ):
+            with pytest.raises(error):
+                with conn.transaction():
+                    conn.execute(
+                        "INSERT INTO v3_llm_prompts (prompt_id, version, canonical_text, "
+                        "text_sha256, owner_package) VALUES (%s, %s, %s, %s, %s)",
+                        params,
+                    )
+        with pytest.raises(psycopg.errors.UniqueViolation):
+            with conn.transaction():
+                conn.execute(
+                    "INSERT INTO v3_llm_prompts (prompt_id, version, canonical_text, "
+                    "text_sha256, owner_package) VALUES ('b2.proposal', 1, %s, %s, 'B2')",
+                    (text + "x", text_hash),
+                )
+        with pytest.raises(psycopg.Error):
+            with conn.transaction():
+                conn.execute("UPDATE v3_llm_prompts SET canonical_text = 'changed'")
+        with pytest.raises(psycopg.Error):
+            with conn.transaction():
+                conn.execute("DELETE FROM v3_llm_prompts")
+        with pytest.raises(psycopg.Error), conn.transaction():
+            conn.execute("TRUNCATE v3_llm_prompts")
+
+        # --- v3_episode_story_bindings: fences, uniqueness, append-only ----------
+        def _binding(episode: uuid.UUID, content_revision: int) -> tuple:
+            return (
+                episode,
+                season_id,
+                1,
+                uuid.uuid4(),
+                1,
+                "e" * 64,
+                approval_id,
+                content_revision,
+                0,
+            )
+
+        _BINDING_INSERT = (
+            "INSERT INTO v3_episode_story_bindings (episode_id, season_id, episode_number, "
+            "pack_record_id, pack_version, pack_sha256, story_lock_approval_event_id, "
+            "content_revision, story_lock_scope_revision) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)"
+        )
+        with conn.transaction():
+            conn.execute(_BINDING_INSERT, _binding(episode_id, 0))
+        # a later amendment appends at the new content_revision
+        with conn.transaction():
+            conn.execute(_BINDING_INSERT, _binding(episode_id, 1))
+        with pytest.raises(psycopg.errors.UniqueViolation):
+            with conn.transaction():
+                conn.execute(_BINDING_INSERT, _binding(episode_id, 1))
+        with pytest.raises(psycopg.errors.CheckViolation):
+            with conn.transaction():  # content_revision floor
+                conn.execute(_BINDING_INSERT, _binding(episode_id, -1))
+        with pytest.raises(psycopg.errors.CheckViolation):
+            with conn.transaction():  # episode_number floor
+                conn.execute(
+                    _BINDING_INSERT,
+                    (episode_id, season_id, 0, uuid.uuid4(), 1, "e" * 64, approval_id, 2, 0),
+                )
+        with pytest.raises(psycopg.errors.CheckViolation):
+            with conn.transaction():  # story_lock_scope_revision floor
+                conn.execute(
+                    _BINDING_INSERT,
+                    (episode_id, season_id, 1, uuid.uuid4(), 1, "e" * 64, approval_id, 2, -1),
+                )
+        with pytest.raises(psycopg.errors.CheckViolation):
+            with conn.transaction():  # pack hash shape
+                conn.execute(
+                    _BINDING_INSERT,
+                    (episode_id, season_id, 1, uuid.uuid4(), 1, "zz", approval_id, 2, 0),
+                )
+        with pytest.raises(psycopg.Error):
+            with conn.transaction():
+                conn.execute(
+                    "UPDATE v3_episode_story_bindings SET episode_number = 9"
+                )
+        with pytest.raises(psycopg.Error):
+            with conn.transaction():
+                conn.execute("DELETE FROM v3_episode_story_bindings")
+        with pytest.raises(psycopg.Error), conn.transaction():
+            conn.execute("TRUNCATE v3_episode_story_bindings")
+
+    assert EXPECTED_TABLES <= _tables(dsn)

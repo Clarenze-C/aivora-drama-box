@@ -77,6 +77,23 @@ _TABLES_4 = {
 }
 
 RANK_5 = (5, 0)  # jobs (L26)
+
+# LOCK-ORDER §3 (v1.4, B) guard row: tables whose row locks are guarded by the
+# owning season's L27 row (season_tracks). The B1 trio (B1 §8, OB-2c) joins the
+# episode/extension children: every B writer holds the owning season's
+# season_tracks FOR UPDATE first, so a waiting lock on any of these tables
+# without that guard held is an LO-3 breach. v3_llm_prompts is a standalone
+# short transaction (B1 §8 row 4) and is deliberately NOT registered here — not
+# LEAF, not unregistered-in-the-guard-family, exactly unguarded.
+L27_GUARDED_TABLES = frozenset(
+    {
+        "episode_tracks",
+        "season_extensions",
+        "v3_story_documents",
+        "v3_episode_story_bindings",
+        "v3_generation_rounds",
+    }
+)
 RANK_6A = (6, 0)  # tag 0, md-job:{job_id} (L5)
 RANK_6A_RES = (6, 1)  # tag 0, md-reservation:{reservation_id} (L6)
 
@@ -766,7 +783,7 @@ class TxTrace:
     def _check_guards(self, event: LockEvent) -> None:
         if event.kind != "row":
             return
-        if event.target in ("episode_tracks", "season_extensions"):
+        if event.target in L27_GUARDED_TABLES:
             # A2R-12: EVERY bind parameter of the statement is a candidate
             # identity — a multi-parameter query keeps its composite identity.
             # An ancestry-constrained query (LOCK-ORDER §3 LO-C2: ``… AND
@@ -814,7 +831,7 @@ class TxTrace:
             )
 
     def _guard_season_for(self, table: str, key: str | None) -> str | None:
-        """Plain-read ancestry: the episode's/extension's owning season (LO-C2)."""
+        """Plain-read ancestry: the guarded row's owning season (LO-C2; §3 (v1.4, B))."""
         if self.tx is None or key is None:
             return None
         try:
@@ -822,15 +839,50 @@ class TxTrace:
                 row: Row | None = self.tx.fetchone(
                     "SELECT season_id FROM episodes WHERE id = %s", (key,)
                 )
-            elif table == "season_extensions":
+                return None if row is None else str(row["season_id"])
+            if table == "season_extensions":
                 row = self.tx.fetchone(
                     "SELECT season_id FROM season_extensions WHERE id = %s", (key,)
                 )
-            else:  # pragma: no cover - unreachable via _check_guards
-                return None
+                return None if row is None else str(row["season_id"])
+            if table == "v3_generation_rounds":
+                return self._season_of_scope(key)
+            if table == "v3_story_documents":
+                doc = self.tx.fetchone(
+                    "SELECT planning_scope_id FROM v3_story_documents "
+                    "WHERE record_id = %s ORDER BY version DESC LIMIT 1",
+                    (key,),
+                )
+                return None if doc is None else self._season_of_scope(
+                    str(doc["planning_scope_id"])
+                )
+            if table == "v3_episode_story_bindings":
+                binding = self.tx.fetchone(
+                    "SELECT season_id FROM v3_episode_story_bindings WHERE episode_id = %s",
+                    (key,),
+                )
+                return None if binding is None else str(binding["season_id"])
         except Exception:  # noqa: BLE001 - a failed probe read must never mask the trace
             return None
-        return None if row is None else str(row["season_id"])
+        return None  # pragma: no cover - unreachable via _check_guards
+
+    def _season_of_scope(self, scope: str) -> str | None:
+        """A planning scope resolves to its owning season: season scopes ARE the
+        season id; extension scopes resolve through season_extensions (B7's
+        writers use those; the guard chain holds either way)."""
+        assert self.tx is not None
+        try:
+            season: Row | None = self.tx.fetchone(
+                "SELECT id FROM seasons WHERE id = %s", (scope,)
+            )
+            if season is not None:
+                return scope
+            extension = self.tx.fetchone(
+                "SELECT season_id FROM season_extensions WHERE id = %s", (scope,)
+            )
+        except Exception:  # noqa: BLE001 - a failed probe read must never mask the trace
+            return None
+        return None if extension is None else str(extension["season_id"])
 
     def _check_lo5(self, event: LockEvent) -> None:
         if event.kind != "row" or event.key is None or event.mode not in _MODE_ORDER:
