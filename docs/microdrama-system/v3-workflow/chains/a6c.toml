@@ -1,0 +1,28 @@
+# ai-chain: A6c build -> verify -> scope -> Codex review -> one GLM fix -> one Codex check
+# A6c builds the production compositions (all roles), provider qualifications and the final
+# shell pilot (make v3-pilot) on top of the v3-integrate head (d62705e) in its own worktree
+# (feat/a6c-prod), parallel with v3-cards on the same head; merge order later is cards -> A6c
+# onto d62705e. The design note is written with the diff (P0, no separate critique step).
+# Verify adds tests/integration/pipeline (the scheduler entry point changes) and make v3-pilot.
+# v3+contract is the LAST verify command so the AT-8 waiver scripts (at8-wk-*, at8v2-wk-*)
+# apply unchanged.
+name = "dramabox-a6c"
+workstream = "drama-box"
+cwd = "/root/AIVORA/drama-box/.scratch/a6c-prod"
+build_brief = "/root/AIVORA/drama-box/docs/microdrama-system/v3-workflow/a6c-build-brief.md"
+out_dir = "/root/AIVORA/drama-box/docs/microdrama-system/v3-workflow/chains/a6c"
+scope = ["^microdrama/.*"]
+safety_path = true
+size = "L"
+build_effort = "xhigh"
+fix_effort = "xhigh"
+# Same as a4/a5/a6b: full tests/unit in verify takes ~an hour under load.
+verify_timeout_s = 7200
+verify = [
+  "head -12 /root/AIVORA/drama-box/docs/microdrama-system/v3-workflow/a6c-build-REPORT.md | grep -q 'A6c: ALL PACKAGES DONE'",
+  "cd microdrama && make lint",
+  "cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/a6c-chain-verify-unit-basetemp tests/unit",
+  "cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/a6c-chain-verify-pipeline-basetemp tests/integration/pipeline",
+  "cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH make v3-pilot",
+  "cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/a6c-chain-verify-basetemp tests/integration/v3 tests/contract",
+]

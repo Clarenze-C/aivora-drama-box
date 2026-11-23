@@ -1,0 +1,24 @@
+# ai-chain: V3 integrate — merge A5, A6a, A6b onto A4's shipped head (a04b62c) in one branch, then verify the merged tree.
+# Opus orchestrator 20 Nov (session 4c1e37ef). The review is scoped to conflict resolutions (v3-integrate-review.md).
+# v3+contract is the LAST verify command so the AT-8 waiver scripts (at8-advance*.sh) apply unchanged.
+name = "dramabox-v3-integrate"
+workstream = "drama-box"
+cwd = "/root/AIVORA/drama-box/.scratch/v3-integrate"
+build_brief = "/root/AIVORA/drama-box/docs/microdrama-system/v3-workflow/v3-integrate-build-brief.md"
+out_dir = "/root/AIVORA/drama-box/docs/microdrama-system/v3-workflow/chains/v3-integrate"
+review_template = "/root/AIVORA/drama-box/docs/microdrama-system/v3-workflow/chains/v3-integrate-review.md"
+scope = ["^microdrama/.*"]
+safety_path = true
+size = "L"
+build_effort = "xhigh"
+fix_effort = "xhigh"
+review_effort = "high"
+check_effort = "high"
+verify_timeout_s = 7200
+verify = [
+  "head -3 /root/AIVORA/drama-box/docs/microdrama-system/v3-workflow/v3-integrate-REPORT.md | grep -q 'V3 INTEGRATE: DONE'",
+  "cd microdrama && make lint",
+  "cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/v3-integrate-chain-verify-unit-basetemp tests/unit",
+  "cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/v3-integrate-chain-verify-pipeline-basetemp tests/integration/pipeline",
+  "cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/v3-integrate-chain-verify-basetemp tests/integration/v3 tests/contract",
+]

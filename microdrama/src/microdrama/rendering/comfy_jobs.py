@@ -178,6 +178,9 @@ class ComfyAttemptStatus:
     error_code: str | None = None
     settled_micro_usd: int = 0
     replayed: bool = False
+    # T031 R5b (R5C-12): genuine sampler timing evidence carried through the
+    # transport when the provider history has it; None otherwise.
+    sampler_ms: int | None = None
 
 
 def render_client_token(semantic_key: str) -> str:
@@ -339,6 +342,7 @@ class ComfyRenderService:
         *,
         progress: ComfyProgressEvent | None = None,
         replayed: bool = False,
+        sampler_ms: int | None = None,
     ) -> ComfyAttemptStatus:
         return ComfyAttemptStatus(
             operation_id=op_row["id"],
@@ -350,6 +354,7 @@ class ComfyRenderService:
             error_code=(op_row["last_result"] or {}).get("error_code"),
             settled_micro_usd=self._settled_amount(op_row["reservation_id"]),
             replayed=replayed,
+            sampler_ms=sampler_ms,
         )
 
     # --- reservation -------------------------------------------------------------------
@@ -849,6 +854,7 @@ class ComfyRenderService:
         external_id: str | None = None,
         error_code: str | None = None,
         outputs: tuple[OutputRef, ...] = (),
+        sampler_ms: int | None = None,
     ) -> ProviderOperationResult:
         return ProviderOperationResult(
             operation_id=operation_id,
@@ -857,6 +863,8 @@ class ComfyRenderService:
             outputs=list(outputs),
             error_code=error_code,
             provenance=self.provenance,
+            # R5V-8: sampler evidence rides the durable terminal result.
+            sampler_ms=sampler_ms,
         )
 
     def _fail_without_dispatch(self, operation_id: UUID, exc: Exception) -> None:
@@ -943,7 +951,13 @@ class ComfyRenderService:
         state = ProviderOperationState(row["state"])
         if state in _TERMINAL:
             self._settle_if_needed(row)
-            return self._status(self._load_row(operation_id), replayed=True)
+            row = self._load_row(operation_id)
+            # R5V-8: the persisted terminal result carries the sampler
+            # evidence (written with the completion); a replayed terminal
+            # poll reports it again instead of losing it with the transient
+            # completion return.
+            persisted_sampler = (row["last_result"] or {}).get("sampler_ms")
+            return self._status(row, replayed=True, sampler_ms=persisted_sampler)
         if state is ProviderOperationState.UNKNOWN and row["external_id"] is None:
             # H-2 (2026-11-10, GLM harness review): an UNKNOWN submit without a
             # durable prompt id has nothing to re-poll yet - the reconciler
@@ -1055,11 +1069,15 @@ class ComfyRenderService:
                     ProviderOperationState.SUCCEEDED,
                     external_id=prompt_id,
                     outputs=outputs,
+                    # R5V-8: the sampler evidence persists WITH the terminal
+                    # completion, so a replay after an interruption before the
+                    # sample projection still recovers it.
+                    sampler_ms=history.sampler_ms,
                 ),
                 now=self._now(),
             )
         self._settle_if_needed(self._load_row(operation_id))
-        return self._status(self._load_row(operation_id))
+        return self._status(self._load_row(operation_id), sampler_ms=history.sampler_ms)
 
     def reconcile_unknown(self, operation_id: UUID) -> ComfyAttemptStatus:
         """H-2 (2026-11-10, GLM harness review): the §E provider-operation reconciler.

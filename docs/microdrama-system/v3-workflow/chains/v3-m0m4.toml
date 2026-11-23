@@ -1,0 +1,24 @@
+# ai-chain: merge feat/microdrama-m0-m4 (T031 R5 + reaper) into the v3 tree (feat/v3-integrate2 after K4) on feat/v3-m0m4.
+# Opus orchestrator 23 Nov 2026. Review scoped to conflict resolutions (v3-m0m4-review.md). The orchestrator ff's + pushes m0-m4.
+name = "dramabox-v3-m0m4"
+workstream = "drama-box"
+cwd = "/root/AIVORA/drama-box/.scratch/v3-m0m4"
+build_brief = "/root/AIVORA/drama-box/docs/microdrama-system/v3-workflow/v3-m0m4-build-brief.md"
+out_dir = "/root/AIVORA/drama-box/docs/microdrama-system/v3-workflow/chains/v3-m0m4"
+review_template = "/root/AIVORA/drama-box/docs/microdrama-system/v3-workflow/chains/v3-m0m4-review.md"
+scope = ["^microdrama/.*"]
+safety_path = true
+size = "M"
+build_effort = "high"
+fix_effort = "high"
+review_effort = "high"
+check_effort = "high"
+verify_timeout_s = 10800
+verify = [
+  "head -3 /root/AIVORA/drama-box/docs/microdrama-system/v3-workflow/v3-m0m4-REPORT.md | grep -q 'V3 M0M4: DONE'",
+  "cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH PYTEST_ADDOPTS='-p no:cacheprovider --basetemp=/tmp/claude-0/v3-m0m4-check-basetemp' make check",
+  "cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH make pilot",
+  "cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH make v3-pilot",
+  "cd microdrama && for i in $(seq 1 20); do env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/v3-m0m4-chain-verify-at8-basetemp tests/integration/v3/test_runtime_lanes.py::test_at8_isolation_two_processes_serve_their_own_queues || exit 1; done",
+  "cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/v3-m0m4-chain-verify-basetemp tests/integration/v3 tests/contract",
+]

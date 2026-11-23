@@ -1,0 +1,13 @@
+**A6a: ALL PACKAGES DONE** — branch `feat/a6a-outbox` at `73cc485`, 9 commits on the A4 head `ec6b96c`, worktree clean, report (`a6a-build-REPORT.md`) and design note (`A6a-design-note.md`) finalized in the main checkout's `v3-workflow/`.
+
+**One line per package:**
+- **P0** note (~330 lines, main checkout) — the normative design written before code: fan-out API, registry, DDL, claim protocol, outcome machine, sender, messages/credentials/live switch, lock audit, test plan.
+- **P1** `9b876ba` — the event registry: 14 names, GD2's dual-shape `track.wait_started`, GD3's ops edges, the A6b trio's complete integer-only OQ-5 contract (recorded in the report for pinning into the A6b note); `len(CORE_PAYLOADS)` 62→75, contracts 2.18.0.
+- **P2** `f70d330` (+2 lint followups) — migration 0040 (guarded intents/attempts; final outcomes; one flagged retry per intent by partial unique index), the frozen handler list with V1 partial-failure semantics, the bot handler (dedupe, no backfill), the required-consumers composition.
+- **P3** `c8713cb` — the sender: SKIP LOCKED claim + compare-and-set, send outside any transaction, §8.3's outcome table row by row, concurrent senders → exactly one send, crash-before-send visible.
+- **P4** `4275d54` — recovery (unfinished CLAIMED → AMBIGUOUS), the globally counted single `possible_duplicate` retry, persisted backoff honoured across restarts (no transaction across the wait, proven via `pg_stat_activity`), the visible dead letter + `list_dead_letters` for A5.
+- **P5** `ed6687b` — one deep link, zero approval affordances (the live wire body provably carries no `reply_markup`), FILE credentials with path-only errors, fake default + public-effect switch (OFFLINE_MOCK refuses at Settings *and* factory), `python -m microdrama.notifications` with A6c's hook.
+- **P6** `37f19b4` — A-T13 in full through the real composed app, one named test per clause (both crash points, concurrent senders, both restart clauses, dead letter, pre-registration, no-approval-path incl. no ingress) + V1-semantics proof.
+- **Lock audit** `73cc485` — notification tables join the tracer's L2 LEAF family; no waiver entries; the LOCK-ORDER v1.4 markdown row is a pending ruling.
+
+**Final test counts:** `tests/unit` **3299 passed** (split by directory, each lane under 21 min) · `tests/integration/v3` **381 passed** · `tests/contract` **478 passed** · `make lint` clean — **4158 tests green**, V1 outbox/queue suites byte-identical and unedited. Findings filed for A5 (the dead-letter Home surface) and the operator (the brief's chat-ID path doesn't exist; DECISIONS' path is real).

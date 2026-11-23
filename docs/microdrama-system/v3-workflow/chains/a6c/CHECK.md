@@ -1,0 +1,3 @@
+VERDICT: NO-GO
+FINDINGS:
+- [BLOCKING][prod] microdrama/src/microdrama/pipeline/production.py:588 — Qualification refusals still exhaust notification retries. Returning NOT_SENT consumes attempts_used; with the default eight attempts and 60-second delay, seven minutes of expiry dead-letters the unsent intent as ATTEMPTS_EXHAUSTED, preventing delivery after requalification. The fix delays the listed failure instead of resolving it.

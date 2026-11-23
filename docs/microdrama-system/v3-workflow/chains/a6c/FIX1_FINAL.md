@@ -1,0 +1,7 @@
+production.py:389 — `ProductionWorld.runtime()` now filters the composed queue slots through `_handler_queues` (the contracts' job-type→queue specs over the effective handler map), so the empty A6c declared set claims no queue and existing/scheduler-enqueued jobs stay QUEUED instead of failing NO_HANDLER.
+
+production.py:527 — `QualifiedTransport.send` now returns the transport contract's `SendOutcome(kind="NOT_SENT", retry_after_seconds=60, error_kind="QUALIFICATION_EXPIRED")` instead of raising (the `QualificationExpiredAtSend` exception is removed), so the sender retries the refusal instead of classifying it AMBIGUOUS and dead-lettering after two refusals; delivery happens after requalification.
+
+production.py:254 — `_missing_migration_versions` became `_migration_mismatches`, which names unapplied versions, versions unknown to the running code, and applied checksums that no longer match `discover()`; both `check_role_dependencies` and `production_sender_transport` refuse on it, so `MICRODRAMA_SKIP_MIGRATE=1` skips applying but never verification (the same three refusals `migrate()` itself enforces).
+
+config.py:84 — the lenient `None` default stays (staging byte-identical) but the production composition refuses an enabled gateway without the pin: `build_production_world` raises `ProductionStartupRefused` naming `llm_expected_policy_identity` and the worker's `check_role_dependencies` names the same piece instead of running the identity-less health check, so a healthy gateway with a changed policy can no longer pass startup (A0 §5.7).

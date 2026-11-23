@@ -1,0 +1,3 @@
+VERDICT: NO-GO
+FINDINGS:
+- [BLOCKING][prod] microdrama/src/microdrama/notifications/sender.py:157 — After AMBIGUOUS → flagged retry → 429, subsequent attempts receive `possible_duplicate=False`. The original ambiguous send may already have delivered, so the eventual duplicate delivery is recorded as unflagged; the only flagged attempt is NOT_SENT. This violates the brief’s requirement to flag the ambiguous retry as possibly duplicated.

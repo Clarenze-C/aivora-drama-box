@@ -131,19 +131,28 @@ from microdrama.contracts.errors import (
 from microdrama.contracts.hashing import canonical_hash
 from microdrama.core.clock import SystemClock, UuidIds
 from microdrama.persistence.db import jsonb
+
+# T031 R5b: typed pre-sample boot failures (R5C-2) and the attempt cap (R5C-11).
+from microdrama.pipeline.experimental_world import BootFailure  # noqa: E402
 from microdrama.rendering.benchmark_experiments import (
+    BOOT_FAILURE_STATES,
     SCREEN_IDS,
     TERMINAL_SAMPLES,
     BenchmarkRepository,
     ExperimentBudgetService,
+    acquisition_coverage,
     blocking,
     discovered_resource_billing_final,
     document,
     experiment_row,
     gpu_ms,
+    merge_acquisition_coverage,
+    merge_sample_coverage,
     unresolved_items,
 )
 from microdrama.rendering.leases import LIVE_LEASE_STATES, RENDERING_NAMESPACE
+
+MAX_BOOT_ATTEMPTS_PER_PHASE = 3
 
 RECOVERY_GRACE_MAX_S = 600  # §5.4: the documented maximum recovery grace
 
@@ -195,7 +204,14 @@ class BenchmarkService:
         if seal is None:
             reasons.append("execution manifest is not sealed")
         else:
-            if seal.get("schema_evidence") != "LIVE_PROVIDER":
+            # T031 R5c: LIVE_PROVIDER stays accepted as in the pinned base;
+            # PREDICTED_FROM_PINNED_IMAGE joins it (validate_for machine-checks
+            # the capture record; the guarded live comparison at readiness
+            # stays mandatory before every acquisition's first upload).
+            if seal.get("schema_evidence") not in (
+                "LIVE_PROVIDER",
+                "PREDICTED_FROM_PINNED_IMAGE",
+            ):
                 reasons.append("actual live node schema attestation is missing")
             if not seal.get("references") or not seal.get("port_map"):
                 reasons.append("actual reference bytes and role map are unresolved")
@@ -572,7 +588,7 @@ class BenchmarkService:
                 tx, experiment_id, action, coordinator_token=coordinator_token, **scope
             )
 
-    def _acquisition(self, experiment_id: UUID, world: Any, quote: Any):
+    def _acquisition(self, experiment_id: UUID, world: Any, quote: Any, *, phase: str = "screen"):
         # Account/category locks precede experiment/slot locks in every admission.
         with self.db.transaction() as tx:
             exp = experiment_row(tx, experiment_id)
@@ -613,6 +629,22 @@ class BenchmarkService:
             # Fresh admission: every admission-blocking kind refuses (U1, U2,
             # U3, U3p, U3u, U4, U5 - §4.1 R2). U6 never blocks other work.
             self._gate_in_tx(tx, experiment_id, "admission")
+            # T031 R5b (R5C-2/R5C-11): the three-boot-attempt cap per phase,
+            # enforced UNDER the admission locks from the durable,
+            # acquisition-keyed incident records. An upper bound conditional on
+            # exposure/GPU time (the gate above already refuses the rest), not
+            # a completion promise.
+            boot_attempts = sum(
+                1
+                for record in acquisition_coverage(tx, experiment_id).values()
+                if (record.get("incident") or {}).get("phase") == phase
+                and (record.get("incident") or {}).get("reason") in BOOT_FAILURE_STATES
+            )
+            if boot_attempts >= MAX_BOOT_ATTEMPTS_PER_PHASE:
+                raise Conflict(
+                    f"boot attempt limit reached for phase {phase} "
+                    f"({boot_attempts} typed boot failures recorded)"
+                )
             generation = int(
                 tx.fetchval(
                     "SELECT COALESCE(MAX(generation),0)+1 FROM benchmark_acquisitions WHERE experiment_id=%s",
@@ -625,6 +657,23 @@ class BenchmarkService:
             intent = world.acquisition_requests(
                 exp, quote, acquisition_id, generation, self.clock.now()
             )
+            # T031 R5a (R5C-4): benchmark-side intent validation - a Pika seal
+            # (runtime_profile.provision_models) refuses an intent whose claim
+            # lacks the frozen flag, before the immutable row is written.
+            from microdrama.pipeline.benchmark_authorization import BenchmarkSeal
+            from microdrama.pipeline.experimental_world import validate_provision_intent
+            from microdrama.rendering.benchmark_experiments import decode_seal
+
+            seal_row = tx.fetchone(
+                "SELECT s.manifest, e.sealed_sha256 FROM benchmark_seals s "
+                "JOIN benchmark_experiments e ON e.experiment_id=s.experiment_id "
+                "WHERE s.experiment_id=%s",
+                (experiment_id,),
+            )
+            if seal_row is not None:
+                validate_provision_intent(
+                    BenchmarkSeal.model_validate(decode_seal(seal_row)["manifest"]), intent
+                )
             window = int(intent["claim"]["lease_ttl_ms"]) + world.leases._config.shutdown_margin_ms
             if gpu_ms(tx, experiment_id, self.clock.now()) + window > min(
                 exp["gpu_limit_ms"], world.budget.authorization_gpu_ms or exp["gpu_limit_ms"]
@@ -689,6 +738,65 @@ class BenchmarkService:
             )
         return sha
 
+    def _record_boot_failure(
+        self,
+        experiment_id: UUID,
+        acquisition: dict,
+        world: Any,
+        failure: Any,
+        *,
+        phase: str,
+    ) -> dict:
+        """T031 R5b (R5C-2/R5C-3): persist a typed boot failure, then clean up.
+
+        The refusal evidence (incident reason, UTC refusal time, phase and
+        attempt identity) commits on the acquisition-keyed coverage record
+        BEFORE cleanup, so it survives the sweep's state transitions
+        (RR-T14). The acquisition row carries the incident value for the open
+        window (state has no CHECK; the sweep transitions it afterwards). NO
+        sample/model failure outcome is set: ``execution_outcome`` stays NULL
+        and every sample stays unclaimed, so a later ``execute`` with a fresh
+        quote is admissible once the canonical blockers clear.
+        """
+        now = self.clock.now()
+        incident = {
+            "reason": failure.reason,
+            "refused_at": now.isoformat(),
+            "phase": phase,
+            "attempt": int(acquisition["generation"]),
+        }
+        # R5V-3 (R5C-2/3): ONE atomic transaction persists the refusal evidence
+        # AND the cleanup obligation - the acquisition's incident state - under
+        # the row lock. An interruption between the two writes can never leave
+        # the incident recorded without cleanup being owed: the state value
+        # marks exactly the open window the sweep's transition closes.
+        with self.db.transaction() as tx:
+            tx.fetchone(
+                "SELECT acquisition_id FROM benchmark_acquisitions "
+                "WHERE acquisition_id=%s FOR UPDATE",
+                (acquisition["acquisition_id"],),
+            )
+            merge_acquisition_coverage(
+                tx,
+                experiment_id,
+                acquisition["acquisition_id"],
+                {"incident": incident},
+            )
+            tx.execute(
+                "UPDATE benchmark_acquisitions SET state=%s WHERE acquisition_id=%s "
+                "AND state NOT IN ('CLOSED','NO_CREATE_PROVEN')",
+                (failure.reason, acquisition["acquisition_id"]),
+            )
+        try:
+            # The normal verified cleanup: stops compute, releases holds; the
+            # canonical blockers it leaves (if any) gate the next admission.
+            self.sweep(experiment_id, world=world)
+        except Exception:  # noqa: BLE001 - the obligation is durable (U2)
+            pass
+        status = self.status(experiment_id)
+        status["boot_failure"] = incident
+        return status
+
     def _advance(self, experiment_id: UUID, world: Any, phase: str, quote: Any):
         token = self.ids.new_id()
         with self.db.transaction() as tx:
@@ -730,8 +838,15 @@ class BenchmarkService:
         AT-5/I3: a CLEANUP_PENDING/UNKNOWN acquisition, or one whose lease is
         terminal, is never acquired again - cleanup and finalization own it, and
         the next generation is admitted only after that completes (U2).
+        R5V-3 (R5C-2/3): a persisted typed boot failure is routed EXCLUSIVELY
+        through cleanup until verified - the incident state is the durable
+        cleanup obligation, so a failed or interrupted sweep never re-acquires
+        the acquisition.
         """
-        if acquisition["state"] in ("CLEANUP_PENDING", "UNKNOWN"):
+        if (
+            acquisition["state"] in ("CLEANUP_PENDING", "UNKNOWN")
+            or acquisition["state"] in BOOT_FAILURE_STATES
+        ):
             return True
         if acquisition["lease_id"] is None:
             return False
@@ -1085,7 +1200,7 @@ class BenchmarkService:
             s["state"] in TERMINAL_SAMPLES for s in status["samples"] if s["sample_id"] in eligible
         ):
             return self._finish_phase(experiment_id, world, phase)
-        acquisition = self._acquisition(experiment_id, world, quote)
+        acquisition = self._acquisition(experiment_id, world, quote, phase=phase)
         # I3/AT-5: never acquire on an acquisition awaiting finalization.
         if self._needs_finalization(experiment_id, acquisition):
             return self.sweep(experiment_id, world=world)
@@ -1158,6 +1273,14 @@ class BenchmarkService:
             )
             try:
                 world.acquire(acquisition)
+            except BootFailure as boot_failure:
+                # T031 R5b (R5C-2): a typed PRE-SAMPLE boot failure is handled
+                # BEFORE the generic terminal handler - incident + cleanup
+                # obligation persist, NO sample/model failure outcome is set,
+                # and a later execute with a fresh quote stays admissible.
+                return self._record_boot_failure(
+                    experiment_id, acquisition, world, boot_failure, phase=phase
+                )
             except NeedsReconciliation:
                 # §5.1: a create ambiguity labels the acquisition UNKNOWN and
                 # gets NO grace - the sweep's token reconciliation owns it.
@@ -1437,6 +1560,37 @@ class BenchmarkService:
                     "UPDATE benchmark_dispatch_slots SET sample_id=NULL,revision=revision+1 WHERE experiment_id=%s AND sample_id=%s",
                     (experiment_id, sample["sample_id"]),
                 )
+            if state == "SUCCEEDED" and output and output.get("sha256"):
+                # T031 R5b (R5C-12): full_job_ms is the completion duration -
+                # written at the FIRST terminal observation with verified
+                # durable output, preserved across replay (write-if-absent).
+                # A SUBMITTED observation never wrote anything.
+                existing = tx.fetchone(
+                    "SELECT coverage FROM benchmark_samples WHERE experiment_id=%s "
+                    "AND sample_id=%s",
+                    (experiment_id, sample["sample_id"]),
+                )
+                timings = ((existing or {}).get("coverage") or {}).get("t031_timings") or {}
+                # R5V-8: the VERIFIED RESULT's operation id, not the sample
+                # row's stale link - recovery can discover the successful
+                # operation while the sample's own operation_id is still NULL
+                # (the worker died before the projection committed).
+                submit_at = tx.fetchval(
+                    "SELECT created_at FROM provider_operations WHERE id=%s",
+                    (result.operation_id or sample.get("operation_id"),),
+                )
+                payload: dict = {}
+                if timings.get("full_job_ms") is None and submit_at is not None:
+                    payload["full_job_ms"] = int(
+                        (self.clock.now() - submit_at).total_seconds() * 1000
+                    )
+                sampler_ms = getattr(result, "sampler_ms", None)
+                if timings.get("sampler_ms") is None and sampler_ms is not None:
+                    payload["sampler_ms"] = int(sampler_ms)
+                if payload:
+                    merge_sample_coverage(
+                        tx, experiment_id, sample["sample_id"], "t031_timings", payload
+                    )
             if projected == "FAILED":
                 # §7.4 fail-fast: however the failure was observed (normal
                 # polling included), the outcome is set once and generation
@@ -2874,6 +3028,31 @@ class BenchmarkService:
                         operation["sample_id"],
                     ),
                 )
+            if sample_state == "SUCCEEDED" and output and output.get("sha256"):
+                # R5V-8 (R5C-12): recover the timings write-if-absent from the
+                # DURABLE terminal record - this replay exists precisely
+                # because the interruption preceded the sample projection, so
+                # _observe never wrote them. The terminal observation moment is
+                # the operation row's last update; the sampler evidence
+                # persisted with the terminal result.
+                existing = tx.fetchone(
+                    "SELECT coverage FROM benchmark_samples WHERE experiment_id=%s "
+                    "AND sample_id=%s",
+                    (experiment_id, operation["sample_id"]),
+                )
+                timings = ((existing or {}).get("coverage") or {}).get("t031_timings") or {}
+                payload: dict = {}
+                if timings.get("full_job_ms") is None and operation["updated_at"] is not None:
+                    payload["full_job_ms"] = int(
+                        (operation["updated_at"] - operation["created_at"]).total_seconds() * 1000
+                    )
+                persisted_sampler = (operation["last_result"] or {}).get("sampler_ms")
+                if timings.get("sampler_ms") is None and persisted_sampler is not None:
+                    payload["sampler_ms"] = int(persisted_sampler)
+                if payload:
+                    merge_sample_coverage(
+                        tx, experiment_id, operation["sample_id"], "t031_timings", payload
+                    )
             if slot is not None and slot["sample_id"] == operation["sample_id"]:
                 tx.execute(
                     "UPDATE benchmark_dispatch_slots SET sample_id=NULL,revision=revision+1 "
@@ -3061,7 +3240,7 @@ class BenchmarkService:
 
     def export(self, experiment_id: UUID):
         status = self.status(experiment_id)
-        return {
+        exported = {
             "experiment_id": str(experiment_id),
             "execution_state": status["execution_state"],
             "execution_outcome": status["execution_outcome"],
@@ -3083,8 +3262,27 @@ class BenchmarkService:
                     "state": s["state"],
                     "output": s["output"],
                     "quality": (s["coverage"] or {}).get("quality", "UNKNOWN"),
+                    # T031 R5b: the recorded timings; values the pipeline does
+                    # not know are None (UNKNOWN), never 0.
+                    "timings": {
+                        "full_job_ms": ((s["coverage"] or {}).get("t031_timings") or {}).get(
+                            "full_job_ms"
+                        ),
+                        "sampler_ms": ((s["coverage"] or {}).get("t031_timings") or {}).get(
+                            "sampler_ms"
+                        ),
+                    },
                     "cost_micro_usd": None,
                 }
                 for s in status["samples"]
             ],
         }
+        # T031 R5b/RR-T14: the acquisition-keyed records (timings, live schema
+        # capture, incidents) from the deterministic coverage carrier.
+        with self.db.transaction(readonly=True) as tx:
+            records = acquisition_coverage(tx, experiment_id)
+        exported["acquisitions"] = [
+            {"acquisition_id": acquisition_id, **record}
+            for acquisition_id, record in sorted(records.items())
+        ]
+        return exported

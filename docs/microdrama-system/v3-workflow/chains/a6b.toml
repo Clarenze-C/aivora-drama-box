@@ -1,0 +1,25 @@
+# ai-chain: A6b build -> verify -> scope -> Codex review -> one GLM fix -> one Codex check
+# A6b builds the V3 scheduler (singleton, durable periods + effect intents, calendar triggers,
+# catch-up) on top of the A4 head in its own worktree (feat/a6b-scheduler), parallel with A5
+# (UI shell) and A6a (outbox); merge order later is A4 -> A5 -> A6a -> A6b, rebasing each onto
+# the previous. Like a5, this review holds for the Codex reset (week was 99% on 18 Nov).
+name = "dramabox-a6b"
+workstream = "drama-box"
+cwd = "/root/AIVORA/drama-box/.scratch/a6b-scheduler"
+build_brief = "/root/AIVORA/drama-box/docs/microdrama-system/v3-workflow/a6b-build-brief.md"
+out_dir = "/root/AIVORA/drama-box/docs/microdrama-system/v3-workflow/chains/a6b"
+scope = ["^microdrama/.*"]
+safety_path = true
+size = "L"
+build_effort = "xhigh"
+fix_effort = "xhigh"
+# Same as a4/a5: full tests/unit in verify takes ~an hour under load.
+verify_timeout_s = 7200
+# Codex week was at 99% on 18 Nov (resets 20 Nov 10:31Z): hold the review until after the reset.
+review_not_before = "2026-11-20T10:40:00Z"
+verify = [
+  "head -12 /root/AIVORA/drama-box/docs/microdrama-system/v3-workflow/a6b-build-REPORT.md | grep -q 'A6b: ALL PACKAGES DONE'",
+  "cd microdrama && make lint",
+  "cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/a6b-chain-verify-unit-basetemp tests/unit",
+  "cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/a6b-chain-verify-basetemp tests/integration/v3 tests/contract",
+]

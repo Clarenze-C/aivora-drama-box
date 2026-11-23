@@ -1,0 +1,24 @@
+# ai-chain: A5 build -> verify -> scope -> Codex review -> one GLM fix -> one Codex check
+# A5 builds the UI shell on top of the A4 head in its own worktree (feat/a5-ui) while A4's
+# review waits for the Codex reset; this chain's review holds for the same reset.
+name = "dramabox-a5"
+workstream = "drama-box"
+cwd = "/root/AIVORA/drama-box/.scratch/a5-ui"
+build_brief = "/root/AIVORA/drama-box/docs/microdrama-system/v3-workflow/a5-build-brief.md"
+out_dir = "/root/AIVORA/drama-box/docs/microdrama-system/v3-workflow/chains/a5"
+scope = ["^microdrama/.*"]
+safety_path = false
+# Build ran as L. Operator 20 Nov: the fix round runs as M (like a4) so it takes the next free z.ai slot.
+size = "M"
+build_effort = "xhigh"
+fix_effort = "xhigh"
+# Same as a4: full tests/unit in verify takes ~an hour under load.
+verify_timeout_s = 7200
+# Codex week was at 99% on 18 Nov (resets 20 Nov 10:31Z): hold the review until after the reset.
+review_not_before = "2026-11-20T10:40:00Z"
+verify = [
+  "head -8 /root/AIVORA/drama-box/docs/microdrama-system/v3-workflow/a5-build-REPORT.md | grep -q 'A5: ALL PACKAGES DONE'",
+  "cd microdrama && make lint",
+  "cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/a5-chain-verify-unit-basetemp tests/unit",
+  "cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/a5-chain-verify-basetemp tests/integration/v3 tests/contract",
+]

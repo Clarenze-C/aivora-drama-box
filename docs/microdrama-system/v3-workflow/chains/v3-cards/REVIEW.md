@@ -1,0 +1,5 @@
+VERDICT: NO-GO
+FINDINGS:
+- [BLOCKING][prod] microdrama/src/microdrama/core/v3_recovery.py:154 — Ordinary FAILED jobs now enter recovery, but settle_cancelled_operations still rejects failures without outcome.reconciled; a paid recovery pass raises InvalidTransition, leaves reservations unsettled and aborts remaining recovery work.
+- [BLOCKING][prod] microdrama/src/microdrama/review/v3_progress.py:421 — Completed and current tabs still receive the entire track’s aggregate, violating C5’s per-stage progress rule; one earlier success plus one queued next-stage job makes both stages show 50%.
+- [SHOULD-FIX][test] microdrama/tests/integration/v3/test_a6a_at13.py:190 — Starting two processes and checking liveness does not establish concurrent claims; one sender can finish while the other is still initializing, so the test passes without exercising claim contention.

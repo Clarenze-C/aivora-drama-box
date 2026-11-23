@@ -17,6 +17,7 @@
   "raw_response_key": null,
   "refusal_reason": null,
   "retry_after_ms": null,
+  "sampler_ms": null,
   "schema_version": "1.0",
   "state": "SUCCEEDED",
   "transient": false,
