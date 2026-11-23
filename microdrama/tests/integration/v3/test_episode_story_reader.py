@@ -11,6 +11,7 @@ V2 pack. A corrupt **selected** record fails — never a fallback.
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -68,23 +69,26 @@ def _story_lock_approval(
     session_id: uuid.UUID,
     *,
     extension_id: uuid.UUID | None = None,
+    decision_revision: int = 0,
 ) -> uuid.UUID:
     """A decided STORY_LOCK APPROVE (activation + approval + DECIDED event)."""
     activation_id, approval_id = uuid.uuid4(), uuid.uuid4()
     tx.execute(
-        "INSERT INTO gate_activations (id, gate_type, season_id, binding_sha256, "
-        "content_revision, decision_revision) VALUES (%s, 'STORY_LOCK', %s, %s, 0, 0)",
-        (activation_id, season_id, "b" * 64),
+        "INSERT INTO gate_activations (id, gate_type, season_id, extension_id, "
+        "binding_sha256, content_revision, decision_revision) "
+        "VALUES (%s, 'STORY_LOCK', %s, %s, %s, 0, %s)",
+        (activation_id, season_id, extension_id, "b" * 64, decision_revision),
     )
     tx.execute(
         "INSERT INTO approval_events (id, gate_type, action, entity_type, entity_id, "
         "expected_revision, package_hash, actor_owner_id, actor_session_id, idempotency_key, "
         "command_hash, feedback, activation_id, extension_id) "
-        "VALUES (%s, 'STORY_LOCK', 'APPROVE', 'season', %s, 0, %s, %s, %s, %s, %s, "
+        "VALUES (%s, 'STORY_LOCK', 'APPROVE', 'season', %s, %s, %s, %s, %s, %s, %s, "
         "'[]'::jsonb, %s, %s)",
         (
             approval_id,
             season_id,
+            decision_revision,
             "b" * 64,
             owner_id,
             session_id,
@@ -103,7 +107,7 @@ def _story_lock_approval(
 
 
 def _seed_v3_episode(
-    db: Database, *, extension: bool = False
+    db: Database, *, extension: bool = False, extension_start: int = 1
 ) -> tuple[uuid.UUID, uuid.UUID, EpisodePackV3, uuid.UUID]:
     """A v3 season + track + episode + track + decided approval + binding + pack.
 
@@ -132,7 +136,7 @@ def _seed_v3_episode(
                 "owner_id": owner_id,
                 "token_hash": f"tok-{session_id.hex}",
                 "csrf_token_hash": f"csrf-{session_id.hex}",
-                "expires_at": "now() + interval '1 hour'",
+                "expires_at": datetime.now(tz=UTC) + timedelta(hours=1),
             },
         )
         insert_row(
@@ -164,9 +168,9 @@ def _seed_v3_episode(
         )
         if extension:
             tx.execute(
-                "INSERT INTO season_extensions (id, season_id, episode_start, episode_end) "
-                "VALUES (%s, %s, 2, 10)",
-                (extension_id, season_id),
+                "INSERT INTO season_extensions (id, season_id, planning_state, episode_start, "
+                "episode_end) VALUES (%s, %s, 'PLANNED', %s, 10)",
+                (extension_id, season_id, extension_start),
             )
         approval_id = _story_lock_approval(
             tx, season_id, owner_id, session_id, extension_id=extension_id
@@ -206,13 +210,9 @@ def test_v3_extension_binding_resolves_the_scope_through_the_approval(db: Databa
 
 
 def test_v3_extension_range_mismatch_refuses(db: Database) -> None:
-    season_id, episode_id, pack, _ = _seed_v3_episode(db, extension=True)
-    with db.transaction() as tx:  # binding episode number outside the extension range
-        tx.execute(
-            "UPDATE season_extensions SET episode_start = 2 "
-            "WHERE season_id = %s",  # the binding is at episode_number 1
-            (season_id,),
-        )
+    # episode_start is identity-immutable, so the out-of-range shape is seeded:
+    # the extension starts at 2 while the binding sits at episode_number 1
+    _, episode_id, _, _ = _seed_v3_episode(db, extension=True, extension_start=2)
     with pytest.raises(Conflict, match="range"):
         with db.transaction(readonly=True) as tx:
             read_episode_story(tx, episode_id)
@@ -224,13 +224,18 @@ def test_v3_scope_mismatch_and_hash_mismatch_refuse_without_fallback(db: Databas
     season_id, episode_id, _, extension_id = _seed_v3_episode(db, extension=True)
     season_pack = _pack_for(season_id, 1)
     with db.transaction() as tx:
-        owner, session = tx.fetchone(
+        actors = tx.fetchone(
             "SELECT actor_owner_id, actor_session_id FROM approval_events "
             "WHERE entity_id = %s AND gate_type = 'STORY_LOCK'",
             (season_id,),
         )
         approval_id = _story_lock_approval(
-            tx, season_id, owner, session, extension_id=extension_id
+            tx,
+            season_id,
+            actors["actor_owner_id"],
+            actors["actor_session_id"],
+            extension_id=extension_id,
+            decision_revision=1,
         )
         _store_pack(tx, season_pack)
         tx.execute(
@@ -248,17 +253,37 @@ def test_v3_scope_mismatch_and_hash_mismatch_refuse_without_fallback(db: Databas
         with db.transaction(readonly=True) as tx:
             read_episode_story(tx, episode_id)
 
-    # hash mismatch: the binding names a different sha than the stored pack
-    other = _seed_v3_episode(db)
+    # hash mismatch: the binding names a different seal than the stored pack
+    # (the table is append-only, so the mismatch rides a NEW binding at a bumped
+    # content_revision — the amendment shape)
+    other_season, other_episode, other_pack, _ = _seed_v3_episode(db)
     with db.transaction() as tx:
-        tx.execute(
-            "UPDATE v3_episode_story_bindings SET pack_sha256 = %s "
-            "WHERE episode_id = %s AND content_revision = 0",
-            ("e" * 64, other[1]),
+        actors = tx.fetchone(
+            "SELECT actor_owner_id, actor_session_id FROM approval_events "
+            "WHERE entity_id = %s AND gate_type = 'STORY_LOCK'",
+            (other_season,),
         )
-    with pytest.raises(Conflict, match="hash"):
+        approval_id = _story_lock_approval(
+            tx,
+            other_season,
+            actors["actor_owner_id"],
+            actors["actor_session_id"],
+            decision_revision=1,
+        )
+        tx.execute(
+            "INSERT INTO v3_episode_story_bindings (episode_id, season_id, episode_number, "
+            "pack_record_id, pack_version, pack_sha256, story_lock_approval_event_id, "
+            "content_revision, story_lock_scope_revision) "
+            "VALUES (%s, %s, 1, %s, 1, %s, %s, 1, 0)",
+            (other_episode, other_season, other_pack.record_id, "e" * 64, approval_id),
+        )
+        tx.execute(
+            "UPDATE episode_tracks SET content_revision = 1 WHERE episode_id = %s",
+            (other_episode,),
+        )
+    with pytest.raises(Conflict, match="seal"):
         with db.transaction(readonly=True) as tx:
-            read_episode_story(tx, other[1])
+            read_episode_story(tx, other_episode)
 
 
 def test_v3_missing_binding_or_episode_refuses_not_found(db: Database) -> None:
@@ -392,4 +417,3 @@ def test_v1_with_no_story_at_all_is_not_found(db: Database) -> None:
     with pytest.raises(NotFound):
         with db.transaction(readonly=True) as tx:
             read_episode_story(tx, episode_id)
-
