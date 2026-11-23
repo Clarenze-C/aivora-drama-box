@@ -15,8 +15,14 @@ pytestmark = [pytest.mark.db]
 
 
 def test_every_job_spec_has_exactly_one_handler(world) -> None:
+    from microdrama.contracts.v3_story import STORY_V3_JOB_TYPES
+
     handlers = build_handlers(world)
-    assert set(handlers) == set(JOB_SPECS_BY_TYPE), (
+    # B1 §6 (C-M20): the five story_v3.* types are registered enqueue-allowed
+    # with their handlers landing per package (B2-B5) — until then the claim
+    # boundary's handler-availability set (B1-11) keeps them unclaimable, which
+    # is why the composed world deliberately ships no handler for them.
+    assert set(handlers) == set(JOB_SPECS_BY_TYPE) - set(STORY_V3_JOB_TYPES), (
         "the handler registry must cover every frozen job type exactly — a new "
         "job type without a handler runs NO_HANDLER"
     )
