@@ -70,23 +70,28 @@ def _story_lock_approval(
     *,
     extension_id: uuid.UUID | None = None,
     decision_revision: int = 0,
+    gate: str = "STORY_LOCK",
+    action: str = "APPROVE",
 ) -> uuid.UUID:
-    """A decided STORY_LOCK APPROVE (activation + approval + DECIDED event)."""
+    """A decided gate approval (STORY_LOCK APPROVE by default; the gate/action
+    are parameterized for the approval-authority negatives)."""
     activation_id, approval_id = uuid.uuid4(), uuid.uuid4()
     tx.execute(
         "INSERT INTO gate_activations (id, gate_type, season_id, extension_id, "
         "binding_sha256, content_revision, decision_revision) "
-        "VALUES (%s, 'STORY_LOCK', %s, %s, %s, 0, %s)",
-        (activation_id, season_id, extension_id, "b" * 64, decision_revision),
+        "VALUES (%s, %s, %s, %s, %s, 0, %s)",
+        (activation_id, gate, season_id, extension_id, "b" * 64, decision_revision),
     )
     tx.execute(
         "INSERT INTO approval_events (id, gate_type, action, entity_type, entity_id, "
         "expected_revision, package_hash, actor_owner_id, actor_session_id, idempotency_key, "
-        "command_hash, feedback, activation_id, extension_id) "
-        "VALUES (%s, 'STORY_LOCK', 'APPROVE', 'season', %s, %s, %s, %s, %s, %s, %s, "
-        "'[]'::jsonb, %s, %s)",
+        "command_hash, feedback, activation_id, extension_id, reason) "
+        "VALUES (%s, %s, %s, 'season', %s, %s, %s, %s, %s, %s, %s, "
+        "'[]'::jsonb, %s, %s, %s)",
         (
             approval_id,
+            gate,
+            action,
             season_id,
             decision_revision,
             "b" * 64,
@@ -96,6 +101,7 @@ def _story_lock_approval(
             "c" * 64,
             activation_id,
             extension_id,
+            "reshaped after review" if action == "REJECT" else None,
         ),
     )
     tx.execute(
@@ -299,6 +305,76 @@ def test_v3_missing_binding_or_episode_refuses_not_found(db: Database) -> None:
     with pytest.raises(NotFound):
         with db.transaction(readonly=True) as tx:
             read_episode_story(tx, uuid.uuid4())
+
+
+def test_v3_binding_of_a_foreign_season_refuses(db: Database) -> None:
+    """B1R2-2: the binding's season must be the EPISODE's season — a binding that
+    is internally consistent for another season (its approval, its pack, the
+    matching episode number) must not serve that season's story here."""
+    season_id, episode_id, _, _ = _seed_v3_episode(db)
+    other_season, _, other_pack, _ = _seed_v3_episode(db)
+    with db.transaction() as tx:
+        actors = tx.fetchone(
+            "SELECT actor_owner_id, actor_session_id FROM approval_events "
+            "WHERE entity_id = %s AND gate_type = 'STORY_LOCK'",
+            (other_season,),
+        )
+        foreign_approval = _story_lock_approval(
+            tx, other_season, actors["actor_owner_id"], actors["actor_session_id"]
+        )
+        # the episode's own binding is replaced by one that is fully consistent
+        # with the OTHER season (approval, pack, seal, number) but the episode
+        # lives in this season — the table is append-only, so the fence moves
+        # to a fresh revision carrying the foreign binding
+        tx.execute(
+            "INSERT INTO v3_episode_story_bindings (episode_id, season_id, episode_number, "
+            "pack_record_id, pack_version, pack_sha256, story_lock_approval_event_id, "
+            "content_revision, story_lock_scope_revision) "
+            "VALUES (%s, %s, 1, %s, 1, %s, %s, 1, 0)",
+            (episode_id, other_season, other_pack.record_id, other_pack.content_sha256, foreign_approval),
+        )
+        tx.execute(
+            "UPDATE episode_tracks SET content_revision = 1 WHERE episode_id = %s",
+            (episode_id,),
+        )
+    with pytest.raises(Conflict, match="season"):
+        with db.transaction(readonly=True) as tx:
+            read_episode_story(tx, episode_id)
+
+
+@pytest.mark.parametrize(
+    ("gate", "action"),
+    [("SEASON_CONCEPT", "APPROVE"), ("STORY_LOCK", "REJECT")],
+)
+def test_v3_approval_must_be_a_story_lock_approve(db: Database, gate: str, action: str) -> None:
+    """The binding's approval event is STORY LOCK authority only — a decided
+    SEASON_CONCEPT approval or a STORY_LOCK rejection is not approval authority
+    for the episode's story, even with matching ancestry."""
+    season_id, episode_id, pack, _ = _seed_v3_episode(db)
+    with db.transaction() as tx:
+        actors = tx.fetchone(
+            "SELECT actor_owner_id, actor_session_id FROM approval_events "
+            "WHERE entity_id = %s AND gate_type = 'STORY_LOCK'",
+            (season_id,),
+        )
+        not_authority = _story_lock_approval(
+            tx, season_id, actors["actor_owner_id"], actors["actor_session_id"],
+            decision_revision=1, gate=gate, action=action,
+        )
+        tx.execute(
+            "INSERT INTO v3_episode_story_bindings (episode_id, season_id, episode_number, "
+            "pack_record_id, pack_version, pack_sha256, story_lock_approval_event_id, "
+            "content_revision, story_lock_scope_revision) "
+            "VALUES (%s, %s, 1, %s, 1, %s, %s, 1, 0)",
+            (episode_id, season_id, pack.record_id, pack.content_sha256, not_authority),
+        )
+        tx.execute(
+            "UPDATE episode_tracks SET content_revision = 1 WHERE episode_id = %s",
+            (episode_id,),
+        )
+    with pytest.raises(Conflict, match="STORY LOCK"):
+        with db.transaction(readonly=True) as tx:
+            read_episode_story(tx, episode_id)
 
 
 # --- the v1 arm --------------------------------------------------------------------------------------

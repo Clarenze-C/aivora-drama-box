@@ -33,6 +33,7 @@ B1_DRIVERS = {
     "continuity",
     "editing_assemble",
     "editing_execute",
+    "hooks_entry",
     "grounding",
     "observation",
     "comparison",
@@ -168,6 +169,10 @@ def _drive_editing_execute(db, world, site, season_id, episode_id):
     world.editing._execute(claim, None, "0" * 64, {}, {}, uuid.uuid4(), [])
 
 
+def _drive_hooks_entry(db, world, site, season_id, episode_id):
+    world.variants.generate_hook_candidates(episode_id)
+
+
 def _drive_grounding(db, world, site, season_id, episode_id):
     from microdrama.community.grounding import load_facts
 
@@ -191,6 +196,7 @@ _DRIVERS = {
     "continuity": _drive_continuity,
     "editing_assemble": _drive_editing_assemble,
     "editing_execute": _drive_editing_execute,
+    "hooks_entry": _drive_hooks_entry,
     "grounding": _drive_grounding,
     "observation": _drive_observation,
     "comparison": _drive_comparison,
@@ -219,6 +225,7 @@ def test_the_inventory_covers_the_b1_module_guards() -> None:
         "V2RecordContinuityExpectations.continuity_expectations",
         "EditingService.assemble_episode",
         "EditingService._execute",
+        "VariantsService.generate_hook_candidates",
         "load_facts",
         "ObservationService.observe_media",
         "ComparisonService.compare",
@@ -257,6 +264,43 @@ def test_every_b1_guard_lets_v1_rows_pass(db, world, site) -> None:
         pytest.fail("a V1 episode must pass the guard")
     except Exception:  # noqa: BLE001 - unchanged downstream behaviour
         pass
+
+
+def test_persist_document_refuses_an_episode_bound_record_of_a_foreign_scope(
+    db: Database, world
+) -> None:
+    """B1R2-1: the generic persistence entry's ancestry check must cover
+    episode-bound records too (PromptManifest/SceneWardrobeAssignment/StateEvent
+    carry an episode_id, not a season_id) — naming an unrelated V1 season beside
+    a record whose episode belongs to another season (here: a V3 episode) is a
+    refusal, not a legacy write."""
+    from microdrama.contracts.errors import SchemaInvalid
+    from microdrama.contracts.v2 import StateEvent
+    from microdrama.references.v2_planning import V2ReferenceRepository
+
+    season_id, episode_id = _seed_v3_episode(db)
+    v1_season, _ = _seed_v1_episode(db)
+    instant = datetime.now(tz=UTC)
+    record = StateEvent.seal(
+        record_id=uuid.uuid4(),
+        version=1,
+        created_at=instant,
+        updated_at=instant,
+        valid_from=instant,
+        episode_id=episode_id,
+        sequence=1,
+        entity_id="prop-ledger",
+        field="open",
+        before=False,
+        after=True,
+        scene_id="scene-1",
+        effective_from_ms=0,
+        effective_until_ms=4_000,
+        evidence_sha256="a" * 64,
+    )
+    with db.transaction() as tx:
+        with pytest.raises(SchemaInvalid, match="ancestry"):
+            V2ReferenceRepository(db, None).persist_document(tx, record, season_id=v1_season)
 
 
 def test_binding_and_dispatch_modules_are_reachable_only_through_guarded_entries() -> None:

@@ -21,6 +21,7 @@ from microdrama.contracts.examples import (
     v3_character_profile,
     v3_concept_intake,
     v3_continuity_state,
+    v3_critic_report,
     v3_episode_pack,
     v3_proposal,
     v3_proposal_round,
@@ -240,6 +241,24 @@ def test_v3_records_seal_and_round_trip_through_json() -> None:
             type(record).model_validate(
                 {**dumped, "content_sha256": "0" * 64}
             )  # a stale hash never validates
+
+
+# --- the critic report: a clean round is representable -----------------------------------------------
+
+
+def test_a_clean_critic_report_seals_with_zero_findings() -> None:
+    """A critic round that found nothing persists honestly: both the episode and
+    the season report validate with an empty findings list — no fabricated
+    finding is needed to seal or store a clean report."""
+    episode_report = _patched(v3_critic_report, findings=[])
+    assert episode_report.findings == []
+    assert episode_report.content_hash_matches()
+    season_report = _patched(
+        v3_critic_report, scope="season", episode_number=None, findings=[]
+    )
+    assert season_report.findings == []
+    assert season_report.scope == "season"
+    assert season_report.content_hash_matches()
 
 
 # --- the committed examples and the negatives --------------------------------------------------------

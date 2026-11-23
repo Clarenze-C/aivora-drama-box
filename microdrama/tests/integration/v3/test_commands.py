@@ -169,8 +169,9 @@ def _decide(db, world, scope, gate: GateType, action: ApprovalAction, *, key: st
     }
     if action is ApprovalAction.REVISE:
         payload["notes"] = [{"note_key": "k", "body": "b"}]
-    elif gate is GateType.STORY_LOCK and action is ApprovalAction.APPROVE:
-        # B1 §5 D2: a STORY LOCK Approve carries its proposal target.
+    elif gate is GateType.SEASON_CONCEPT and action is ApprovalAction.APPROVE:
+        # B1 §5 D2: a LOCK Approve (the SEASON_CONCEPT gate, phase-B §3.3)
+        # carries its proposal target — a stable synthetic slot id.
         payload["target"] = {"kind": "proposal", "id": str(uuid.uuid4())}
     return service.decide(
         scope["principal"], scope["season_id"], V3DecisionCommand.model_validate(payload)
@@ -349,9 +350,6 @@ def _decide_standalone_ready(db, world, scope, gate: GateType, action: ApprovalA
     }
     if action is ApprovalAction.REVISE:
         payload["notes"] = [{"note_key": "k", "body": "b"}]
-    elif gate is GateType.STORY_LOCK and action is ApprovalAction.APPROVE:
-        # B1 §5 D2: a STORY LOCK Approve carries its proposal target.
-        payload["target"] = {"kind": "proposal", "id": str(uuid.uuid4())}
     return service.decide(
         scope["principal"], scope["season_id"], V3DecisionCommand.model_validate(payload)
     )
@@ -1000,8 +998,6 @@ def _decide_release(
         }
         if action is ApprovalAction.REVISE:
             payload["notes"] = [{"note_key": "k", "body": "b"}]
-        elif gate is GateType.STORY_LOCK and action is ApprovalAction.APPROVE:
-            payload["target"] = {"kind": "proposal", "id": str(uuid.uuid4())}  # B1 §5 D2
         command = V3DecisionCommand.model_validate(payload)
     result = service.decide(scope["principal"], scope["season_id"], command)
     return result, command

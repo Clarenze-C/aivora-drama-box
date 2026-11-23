@@ -2,10 +2,11 @@
 
 `RevisionTargetKind`'s five B values with explicit wire values; the optional
 typed `V3DecisionCommand.target`; the validator rules — the proposal target is
-REQUIRED on a STORY LOCK Approve (phase-B §3.3) and a non-null target is
-rejected on every gate/action combination that defines none (A1's existing
-behaviour admits only `None` there); the target-ID uuid5 derivations (§2.1's
-namespace). Pure contract validation — no database.
+REQUIRED on a LOCK Approve (the `SEASON_CONCEPT` gate, phase-B §3.3) and a
+non-null target is rejected on every gate/action combination that defines none
+(STORY LOCK's Approve defines no decision target, phase-B §5.3 — its Revise
+targets ride notes); the target-ID uuid5 derivations (§2.1's namespace). Pure
+contract validation — no database.
 """
 
 from __future__ import annotations
@@ -101,17 +102,19 @@ def test_a1s_six_kinds_keep_their_wire_values() -> None:
 # --- the LOCK Approve requirement ----------------------------------------------------------------
 
 
-def test_a_story_lock_approve_requires_the_proposal_target() -> None:
+def test_a_lock_approve_requires_the_proposal_target() -> None:
+    # phase-B §3.3: the LOCK decision is the V3 SEASON_CONCEPT gate — its Approve
+    # names the proposal it approves
     with pytest.raises(ValidationError, match="(?s)target"):
-        _command(gate=GateType.STORY_LOCK, action=ApprovalAction.APPROVE)
+        _command(gate=GateType.SEASON_CONCEPT, action=ApprovalAction.APPROVE)
     with pytest.raises(ValidationError, match="(?s)target"):
         _command(
-            gate=GateType.STORY_LOCK,
+            gate=GateType.SEASON_CONCEPT,
             action=ApprovalAction.APPROVE,
             target=_target(RevisionTargetKind.CHARACTER),
         )
     command = _command(
-        gate=GateType.STORY_LOCK,
+        gate=GateType.SEASON_CONCEPT,
         action=ApprovalAction.APPROVE,
         target=_target(RevisionTargetKind.PROPOSAL),
     )
@@ -125,7 +128,7 @@ def test_a_story_lock_approve_requires_the_proposal_target() -> None:
 @pytest.mark.parametrize(
     "gate",
     [
-        GateType.SEASON_CONCEPT,
+        GateType.STORY_LOCK,
         GateType.CAST_LOCK,
         GateType.TEASER_FINAL,
         GateType.LAUNCH,
@@ -140,18 +143,30 @@ def test_a_non_null_target_is_refused_on_gates_that_define_none(gate: GateType) 
         _command(gate=gate, action=action)
 
 
-@pytest.mark.parametrize("action", [ApprovalAction.REVISE, ApprovalAction.REJECT])
-def test_story_lock_revise_and_reject_admit_only_a_null_target(
+@pytest.mark.parametrize("action", [ApprovalAction.APPROVE, ApprovalAction.REVISE, ApprovalAction.REJECT])
+def test_story_lock_actions_admit_only_a_null_target(
     action: ApprovalAction,
 ) -> None:
+    # phase-B §5.3: the STORY LOCK Approve defines no decision target (its Revise
+    # targets ride notes) — every STORY_LOCK action admits only None
     with pytest.raises(ValidationError, match="(?s)target"):
         _command(gate=GateType.STORY_LOCK, action=action, target=_target(RevisionTargetKind.TIER))
     _command(gate=GateType.STORY_LOCK, action=action)
 
 
+@pytest.mark.parametrize("action", [ApprovalAction.REVISE, ApprovalAction.REJECT])
+def test_season_concept_revise_and_reject_admit_only_a_null_target(
+    action: ApprovalAction,
+) -> None:
+    with pytest.raises(ValidationError, match="(?s)target"):
+        _command(gate=GateType.SEASON_CONCEPT, action=action, target=_target(RevisionTargetKind.TIER))
+    _command(gate=GateType.SEASON_CONCEPT, action=action)
+
+
 def test_a1_commands_without_a_target_stay_valid() -> None:
-    """The A1 surface: a command that never sets target validates exactly as before."""
-    command = _command(gate=GateType.SEASON_CONCEPT, action=ApprovalAction.APPROVE)
+    """The A1 surface: a command that never sets target validates exactly as before
+    on every gate/action combination that defines no decision target."""
+    command = _command(gate=GateType.STORY_LOCK, action=ApprovalAction.APPROVE)
     assert command.target is None
     assert command.model_dump()["target"] is None
 

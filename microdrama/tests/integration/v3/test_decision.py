@@ -196,10 +196,6 @@ def _command(scope: dict, *, action: ApprovalAction, **overrides: Any) -> V3Deci
                 "targets": [{"kind": "story_unit", "id": str(_UNIT_ID)}],
             }
         ]
-    elif action is ApprovalAction.APPROVE:
-        # B1 §5 D2: a STORY LOCK Approve carries its proposal target (a stable
-        # synthetic slot id — this file's gates have no proposal rounds).
-        payload["target"] = {"kind": "proposal", "id": str(_UNIT_ID)}
     payload.update(overrides)
     return V3DecisionCommand.model_validate(payload)
 

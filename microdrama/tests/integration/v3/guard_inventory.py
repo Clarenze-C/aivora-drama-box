@@ -120,6 +120,15 @@ ENTRY_TABLE: tuple[GuardSite, ...] = (
         "below in the dispatch list)",
     ),
     GuardSite(
+        "editing.variants_service",
+        "VariantsService.generate_hook_candidates",
+        "hooks_entry",
+        "b1_module",
+        "the public hook-candidate entry — a tx-less service method that reads legacy "
+        "documents (_require_main_edl first); the explicit workflow-check transaction "
+        "opens before any of those reads (B1R2-1)",
+    ),
+    GuardSite(
         "community.grounding",
         "load_facts",
         "grounding",
@@ -156,7 +165,7 @@ BINDING_DISPATCH_MODULES: tuple[GuardedOnlyModule, ...] = (
     GuardedOnlyModule("references.v2_binding", "the guarded planning entries and dispatch context"),
     GuardedOnlyModule(
         "editing.variants_service._export_hooks",
-        "EditingService._execute (guarded) — the caption spotter path",
+        "VariantsService.generate_hook_candidates (guarded) — the hooks entry",
     ),
     GuardedOnlyModule("workers.runtime dispatch", "the A1 replay guard (workers dispatch)"),
 )
