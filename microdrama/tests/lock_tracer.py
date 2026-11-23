@@ -853,9 +853,7 @@ class TxTrace:
                     "WHERE record_id = %s ORDER BY version DESC LIMIT 1",
                     (key,),
                 )
-                return None if doc is None else self._season_of_scope(
-                    str(doc["planning_scope_id"])
-                )
+                return None if doc is None else self._season_of_scope(str(doc["planning_scope_id"]))
             if table == "v3_episode_story_bindings":
                 binding = self.tx.fetchone(
                     "SELECT season_id FROM v3_episode_story_bindings WHERE episode_id = %s",
@@ -872,9 +870,7 @@ class TxTrace:
         writers use those; the guard chain holds either way)."""
         assert self.tx is not None
         try:
-            season: Row | None = self.tx.fetchone(
-                "SELECT id FROM seasons WHERE id = %s", (scope,)
-            )
+            season: Row | None = self.tx.fetchone("SELECT id FROM seasons WHERE id = %s", (scope,))
             if season is not None:
                 return scope
             extension = self.tx.fetchone(

@@ -2913,8 +2913,7 @@ def test_b1_generation_round_row_requires_the_scope_track_lock(db: Database) -> 
             (uuid.uuid4(), season_id),
         )
         tx.execute(
-            "INSERT INTO v3_generation_rounds (planning_scope_id, generation_round) "
-            "VALUES (%s, 1)",
+            "INSERT INTO v3_generation_rounds (planning_scope_id, generation_round) VALUES (%s, 1)",
             (season_id,),
         )
 

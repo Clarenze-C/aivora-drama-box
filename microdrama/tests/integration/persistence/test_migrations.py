@@ -913,7 +913,20 @@ def test_a2_0033_mutex_steps_and_step_attribution(pg_server_dsn: str) -> None:
                 (charge_id, account_id, reservation_id, uuid.uuid4(), jsonb({"kind": "ACCRUAL"})),
             )
 
-        assert migrate(dsn) == ["0033", "0034", "0035", "0036", "0040", "0050", "0060", "0070", "0080", "0081", "0082", "0083"]
+        assert migrate(dsn) == [
+            "0033",
+            "0034",
+            "0035",
+            "0036",
+            "0040",
+            "0050",
+            "0060",
+            "0070",
+            "0080",
+            "0081",
+            "0082",
+            "0083",
+        ]
 
         with db.transaction(readonly=True) as tx:
             assert (
@@ -1113,7 +1126,19 @@ def test_a2_0034_cap_amendments_and_runtime_role(pg_server_dsn: str, runtime_log
                 (account_id, season_id, episode_id),
             )
 
-        assert migrate(dsn) == ["0034", "0035", "0036", "0040", "0050", "0060", "0070", "0080", "0081", "0082", "0083"]
+        assert migrate(dsn) == [
+            "0034",
+            "0035",
+            "0036",
+            "0040",
+            "0050",
+            "0060",
+            "0070",
+            "0080",
+            "0081",
+            "0082",
+            "0083",
+        ]
 
         with db.transaction(readonly=True) as tx:
             assert all(state == "APPLIED" for _, _, state in status(dsn))
@@ -1290,7 +1315,18 @@ def test_a3_0035_fence_input_and_stale_artifacts_upgrade(pg_server_dsn: str) -> 
         with db.transaction(readonly=True) as tx:
             jobs_before = [dict(r) for r in tx.fetchall("SELECT * FROM jobs ORDER BY id")]
 
-        assert migrate(dsn) == ["0035", "0036", "0040", "0050", "0060", "0070", "0080", "0081", "0082", "0083"]
+        assert migrate(dsn) == [
+            "0035",
+            "0036",
+            "0040",
+            "0050",
+            "0060",
+            "0070",
+            "0080",
+            "0081",
+            "0082",
+            "0083",
+        ]
 
         with db.transaction(readonly=True) as tx:
             jobs_after = [dict(r) for r in tx.fetchall("SELECT * FROM jobs ORDER BY id")]
@@ -1549,7 +1585,17 @@ def test_a4_0036_amendments_and_supersessions_upgrade(pg_server_dsn: str) -> Non
                 for t in ("seasons", "episodes", "approval_events", "jobs")
             }
 
-        assert migrate(dsn) == ["0036", "0040", "0050", "0060", "0070", "0080", "0081", "0082", "0083"]
+        assert migrate(dsn) == [
+            "0036",
+            "0040",
+            "0050",
+            "0060",
+            "0070",
+            "0080",
+            "0081",
+            "0082",
+            "0083",
+        ]
 
         with db.transaction(readonly=True) as tx:
             after = {
@@ -2067,9 +2113,7 @@ def test_a6c_0060_provider_qualifications_upgrade(pg_server_dsn: str) -> None:
                 v: c
                 for v, c in after_checksums.items()
                 if v not in ("0060", "0070", "0080", "0081", "0082", "0083")
-            } == (
-                before_checksums
-            )
+            } == (before_checksums)
             assert tx.fetchval("SELECT count(*) FROM provider_qualifications") == 0
         assert all(state == "APPLIED" for _, _, state in status(dsn))
         assert EXPECTED_TABLES <= _tables(dsn)
@@ -2175,8 +2219,8 @@ def test_b1_populated_v1_v2_upgrade_through_b1(pg_server_dsn: str) -> None:
     from microdrama.contracts.examples import (
         season_scope,
         v2_episode_pack,
-        v2_secret_ledger,
         v2_season_story_ledger,
+        v2_secret_ledger,
     )
     from microdrama.contracts.season import SeasonScope
     from microdrama.contracts.v2 import EpisodePack
@@ -2266,18 +2310,20 @@ def test_b1_populated_v1_v2_upgrade_through_b1(pg_server_dsn: str) -> None:
                 )
                 assert stored is not None
                 readback = type(record).model_validate(stored["payload"])
-                assert stored["payload_sha256"] == canonical_hash(readback) == canonical_hash(
-                    record
+                assert (
+                    stored["payload_sha256"] == canonical_hash(readback) == canonical_hash(record)
                 )
                 assert readback == record
             # the V1 scope still validates and still hashes to the stored value
             assert canonical_hash(SeasonScope.model_validate(historical_scope.model_dump())) == (
-                tx.fetchval(
-                    "SELECT approved_scope_hash FROM seasons WHERE id = %s", (season_id,)
-                )
+                tx.fetchval("SELECT approved_scope_hash FROM seasons WHERE id = %s", (season_id,))
             )
-            for table in ("v3_story_documents", "v3_generation_rounds", "v3_llm_prompts",
-                          "v3_episode_story_bindings"):
+            for table in (
+                "v3_story_documents",
+                "v3_generation_rounds",
+                "v3_llm_prompts",
+                "v3_episode_story_bindings",
+            ):
                 assert tx.fetchval(f"SELECT count(*) FROM {table}") == 0  # noqa: S608
         assert all(state == "APPLIED" for _, _, state in status(dsn))
         assert EXPECTED_TABLES <= _tables(dsn)
@@ -2293,23 +2339,31 @@ def _b1_document_values(
     planning_scope_id: uuid.UUID | None = None,
     valid_until=None,
 ) -> tuple:
+    from datetime import timedelta
+
     body = {"schema_version": "3.0", "idea_line": f"idea {key}"}
     if isinstance(payload, dict):
         body = payload
+    valid_from = datetime.now(tz=UTC)
+    until = valid_from - timedelta(hours=1) if valid_until == "past" else valid_until
     return (
         contract_type,
         uuid.uuid5(uuid.NAMESPACE_URL, key),
         version,
-        psycopg.types.json.Jsonb(body) if not isinstance(payload, psycopg.types.json.Json) else payload,
+        psycopg.types.json.Jsonb(body)
+        if not isinstance(payload, psycopg.types.json.Json)
+        else payload,
         content_sha256 or "a" * 64,
         planning_scope_id or uuid.uuid4(),
-        "now()" if valid_until is None else valid_until,
+        valid_from,
+        until,
     )
 
 
 _B1_DOCUMENT_INSERT = (
     "INSERT INTO v3_story_documents (contract_type, record_id, version, payload, "
-    "content_sha256, planning_scope_id, valid_from) VALUES (%s, %s, %s, %s, %s, %s, %s)"
+    "content_sha256, planning_scope_id, valid_from, valid_until) "
+    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)"
 )
 
 
@@ -2325,9 +2379,7 @@ def test_b1_v3_story_documents_ddl_guards(pg_server_dsn: str) -> None:
     no-delete/no-truncate/integer-numbers guards all hold.
     """
     dsn = _fresh_db(pg_server_dsn)
-    assert migrate(dsn) == [
-        m.version for m in discover()
-    ]  # fresh create reaches the B1 tail
+    assert migrate(dsn) == [m.version for m in discover()]  # fresh create reaches the B1 tail
 
     with psycopg.connect(dsn) as conn:
         legal = _b1_document_values("b1-ddl-legal")
@@ -2346,7 +2398,7 @@ def test_b1_v3_story_documents_ddl_guards(pg_server_dsn: str) -> None:
             "valid_until": "SET valid_until = now()",
             "created_at": "SET created_at = now()",
         }
-        for column, mutation in frozen_updates.items():
+        for _column, mutation in frozen_updates.items():
             with pytest.raises(psycopg.Error):
                 with conn.transaction():
                     conn.execute(
@@ -2381,12 +2433,12 @@ def test_b1_v3_story_documents_ddl_guards(pg_server_dsn: str) -> None:
 
         # slug allowlist, version floor, hash shape, validity window, PK, one-current
         for kwargs, error in (
-            ({"contract_type": "Intake"}, psycopg.errors.CheckViolation),
-            ({"contract_type": "concept"}, psycopg.errors.CheckViolation),
-            ({"version": 0}, psycopg.errors.CheckViolation),
-            ({"content_sha256": "zz"}, psycopg.errors.CheckViolation),
+            ({"key": "b1-ddl-slug1", "contract_type": "Intake"}, psycopg.errors.CheckViolation),
+            ({"key": "b1-ddl-slug2", "contract_type": "concept"}, psycopg.errors.CheckViolation),
+            ({"key": "b1-ddl-ver", "version": 0}, psycopg.errors.CheckViolation),
+            ({"key": "b1-ddl-sha", "content_sha256": "zz"}, psycopg.errors.CheckViolation),
             (
-                {"valid_until": "now() - interval '1 hour'"},
+                {"key": "b1-ddl-window", "valid_until": "past"},
                 psycopg.errors.CheckViolation,
             ),
             (
@@ -2435,6 +2487,8 @@ def test_b1_counter_registry_and_bindings_ddl(pg_server_dsn: str) -> None:
     content_revision) rule — later amendments append at the new content_revision.
     """
     import hashlib
+
+    from microdrama.testing.seed import seed_episode, seed_owner, seed_season
 
     dsn = _fresh_db(pg_server_dsn)
     assert migrate(dsn) == [m.version for m in discover()]
@@ -2581,9 +2635,7 @@ def test_b1_counter_registry_and_bindings_ddl(pg_server_dsn: str) -> None:
                 )
         with pytest.raises(psycopg.Error):
             with conn.transaction():
-                conn.execute(
-                    "UPDATE v3_episode_story_bindings SET episode_number = 9"
-                )
+                conn.execute("UPDATE v3_episode_story_bindings SET episode_number = 9")
         with pytest.raises(psycopg.Error):
             with conn.transaction():
                 conn.execute("DELETE FROM v3_episode_story_bindings")
