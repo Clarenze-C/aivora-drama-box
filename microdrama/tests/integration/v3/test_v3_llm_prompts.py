@@ -55,14 +55,12 @@ def test_register_refuses_any_drift_on_the_pinned_version(db: Database) -> None:
             tx, prompt_id="b2.proposal", version=1, canonical_text=TEXT, owner_package="B2"
         )
     for change in (
-        {"canonical_text": TEXT + " changed"},  # a change is version + 1
-        {"owner_package": "B3"},  # provenance is part of the registration
+        {"canonical_text": TEXT + " changed", "owner_package": "B2"},  # a change is v+1
+        {"canonical_text": TEXT, "owner_package": "B3"},  # provenance is part of it
     ):
         with pytest.raises(Conflict, match="version \\+ 1"):
             with db.transaction() as tx:
-                register_prompt(
-                    tx, prompt_id="b2.proposal", version=1, owner_package="B2", **change
-                )
+                register_prompt(tx, prompt_id="b2.proposal", version=1, **change)
     with pytest.raises(Conflict, match="B2/B3/B4/B5"):
         with db.transaction() as tx:  # B1 ships no prompt texts
             register_prompt(
