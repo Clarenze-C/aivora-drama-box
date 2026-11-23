@@ -30,6 +30,7 @@ from microdrama.contracts.v2 import (
     StyleBible,
     WardrobeBible,
 )
+from microdrama.core.workflow import require_workflow
 from microdrama.persistence.db import Database
 from microdrama.references.v2_binding import RightsResolver
 from microdrama.rendering.routing import V2ReferencePreflightContext as ReferenceContext
@@ -202,6 +203,10 @@ def load_reference_context(
     to check. Fail-closed: any unreadable record blocks the load.
     """
     with db.transaction(readonly=True) as tx:
+        # B1 §4 (B1R2-1): the guard runs inside this entry transaction, before
+        # any legacy-document read — this entry owns its transaction and
+        # directly interprets episode records.
+        require_workflow(tx, episode_id=episode_id, expected="v1")
         episode = tx.fetchone("SELECT season_id FROM episodes WHERE id = %s", (episode_id,))
         if episode is None:
             raise SchemaInvalid("episode does not exist", episode_id=str(episode_id))

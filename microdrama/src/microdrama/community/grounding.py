@@ -25,6 +25,7 @@ from uuid import UUID
 
 from microdrama.contracts.enums import ReleaseState
 from microdrama.contracts.release import PostMetadata
+from microdrama.core.workflow import require_workflow
 from microdrama.persistence.db import Tx
 
 THAI_MONTHS = (
@@ -186,6 +187,9 @@ def load_facts(tx: Tx, season_id: UUID, *, now: datetime) -> GroundingFacts:
     come from the approved scope. Membership offers belong to T026's catalog and
     are empty here until that lane supplies them through its own tables.
     """
+    # B1 §4: the transaction entry's module guard (validate_claims is pure over
+    # these facts and stays behind the boundary).
+    require_workflow(tx, season_id=season_id, expected="v1")
     season = tx.fetchone("SELECT title_th FROM seasons WHERE id = %s", (season_id,))
     if season is None:
         from microdrama.contracts.errors import NotFound

@@ -74,6 +74,7 @@ from microdrama.contracts.qa import (
 )
 from microdrama.contracts.season import Script, SeasonScope
 from microdrama.core.events import append_event
+from microdrama.core.workflow import require_episode_workflow
 from microdrama.editing.ffmpeg import FFmpegRunner, stage_bytes
 from microdrama.persistence.db import Database, insert_row, jsonb
 from microdrama.qa.audio import SOURCE_UNREGISTERED, MediaObservation, MediaObserver
@@ -371,6 +372,9 @@ class ObservationService:
         questions: Sequence[NeutralQuestion] | None = None,
     ) -> FrozenObservation:
         """One Pass A call: build (blind) → replay-check → reserve → dispatch → freeze."""
+        # B1 §4: a direct database-reading, reserving service entry — covered as
+        # well as worker dispatch, not only behind it.
+        require_episode_workflow(self._db, episode_id)
         episode = self._row("SELECT season_id FROM episodes WHERE id = %s", (episode_id,))
         if episode is None:
             raise NotFound("episode not found", episode_id=str(episode_id))

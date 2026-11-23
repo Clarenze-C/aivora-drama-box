@@ -72,6 +72,7 @@ from microdrama.contracts.qa import (
 )
 from microdrama.contracts.season import Script, SeasonScope
 from microdrama.core.events import append_event
+from microdrama.core.workflow import require_episode_workflow
 from microdrama.persistence.db import Database, Tx, insert_row, jsonb
 from microdrama.qa.audio import SOURCE_FIXTURE, align_lines, speech_findings
 from microdrama.qa.config import QAConfig
@@ -649,6 +650,9 @@ class ComparisonService:
     ) -> ComparisonRun:
         """One Pass B call: load frozen report (read-only) → replay-check → reserve →
         dispatch the comparator → refuse any report rewrite → persist typed findings."""
+        # B1 §4: a direct database-reading, reserving service entry — covered as
+        # well as worker dispatch, not only behind it.
+        require_episode_workflow(self._db, episode_id)
         episode = self._row("SELECT season_id FROM episodes WHERE id = %s", (episode_id,))
         if episode is None:
             raise NotFound("episode not found", episode_id=str(episode_id))

@@ -60,6 +60,7 @@ from microdrama.contracts.v2 import (
 )
 from microdrama.core.events import append_event
 from microdrama.core.jobs import JobService
+from microdrama.core.workflow import require_episode_workflow
 from microdrama.persistence.db import Database
 from microdrama.references.v2_binding import (
     ExpectedReference,
@@ -292,6 +293,10 @@ class ShotRouter:
         attempt number is the ordinary next attempt — validated against the existing
         cap first, so a promotion past the cap is refused before anything is reserved.
         """
+        # B1 §4 (B1R2-1): the routing entry the D compiler calls has no caller
+        # transaction — an explicit workflow-check transaction opens before any
+        # interpretation or effects.
+        require_episode_workflow(self._db, episode_id)
         self._check_attempt_number(attempt_number)
         if promotion_from is not None and attempt_number < 2:
             raise SchemaInvalid(
@@ -1073,8 +1078,13 @@ class RouterShotDispatch:
                 prompt_text=prompt_text,
                 at=dispatch_at,
             )
+            with self._db.transaction(readonly=True) as scope_tx:
+                scope_season = scope_tx.fetchval(
+                    "SELECT season_id FROM episodes WHERE id = %s", (episode_id,)
+                )
             prompt_manifest = V2ReferenceRepository(self._db, None).persist_companion_records(
-                [prompt_manifest]
+                [prompt_manifest],
+                season_id=scope_season,  # B1R2-1: the caller names the scope
             )[0]
         decision = self._router.route_shot(
             shot,

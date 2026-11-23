@@ -14,7 +14,7 @@ from __future__ import annotations
 from uuid import UUID
 
 from microdrama.contracts.errors import MicrodramaError, NotFound
-from microdrama.persistence.db import Tx
+from microdrama.persistence.db import Database, Tx
 
 
 class WorkflowMismatch(MicrodramaError):
@@ -98,8 +98,17 @@ def require_job_workflow(
         )
 
 
+def require_episode_workflow(db: Database, episode_id: UUID, *, expected: str = "v1") -> None:
+    """B1 §4 (B1R2-1): a ``tx``-less entry point opens an explicit workflow-check
+    transaction before any interpretation or effects — the guard runs inside
+    that short transaction, a plain read with no locks (B1 §8's read row)."""
+    with db.transaction(readonly=True) as tx:
+        require_workflow(tx, episode_id=episode_id, expected=expected)
+
+
 __all__ = [
     "WorkflowMismatch",
+    "require_episode_workflow",
     "require_job_workflow",
     "require_workflow",
     "season_workflow_version",

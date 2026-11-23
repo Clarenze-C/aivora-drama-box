@@ -64,7 +64,7 @@ from microdrama.contracts.principals import Principal
 from microdrama.contracts.season import Script, SeasonScope, ShotManifest
 from microdrama.core.events import append_event
 from microdrama.core.state_machine import transition_episode
-from microdrama.core.workflow import require_workflow
+from microdrama.core.workflow import require_episode_workflow, require_workflow
 from microdrama.editing.captions import (
     SpeechObserver,
     spot_caption_track,
@@ -586,6 +586,9 @@ class EditingService:
         self, episode_id: UUID, *, shot_assets: Mapping[str, UUID]
     ) -> AssemblyOutcome:
         """Assemble the current script/manifest into exports (idempotent, typed)."""
+        # B1 §4 (B1R2-1): the module guard for the pure EDL builder's caller —
+        # before any legacy-document read (script/manifest loads follow).
+        require_episode_workflow(self._db, episode_id)
         script = self.script(episode_id)
         manifest = self.manifest(episode_id)
         line_sources = self._line_sources(episode_id, script)
@@ -778,6 +781,8 @@ class EditingService:
         room_asset_id: UUID,
         reservation_ids: list[UUID],
     ) -> AssemblyOutcome:
+        # B1 §4 (B1R2-1): the guard for the pure caption spotter's caller entry.
+        require_episode_workflow(self._db, claim.episode_id)
         findings: list[EditingFinding] = []
         notes: list[str] = (
             [] if reservation_ids else ["export pipeline is local ffmpeg; no paid step configured"]

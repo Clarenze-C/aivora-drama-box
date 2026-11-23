@@ -44,6 +44,7 @@ from microdrama.contracts.v2 import (
     validate_wardrobe_assignment,
     verify_v2_record_hash,
 )
+from microdrama.core.workflow import require_workflow
 from microdrama.persistence import Database, get_asset, jsonb, register_asset
 
 
@@ -254,6 +255,10 @@ class V2ReferenceRepository:
         generator: Callable[[AssetDemand], bytes] | None = None,
     ) -> PreparedReferenceSet:
         """Resolve cache, rights, budget, generation and durable typed sheet output."""
+        # B1 §4 (B1R2-1): a planning entry refuses V3 rows before any work — an
+        # explicit workflow-check transaction, a plain read with no locks.
+        with self._db.transaction(readonly=True) as guard_tx:
+            require_workflow(guard_tx, season_id=season_id, expected="v1")
         cached: dict[str, MockAsset] = {}
         for demand in demands:
             hit = self.load_mock(demand)
@@ -302,6 +307,9 @@ class V2ReferenceRepository:
         now: datetime,
     ) -> PersistedDemandAsset:
         """Write fake bytes, V1 AssetDescriptor and V2 AssetSheet atomically in metadata."""
+        # B1 §4 (B1R2-1): guard before any interpretation or effect.
+        with self._db.transaction(readonly=True) as guard_tx:
+            require_workflow(guard_tx, season_id=season_id, expected="v1")
         if generated.cache_key != demand.cache_key or generated.provenance != "OFFLINE_MOCK":
             raise SchemaInvalid("references lane accepts only matching labeled offline mock output")
         instant = _aware(now)
@@ -360,16 +368,30 @@ class V2ReferenceRepository:
         )
         with self._db.transaction() as tx:
             descriptor = register_asset(tx, descriptor, generation_key=demand.cache_key)
-            sheet = self.persist_document(tx, sheet)
+            sheet = self.persist_document(tx, sheet, season_id=season_id)
         return PersistedDemandAsset(descriptor, sheet, False)
 
-    def persist_document[T](self, tx, record: T) -> T:
-        """Append a typed V2 record version and return the canonical persisted version."""
+    def persist_document[T](self, tx, record: T, *, season_id: UUID) -> T:
+        """Append a typed V2 record version and return the canonical persisted version.
+
+        B1 §4 (B1R2-1): this generic persistence entry takes no episode/season of
+        its own, so the caller names the scope the write belongs to; the guard
+        checks the workflow and the record's own season ancestry against that
+        scope before any write (a scope that does not ancestry-validate refuses).
+        """
         from microdrama.contracts.v2 import V2Record
 
         if not isinstance(record, V2Record):
             raise SchemaInvalid("only frozen V2 records can be persisted here")
         verify_v2_record_hash(record)
+        require_workflow(tx, season_id=season_id, expected="v1")
+        record_season = getattr(record, "season_id", None)
+        if record_season is not None and UUID(str(record_season)) != season_id:
+            raise SchemaInvalid(
+                "the record's season ancestry does not match the named scope",
+                record_season=str(record_season),
+                scope=str(season_id),
+            )
         contract_type = type(record).__name__
         payload = record.model_dump(mode="json")
         current = tx.fetchone(
@@ -427,14 +449,16 @@ class V2ReferenceRepository:
         )
         return record
 
-    def persist_companion_records[T](self, records: Sequence[T]) -> list[T]:
+    def persist_companion_records[T](self, records: Sequence[T], *, season_id: UUID) -> list[T]:
         """Persist WardrobeBible, assignments, StateEvent, PropSheet, LocationLayout and StyleBible.
 
         Records are produced by their frozen typed contracts from approved story and
         layout data. This routine supplies only durable versioning and readback.
+        ``season_id`` names the scope the writes belong to (B1R2-1 — the guard
+        lives in ``persist_document``).
         """
         with self._db.transaction() as tx:
-            return [self.persist_document(tx, record) for record in records]
+            return [self.persist_document(tx, record, season_id=season_id) for record in records]
 
     def make_prop_sheet(
         self,

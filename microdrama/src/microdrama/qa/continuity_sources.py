@@ -28,6 +28,7 @@ from microdrama.contracts.v2 import (
     SceneWardrobeAssignment,
     StyleBible,
 )
+from microdrama.core.workflow import require_workflow
 from microdrama.persistence.db import Database, Tx
 from microdrama.qa.continuity import (
     EpisodeContinuityExpectations,
@@ -115,6 +116,11 @@ class V2RecordContinuityExpectations:
             episode = tx.fetchone("SELECT season_id FROM episodes WHERE id = %s", (episode_id,))
             if episode is None:
                 return None
+            # B1 §4 (B1R2-1): the guard runs inside this entry transaction,
+            # BEFORE the manifest-state early return and either helper read —
+            # guarding only _verified_doc/_current_script left those paths
+            # uncovered.
+            require_workflow(tx, season_id=episode["season_id"], expected="v1")
             # DB-4: the timeline lane is variant_key='main'; the NEWEST main row
             # governs regardless of state, and anything but PLANNED/RENDERED
             # means no usable timeline — never a fallback to an older row.

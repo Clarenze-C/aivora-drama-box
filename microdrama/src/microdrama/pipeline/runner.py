@@ -393,9 +393,16 @@ class MockPipelineRunner:
                     prompt_text=prompt_text,
                     at=dispatch_at,
                 )
+                with self.world.db.transaction(readonly=True) as scope_tx:
+                    scope_season = scope_tx.fetchval(
+                        "SELECT season_id FROM episodes WHERE id = %s", (episode_id,)
+                    )
                 typed_prompt = V2ReferenceRepository(
                     self.world.db, self.world.store
-                ).persist_companion_records([typed_prompt])[0]
+                ).persist_companion_records(
+                    [typed_prompt],
+                    season_id=scope_season,  # B1R2-1: the caller names the scope
+                )[0]
             decision = self.world.router.route_shot(
                 shot,
                 episode_id=episode_id,
