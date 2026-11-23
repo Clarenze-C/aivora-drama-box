@@ -13,6 +13,7 @@ candidate row is locked; the skipped job stays QUEUED with attempts/events and
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 import pytest
@@ -44,6 +45,13 @@ B1_JOB_TYPES = (
     "story_v3.plan_episode",
     "story_v3.season_critic",
 )
+
+
+@pytest.fixture
+def world(db: Database, offline_settings, tmp_path):
+    from microdrama.pipeline.world import build_pipeline_world
+
+    return build_pipeline_world(offline_settings, db)
 
 
 @pytest.fixture
@@ -221,7 +229,7 @@ def test_the_logical_work_id_and_semantic_key_formulas() -> None:
 
 
 def test_an_unavailable_head_candidate_is_skipped_to_runnable_work(
-    db: Database, jobs: JobService, v3_season: UUID
+    db: Database, jobs: JobService, v3_season: UUID, world
 ) -> None:
     """(a) the unavailable story_v3 head is skipped BEFORE any candidate row is
     locked — the runnable V1 job behind it claims."""
@@ -230,6 +238,9 @@ def test_an_unavailable_head_candidate_is_skipped_to_runnable_work(
     )
     with db.transaction() as tx:
         v1_job = seed_job(tx, semantic_key="b1-claim-skip-v1-0001")
+    # the raw-seeded V1 row's run_after is the database now(); move the fake
+    # clock past it so both candidates are due
+    world.fakes.clock.set(datetime.now(tz=UTC) + timedelta(seconds=5))
     # the story_v3 job sits at the head of the queue (earlier created_at)
     claimed = jobs.claim(
         QueueName.PRODUCTION,
@@ -240,6 +251,7 @@ def test_an_unavailable_head_candidate_is_skipped_to_runnable_work(
     assert claimed is not None
     assert claimed.job_type == "qa.technical"
     assert claimed.id == v1_job
+    assert story_job != v1_job
 
 
 def test_the_skipped_job_stays_queued_untouched(
@@ -254,7 +266,8 @@ def test_the_skipped_job_stays_queued_untouched(
             "SELECT status, attempt, run_after FROM jobs WHERE id = %s", (story_job,)
         )
         events_before = tx.fetchval(
-            "SELECT count(*) FROM job_events WHERE job_id = %s", (story_job,)
+            "SELECT count(*) FROM domain_events WHERE aggregate_type = 'job' AND aggregate_id = %s",
+            (story_job,),
         )
     jobs.claim(
         QueueName.PRODUCTION,
@@ -267,7 +280,8 @@ def test_the_skipped_job_stays_queued_untouched(
             "SELECT status, attempt, run_after FROM jobs WHERE id = %s", (story_job,)
         )
         events_after = tx.fetchval(
-            "SELECT count(*) FROM job_events WHERE job_id = %s", (story_job,)
+            "SELECT count(*) FROM domain_events WHERE aggregate_type = 'job' AND aggregate_id = %s",
+            (story_job,),
         )
     assert dict(after) == dict(before)
     assert events_after == events_before

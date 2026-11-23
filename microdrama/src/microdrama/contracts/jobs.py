@@ -26,6 +26,13 @@ from microdrama.contracts.primitives import (
 )
 from microdrama.contracts.qa import ComparisonRequest, ObservationRequest
 from microdrama.contracts.release import ManagementAction, PublicationCommand
+from microdrama.contracts.v3_story import (
+    BibleStepInput,
+    PlanEpisodeStepInput,
+    PromoteProfileStepInput,
+    ProposeStepInput,
+    SeasonCriticStepInput,
+)
 
 
 class SeasonStepInput(VersionedPayload):
@@ -253,6 +260,51 @@ JOB_SPECS: tuple[JobSpec, ...] = (
         SeasonStepInput,
         False,
         description="Rolling ten-episode qualification and effective cost",
+    ),
+    # B1 §6 (C-M20): the five story_v3.* registrations — enqueue-allowed from day
+    # one so B2's Approve can enqueue B3's handler and B4's last episode B5's.
+    # Pilot calls are unmetered llm.subscription (D1): paid=False, no reservation.
+    # Handlers land with their owning packages (B2-B5); until then the deployment
+    # handler-availability set keeps them unclaimable (B1-11).
+    JobSpec(
+        "story_v3.propose",
+        P,
+        "story_v3",
+        ProposeStepInput,
+        False,
+        description="V3 proposal round: intake → 2-3 season proposals (handler: B2)",
+    ),
+    JobSpec(
+        "story_v3.bible",
+        P,
+        "story_v3",
+        BibleStepInput,
+        False,
+        description="V3 scoped bible generation under the LOCK authority (handler: B3)",
+    ),
+    JobSpec(
+        "story_v3.promote_profile",
+        P,
+        "story_v3",
+        PromoteProfileStepInput,
+        False,
+        description="V3 character-profile promotion after a bible finalization (handler: B3)",
+    ),
+    JobSpec(
+        "story_v3.plan_episode",
+        P,
+        "story_v3",
+        PlanEpisodeStepInput,
+        False,
+        description="V3 episode pack planning: continuity-chained packs (handler: B4)",
+    ),
+    JobSpec(
+        "story_v3.season_critic",
+        P,
+        "story_v3",
+        SeasonCriticStepInput,
+        False,
+        description="V3 season critic pass / repair round (handler: B5)",
     ),
 )
 

@@ -17,12 +17,14 @@ second envelope).
 from __future__ import annotations
 
 from dataclasses import dataclass
+from collections.abc import Mapping
 from typing import Annotated, Literal
 from uuid import NAMESPACE_URL, UUID, uuid5
 
-from pydantic import Field, ValidationInfo, model_validator
+from pydantic import Field, ValidationInfo, field_validator, model_validator
 
 from microdrama.contracts.hashing import canonical_hash
+from microdrama.contracts.v3 import V3ScopedStepInput
 from microdrama.contracts.primitives import (
     ContractModel,
     Identifier,
@@ -974,7 +976,153 @@ def story_v3_slug(record: V3StoryRecord) -> str:
     raise ValueError(f"{type(record).__name__} is not a registered V3 story record model")
 
 
+# --- the story_v3.* job step inputs and work identity (§6, C-M20/B1-6/B1-11) ------------------------
+
+CriticRepairOrigin = Literal["automatic", "human-revise"]
+
+
+class _StoryV3StepFields(ContractModel):
+    """The fields every ``story_v3.*`` step input carries beside the V3 fence
+    base (A3 §2.2): the round (B1-6 — every key formula needs one), the
+    generation-round identity (PB-2) and the frozen intake reference."""
+
+    round: PositiveInt
+    generation_round: PositiveInt
+    intake_ref: RecordRef
+
+
+class ProposeStepInput(V3ScopedStepInput, _StoryV3StepFields):
+    """``story_v3.propose`` (B2's handler): the scope's proposal round — the
+    round never resets (OB-14)."""
+
+
+class BibleStepInput(V3ScopedStepInput, _StoryV3StepFields):
+    """``story_v3.bible`` (B3's handler): the scoped bible generation round."""
+
+    lock_authority: LockAuthorityV3
+
+
+class PromoteProfileStepInput(V3ScopedStepInput, _StoryV3StepFields):
+    """``story_v3.promote_profile`` (B3's handler): carries its own round (B1-6
+    — the key formula needs one; the round of the bible generation whose
+    finalization promoted the role)."""
+
+    character_key: Identifier
+
+
+class PlanEpisodeStepInput(V3ScopedStepInput, _StoryV3StepFields):
+    """``story_v3.plan_episode`` (B4's handler): the episode's planning round."""
+
+    episode_number: int = Field(
+        ge=V3_LIMITS.episode_number_min, le=V3_LIMITS.episode_number_max
+    )
+    lock_authority: LockAuthorityV3
+    bible_version: PositiveInt
+
+
+class SeasonCriticStepInput(V3ScopedStepInput, _StoryV3StepFields):
+    """``story_v3.season_critic`` (B5's handler): the season-critic round. A
+    repair round persists its origin and its authorized episode set (PB-4); the
+    initial pass carries neither (``repair_origin`` None)."""
+
+    repair_origin: CriticRepairOrigin | None = None
+    authorized_episode_numbers: tuple[int, ...] = ()
+
+    @field_validator("authorized_episode_numbers")
+    @classmethod
+    def _bound_episode_numbers(cls, value: tuple[int, ...]) -> tuple[int, ...]:
+        for n in value:
+            if not V3_LIMITS.episode_number_min <= n <= V3_LIMITS.episode_number_max:
+                raise ValueError(f"episode number {n} outside 1-8999 (OF-3)")
+        if len(set(value)) != len(value):
+            raise ValueError("authorized episode numbers must be distinct")
+        return value
+
+
+#: the five registered ``story_v3.*`` job types (D6; handlers land B2-B5).
+STORY_V3_JOB_TYPES: tuple[str, ...] = (
+    "story_v3.propose",
+    "story_v3.bible",
+    "story_v3.promote_profile",
+    "story_v3.plan_episode",
+    "story_v3.season_critic",
+)
+
+
+def story_v3_logical_work_id(
+    kind: Literal["propose", "bible", "plan", "profile", "season-critic"],
+    scope: UUID,
+    *,
+    n: int | None = None,
+    character_key: str | None = None,
+) -> str:
+    """The stable work identity (phase-B §7.1): ``propose:<scope>``,
+    ``bible:<scope>``, ``plan:<scope>:<n>``, ``profile:<scope>:<character_key>``,
+    ``season-critic:<scope>`` — rounds never enter the work ID."""
+    text = str(scope)
+    if kind == "propose":
+        return f"propose:{text}"
+    if kind == "bible":
+        return f"bible:{text}"
+    if kind == "plan":
+        if n is None:
+            raise ValueError("plan work needs the episode number n")
+        return f"plan:{text}:{n}"
+    if kind == "profile":
+        if character_key is None:
+            raise ValueError("profile work needs the character_key")
+        return f"profile:{text}:{character_key}"
+    if kind == "season-critic":
+        return f"season-critic:{text}"
+    raise ValueError(f"unknown story_v3 work kind {kind!r}")
+
+
+def story_v3_semantic_key(
+    job_type: str,
+    scope: UUID,
+    *,
+    round: int,
+    generation_round: int,
+    n: int | None = None,
+    lock_authority: LockAuthorityV3 | Mapping[str, object] | None = None,
+    bible_version: int | None = None,
+    character_key: str | None = None,
+) -> str:
+    """The ``jobs.semantic_key`` formula (§6): work identity + round +
+    generation-round identity — ``plan`` adds ``(scope, n, LOCK authority, bible
+    version, round, generation_round)``. A Revise's round *k+1* and a
+    terminal-retry's advanced generation round never collide with the failed
+    attempt's key (C-M1; keys are UNIQUE, M/0001:78)."""
+    if job_type not in STORY_V3_JOB_TYPES:
+        raise ValueError(f"unknown story_v3 job type {job_type!r}")
+    for name, value in (("round", round), ("generation_round", generation_round)):
+        if type(value) is not int or value < 1:
+            raise ValueError(f"{name} must be a positive integer")
+    if job_type == "story_v3.plan_episode":
+        if n is None or lock_authority is None or bible_version is None:
+            raise ValueError("plan keys need n, lock_authority and bible_version")
+        if not isinstance(lock_authority, LockAuthorityV3):
+            lock_authority = LockAuthorityV3.model_validate(lock_authority)
+        return (
+            f"{job_type}:{scope}:{n}:{lock_authority.proposal_content_sha256}"
+            f":{lock_authority.approval_event_id}:b{bible_version}"
+            f":r{round}:g{generation_round}"
+        )
+    if job_type == "story_v3.promote_profile":
+        if character_key is None:
+            raise ValueError("promote_profile keys need the character_key")
+        return f"{job_type}:{scope}:{character_key}:r{round}:g{generation_round}"
+    return f"{job_type}:{scope}:r{round}:g{generation_round}"
+
+
 __all__ = [
+    "BibleStepInput",
+    "CriticRepairOrigin",
+    "PlanEpisodeStepInput",
+    "PromoteProfileStepInput",
+    "ProposeStepInput",
+    "SeasonCriticStepInput",
+    "STORY_V3_JOB_TYPES",
     "BIBLE_FREE_TEXT_SECTIONS",
     "BIBLE_SECTION_PATHS",
     "BeatEffect",
@@ -1039,6 +1187,8 @@ __all__ = [
     "WardrobeHistoryEntryV3",
     "WardrobeRefV3",
     "story_v3_slug",
+    "story_v3_logical_work_id",
+    "story_v3_semantic_key",
     "v3_demand_id",
     "v3_story_record_id",
     "validate_v3_season_story_ledger",

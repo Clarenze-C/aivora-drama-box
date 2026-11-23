@@ -212,6 +212,11 @@ class WorkerRuntime:
         self._clock = clock
         self._deployment = deployment
         self._lease_identity = lease_identity(deployment.name, incarnation)
+        # B1 §6 (B1-11): the deployment's immutable handler-availability set —
+        # frozen once at startup and passed into every claim, so unavailable
+        # B1-registry types (story_v3.* on a track) are excluded from candidate
+        # selection before any candidate row is locked.
+        self._handler_job_types = frozenset(deployment.handlers)
         self._name_lock = name_lock
         if name_lock is not None:
             # A3R-2: propagate the ownership validator into every handler-facing
@@ -247,6 +252,7 @@ class WorkerRuntime:
                     worker_id=self._lease_identity,
                     lease_ms=self._deployment.lease_ms,
                     now=instant,
+                    handler_job_types=self._handler_job_types,
                 )
                 if job is None:
                     break

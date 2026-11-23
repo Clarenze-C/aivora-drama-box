@@ -838,12 +838,23 @@ class JobService:
         worker_id: str,
         lease_ms: int,
         now: datetime | None = None,
+        handler_job_types: frozenset[str] | None = None,
     ) -> Job | None:
         """Lease the highest-priority due job on ``queue``; None when nothing is due.
 
         A due QUEUED or RETRY_WAIT job that has a provider operation still in flight is never
         leased: it moves to NEEDS_RECONCILIATION and the next candidate is considered. A
         WAITING_EXTERNAL poll is not blocked: polling is itself the reconciliation step.
+
+        B1 §6 (B1-11): ``handler_job_types`` is the deployment's immutable
+        handler-availability set (the handler-registered job types, built once per
+        worker at startup). When given, candidate selection excludes unavailable
+        B1-registry types (``story_v3.*`` with ``track IS NOT NULL``) BEFORE any
+        candidate row is locked: a skipped head stays QUEUED with attempts/events
+        and ``run_after`` untouched. The rule applies only to B1-registry types —
+        legacy unknown-handler behaviour is preserved byte-identically (a V1 job
+        with no handler still claims and fails ``NO_HANDLER`` in the runtime);
+        without the set nothing is filtered at all.
         """
         target_queue = _queue(queue)
         worker = _worker(worker_id)
@@ -863,13 +874,24 @@ class JobService:
                 else:
                     self._move(tx, retry, JobStatus.QUEUED, now=instant, changes={})
 
-            while True:
-                row = tx.fetchone(
-                    "SELECT * FROM jobs WHERE queue = %s AND status IN ('QUEUED', 'WAITING_EXTERNAL') "
-                    "AND run_after <= %s ORDER BY priority, run_after, created_at "
-                    "LIMIT 1 FOR UPDATE SKIP LOCKED",
-                    (target_queue.value, instant),
+            candidate_sql = (
+                "SELECT * FROM jobs WHERE queue = %s AND status IN ('QUEUED', 'WAITING_EXTERNAL') "
+                "AND run_after <= %s"
+            )
+            candidate_args: list[object] = [target_queue.value, instant]
+            if handler_job_types is not None:
+                # B1-11: exclude unavailable story_v3.* candidates in the WHERE —
+                # before the FOR UPDATE row lock, so a skipped head is never locked.
+                candidate_sql += (
+                    " AND (job_type NOT LIKE 'story_v3.%%' OR track IS NULL "
+                    "OR job_type = ANY(%s))"
                 )
+                candidate_args.append(list(handler_job_types))
+            candidate_sql += (
+                " ORDER BY priority, run_after, created_at LIMIT 1 FOR UPDATE SKIP LOCKED"
+            )
+            while True:
+                row = tx.fetchone(candidate_sql, tuple(candidate_args))
                 if row is None:
                     return None
                 if row["status"] == JobStatus.QUEUED.value:
