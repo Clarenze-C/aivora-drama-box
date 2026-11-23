@@ -383,3 +383,21 @@ Rulings (SPEC-v3 v0.4.7 §4.6.1, R-6.5–R-6.8, V3-AT-35–38):
   would conflict with the repair rule that "ambiguous local comments do not become global
   preferences" (`SPEC.md`, the V2 spec) unless the operator approves each rule. Left for a later
   decision.
+
+## Phase B: Opus review rulings (operator, 22 Nov)
+
+From `opus-review-phase-B.md` (22 Nov, SOUND WITH FIXES: 4 BLOCKING, 8 SHOULD, 4 CUT, 1 OPERATOR). B v0.7 applies these
+rulings together with every BLOCKING and SHOULD finding. No further Codex round on the spec (round budget).
+- **OB-12 (a):** the season-extension branch moves to post-pilot package **B7**, built with F11. B keeps `ExtensionSeamV3`:
+  written with the bible, revised and bound at STORY LOCK. That is the master's B row "extension seam". Dropped from B:
+  B-T11, migration B-5, B5 §5, the extension branch of B5's handler, and `create_extension`. SPEC-v3 §15's post-pilot
+  deferral paragraph records B7 beside F11.
+- **OB-13 (a):** the standalone `edit_tier` command is cut. Tiers are edited only through a `TIER`-targeted STORY LOCK
+  Revise (PB-5 entry (b)). B-T9's refused-demotion clause moves to B-T10. D3 and the §9 `edit_tier` row are dropped.
+- **OB-14 (a):** `replace_v3_intake` is cut to post-pilot. A fresh idea is a new `submit_v3_intake`, which makes a new
+  season. `reopen_v3_gate` stays. The displayed round never resets.
+- **OB-15 (b): KEEP** the LLM episode critic (switchable, default off), as specced.
+- **OB-16 (a):** B-T5 uses a restricted DB role, negative controls, and forbidden tables asserted empty through the
+  fixture connection. The SQL statement-capture clause is dropped.
+- **Branch (operator, 22 Nov):** once the A6c merge and the K4 lockfix ship, `feat/v3-integrate2` merges into
+  `feat/microdrama-m0-m4` and is pushed to origin. Phase B builds from that head.

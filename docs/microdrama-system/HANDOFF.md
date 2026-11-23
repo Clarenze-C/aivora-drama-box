@@ -26,13 +26,21 @@ AT-8 waiver units: `at8-s22-*`, `at8v2-s22-*`.
 GLM was idle anyway.
 
 **Next, in order:**
-1. L2 GO → accept LOCK-ORDER v1.4: copy the draft over `LOCK-ORDER.md`, update its version row, commit. A NO-GO comes to
-   the orchestrator.
-2. L3 DONE → bring the CUT/OPERATOR items to the operator, record the rulings in `DECISIONS.md`, then GLM applies
-   (`opus-review-apply-brief.md`, B v0.6 → v0.7) and drafts the B1 build brief + chain. B builds on `feat/v3-integrate2`'s
-   head after K4.
-3. **Operator:** (a) where `feat/v3-integrate2` merges to (`feat/microdrama-m0-m4`?); (b) when to run T031's live Pika run,
-   which unblocks the D spec.
+1. ~~L2 → accept LOCK-ORDER v1.4~~ **DONE 17:10Z**: Codex check GO (4/4 closed, none new). `LOCK-ORDER.md` is now v1.4,
+   ACCEPTED (`1e19819`); v1.3 copy in the session scratchpad. K4 stays open until the K4 lockfix ships, which starts after
+   the A6c merge.
+2. **Phase B review DONE 22 Nov 17:14Z**: SOUND WITH FIXES (4 BLOCKING, 8 SHOULD, 4 CUT, 1 OPERATOR). Operator rulings
+   are recorded in DECISIONS "Phase B" (22 Nov): OB-12/13/14 cut (extension → post-pilot B7), OB-15 KEEP, OB-16 (a).
+   **Unit `b-v07-apply`** (GLM, `phase-b-v07-brief.md`) writes B v0.7 + `phase-b-v07-REPORT.md`, plus LOCK-ORDER 1.4.1 rows
+   for OB-1/OB-2. On `PHASE B v0.7: DONE`: accept-read the report, commit, then GLM drafts the B1 build brief + chain.
+3. **A6c merge SHIPPED 22 Nov 20:20Z** (`0edddf0`; Codex GO; full verify green). **K4 lockfix** chain started 20:20Z.
+4. **Branch (operator 22 Nov: merge and push).** `feat/microdrama-m0-m4` has 273 commits `feat/v3-integrate2` lacks: T031
+   R5 run-readiness (~10k lines) plus the reaper. Git reports a conflict in `contracts/examples/v1/manifest.json`. **Unit
+   `s23-m0m4`** waits for K4 to ship, creates `.scratch/v3-m0m4` (`feat/v3-m0m4`), and runs ai-chain `dramabox-v3-m0m4`
+   (`v3-m0m4-build-brief.md`): one merge, generated contracts regenerated, full `make check` + pilot + v3-pilot, and a Codex
+   review scoped to the remerge-diff. When it ships, the orchestrator fast-forwards `feat/microdrama-m0-m4` (a docs-only
+   merge if needed) and pushes. Phase B builds from that head.
+5. **Operator:** when to run T031's live Pika run, which unblocks the D spec.
 
 ### RESUME HERE (superseded): 19 Nov 02:00Z (Opus session bd3ac012; Opus off pace, so this session only routed)
 
