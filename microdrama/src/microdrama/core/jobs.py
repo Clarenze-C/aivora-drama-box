@@ -883,8 +883,7 @@ class JobService:
                 # B1-11: exclude unavailable story_v3.* candidates in the WHERE —
                 # before the FOR UPDATE row lock, so a skipped head is never locked.
                 candidate_sql += (
-                    " AND (job_type NOT LIKE 'story_v3.%%' OR track IS NULL "
-                    "OR job_type = ANY(%s))"
+                    " AND (job_type NOT LIKE 'story_v3.%%' OR track IS NULL OR job_type = ANY(%s))"
                 )
                 candidate_args.append(list(handler_job_types))
             candidate_sql += (

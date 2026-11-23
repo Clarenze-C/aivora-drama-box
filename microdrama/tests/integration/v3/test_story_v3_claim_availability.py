@@ -17,9 +17,10 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 import pytest
-from microdrama.testing.seed import seed_job
 
 from microdrama.contracts.enums import QueueName
+from microdrama.contracts.examples import season_scope
+from microdrama.contracts.hashing import canonical_hash
 from microdrama.contracts.jobs import JOB_SPECS_BY_TYPE
 from microdrama.contracts.v3 import V3ScopedStepInput
 from microdrama.contracts.v3_story import (
@@ -33,8 +34,7 @@ from microdrama.contracts.v3_story import (
 )
 from microdrama.core.jobs import JobService
 from microdrama.persistence.db import Database, insert_row
-from microdrama.contracts.hashing import canonical_hash
-from microdrama.contracts.examples import season_scope
+from microdrama.testing.seed import seed_job
 
 pytestmark = pytest.mark.db
 
@@ -98,9 +98,7 @@ def _propose_payload(season_id: UUID) -> ProposeStepInput:
     )
 
 
-def _enqueue_story_v3_propose(
-    db: Database, jobs: JobService, season_id: UUID, *, key: str
-) -> UUID:
+def _enqueue_story_v3_propose(db: Database, jobs: JobService, season_id: UUID, *, key: str) -> UUID:
     with db.transaction() as tx:
         result = jobs.enqueue(
             tx,
@@ -127,10 +125,20 @@ def test_the_five_story_v3_types_are_registered_on_the_production_lane() -> None
 
 
 @pytest.mark.parametrize(
-    ("job_type", "model"), list(zip(B1_JOB_TYPES, (
-        ProposeStepInput, BibleStepInput, PromoteProfileStepInput,
-        PlanEpisodeStepInput, SeasonCriticStepInput,
-    )))
+    ("job_type", "model"),
+    list(
+        zip(
+            B1_JOB_TYPES,
+            (
+                ProposeStepInput,
+                BibleStepInput,
+                PromoteProfileStepInput,
+                PlanEpisodeStepInput,
+                SeasonCriticStepInput,
+            ),
+            strict=True,
+        )
+    ),
 )
 def test_every_step_input_carries_the_pinned_fields(job_type: str, model: type) -> None:
     assert JOB_SPECS_BY_TYPE[job_type].input_model is model
@@ -194,35 +202,41 @@ def test_the_logical_work_id_and_semantic_key_formulas() -> None:
     assert story_v3_logical_work_id("propose", scope) == f"propose:{scope}"
     assert story_v3_logical_work_id("bible", scope) == f"bible:{scope}"
     assert story_v3_logical_work_id("plan", scope, n=7) == f"plan:{scope}:7"
-    assert (
-        story_v3_logical_work_id("profile", scope, character_key="fon")
-        == f"profile:{scope}:fon"
-    )
+    assert story_v3_logical_work_id("profile", scope, character_key="fon") == f"profile:{scope}:fon"
     assert story_v3_logical_work_id("season-critic", scope) == f"season-critic:{scope}"
 
     base = story_v3_semantic_key("story_v3.propose", scope, round=1, generation_round=1)
     assert base == f"story_v3.propose:{scope}:r1:g1"
     # a Revise's round k+1 differs by round; a terminal retry differs by the
     # advanced generation round — neither dedupes to the other's key (C-M1)
-    assert story_v3_semantic_key(
-        "story_v3.propose", scope, round=2, generation_round=1
-    ) != base
-    assert story_v3_semantic_key(
-        "story_v3.propose", scope, round=1, generation_round=2
-    ) != base
+    assert story_v3_semantic_key("story_v3.propose", scope, round=2, generation_round=1) != base
+    assert story_v3_semantic_key("story_v3.propose", scope, round=1, generation_round=2) != base
     plan = story_v3_semantic_key(
-        "story_v3.plan_episode", scope, round=1, generation_round=1,
-        n=7, lock_authority=authority, bible_version=2,
+        "story_v3.plan_episode",
+        scope,
+        round=1,
+        generation_round=1,
+        n=7,
+        lock_authority=authority,
+        bible_version=2,
     )
     assert plan == (
         f"story_v3.plan_episode:{scope}:7:{authority['proposal_content_sha256']}"
         f":{authority['approval_event_id']}:b2:r1:g1"
     )
     changed_authority = {**authority, "approval_event_id": uuid.uuid4()}
-    assert story_v3_semantic_key(
-        "story_v3.plan_episode", scope, round=1, generation_round=1,
-        n=7, lock_authority=changed_authority, bible_version=2,
-    ) != plan
+    assert (
+        story_v3_semantic_key(
+            "story_v3.plan_episode",
+            scope,
+            round=1,
+            generation_round=1,
+            n=7,
+            lock_authority=changed_authority,
+            bible_version=2,
+        )
+        != plan
+    )
 
 
 # --- the claim-boundary skip (B1-11) ----------------------------------------------------------------
@@ -233,9 +247,7 @@ def test_an_unavailable_head_candidate_is_skipped_to_runnable_work(
 ) -> None:
     """(a) the unavailable story_v3 head is skipped BEFORE any candidate row is
     locked — the runnable V1 job behind it claims."""
-    story_job = _enqueue_story_v3_propose(
-        db, jobs, v3_season, key="b1-claim-skip-propose-0001"
-    )
+    story_job = _enqueue_story_v3_propose(db, jobs, v3_season, key="b1-claim-skip-propose-0001")
     with db.transaction() as tx:
         v1_job = seed_job(tx, semantic_key="b1-claim-skip-v1-0001")
     # the raw-seeded V1 row's run_after is the database now(); move the fake
@@ -258,9 +270,7 @@ def test_the_skipped_job_stays_queued_untouched(
     db: Database, jobs: JobService, v3_season: UUID
 ) -> None:
     """(b) attempts and events unchanged, run_after untouched, still QUEUED."""
-    story_job = _enqueue_story_v3_propose(
-        db, jobs, v3_season, key="b1-claim-skip-propose-0002"
-    )
+    story_job = _enqueue_story_v3_propose(db, jobs, v3_season, key="b1-claim-skip-propose-0002")
     with db.transaction() as tx:
         before = tx.fetchone(
             "SELECT status, attempt, run_after FROM jobs WHERE id = %s", (story_job,)
@@ -291,9 +301,7 @@ def test_after_the_handler_is_installed_the_job_claims(
     db: Database, jobs: JobService, v3_season: UUID
 ) -> None:
     """(c) with the type available, the head story_v3 job claims."""
-    story_job = _enqueue_story_v3_propose(
-        db, jobs, v3_season, key="b1-claim-skip-propose-0003"
-    )
+    story_job = _enqueue_story_v3_propose(db, jobs, v3_season, key="b1-claim-skip-propose-0003")
     claimed = jobs.claim(
         QueueName.PRODUCTION,
         worker_id="b1-worker-2",

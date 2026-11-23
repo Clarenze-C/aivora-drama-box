@@ -16,15 +16,14 @@ second envelope).
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Annotated, Literal
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from pydantic import Field, ValidationInfo, field_validator, model_validator
 
 from microdrama.contracts.hashing import canonical_hash
-from microdrama.contracts.v3 import V3ScopedStepInput
 from microdrama.contracts.primitives import (
     ContractModel,
     Identifier,
@@ -37,6 +36,7 @@ from microdrama.contracts.primitives import (
 )
 from microdrama.contracts.season import CriticalTerm
 from microdrama.contracts.v2 import PayoffDebt, SeasonEscalation, SecretEntry
+from microdrama.contracts.v3 import V3ScopedStepInput
 
 # --- the namespace and the identity convention (B1 §2.1) ---------------------------------------
 
@@ -1013,9 +1013,7 @@ class PromoteProfileStepInput(V3ScopedStepInput, _StoryV3StepFields):
 class PlanEpisodeStepInput(V3ScopedStepInput, _StoryV3StepFields):
     """``story_v3.plan_episode`` (B4's handler): the episode's planning round."""
 
-    episode_number: int = Field(
-        ge=V3_LIMITS.episode_number_min, le=V3_LIMITS.episode_number_max
-    )
+    episode_number: int = Field(ge=V3_LIMITS.episode_number_min, le=V3_LIMITS.episode_number_max)
     lock_authority: LockAuthorityV3
     bible_version: PositiveInt
 
