@@ -140,7 +140,8 @@ def build_v3_router(
         # (exactly when the gate is EPISODE_FINAL) and one timecoded feedback item
         # (EPISODE_FINAL REVISE requires nonempty feedback); the command model's
         # own polarity rules stay the single validator. B1 §5 D2 adds the decision
-        # target (a STORY LOCK Approve names the proposal it approves).
+        # target (a LOCK Approve — the SEASON_CONCEPT gate — names the proposal
+        # it approves).
         payload: dict[str, Any] = {
             "gate": gate.value,
             "action": action,

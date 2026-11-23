@@ -1114,18 +1114,19 @@ def v3_decision_revise() -> V3DecisionCommand:
 def v3_decision_approve() -> V3DecisionCommand:
     """A season-gate APPROVE: no notes, no feedback, explanation-free.
 
-    B1 §5 D2: a STORY LOCK Approve carries its decision target — the proposal
-    it approves (kind PROPOSAL; a stable example uuid, shape not database truth).
+    B1 §5 D2: a LOCK Approve (the SEASON_CONCEPT gate, phase-B §3.3) carries its
+    decision target — the proposal it approves (kind PROPOSAL; a stable example
+    uuid, shape not database truth).
     """
     return V3DecisionCommand(
-        gate=GateType.STORY_LOCK,
+        gate=GateType.SEASON_CONCEPT,
         action=ApprovalAction.APPROVE,
         season_id=SEASON_ID,
         activation_id=EP1_ID,
         expected_revision=4,
         expected_content_revision=2,
         binding_sha256="cd" * 32,
-        idempotency_key="v3-storylock-approve-0001",
+        idempotency_key="v3-lock-approve-0001",
         target=RevisionNoteTarget(kind=RevisionTargetKind.PROPOSAL, id=EP2_ID),
     )
 

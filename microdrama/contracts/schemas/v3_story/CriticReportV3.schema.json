@@ -96,7 +96,6 @@
       "items": {
         "$ref": "#/$defs/CriticFindingV3"
       },
-      "minItems": 1,
       "title": "Findings",
       "type": "array"
     },
@@ -162,8 +161,7 @@
     "created_at",
     "updated_at",
     "valid_from",
-    "scope",
-    "findings"
+    "scope"
   ],
   "title": "CriticReportV3",
   "type": "object"

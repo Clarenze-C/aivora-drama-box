@@ -253,9 +253,7 @@ def test_a_clean_critic_report_seals_with_zero_findings() -> None:
     episode_report = _patched(v3_critic_report, findings=[])
     assert episode_report.findings == []
     assert episode_report.content_hash_matches()
-    season_report = _patched(
-        v3_critic_report, scope="season", episode_number=None, findings=[]
-    )
+    season_report = _patched(v3_critic_report, scope="season", episode_number=None, findings=[])
     assert season_report.findings == []
     assert season_report.scope == "season"
     assert season_report.content_hash_matches()

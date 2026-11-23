@@ -73,8 +73,8 @@ class V3DecisionCommand(VersionedPayload):
     reason: str | None = Field(default=None, max_length=2000)
     # B1 §5 D2 (B1-7): the decision target. Absent for A1's existing gates by
     # enforcement, not convention — the validator requires the proposal target on
-    # a STORY LOCK Approve and rejects a non-null target on every gate/action
-    # combination that defines none.
+    # a LOCK Approve (the SEASON_CONCEPT gate, phase-B §3.3) and rejects a
+    # non-null target on every gate/action combination that defines none.
     target: RevisionNoteTarget | None = None
 
     @model_validator(mode="after")
@@ -85,19 +85,22 @@ class V3DecisionCommand(VersionedPayload):
             raise ValueError("an episode id is given exactly when the gate is EPISODE_FINAL")
         if self.extension_id is not None and self.gate is GateType.EPISODE_FINAL:
             raise ValueError("extension identity belongs to season-scope gates only")
-        # D2 target rules (phase-B §3.3): a STORY LOCK Approve names the proposal
-        # it approves — {kind: PROPOSAL, id: proposal_id}, validated against the
-        # bound round's slots by the B2 Approve callback; no other gate/action
-        # combination defines a decision target, so a non-null target is refused.
-        if self.gate is GateType.STORY_LOCK and self.action is ApprovalAction.APPROVE:
+        # D2 target rules (phase-B §3.3): the LOCK decision is the V3
+        # SEASON_CONCEPT gate — its Approve names the proposal it approves,
+        # {kind: PROPOSAL, id: proposal_id}, validated against the bound round's
+        # slots by the B2 Approve callback. No other gate/action combination
+        # defines a decision target (a STORY LOCK Approve carries none,
+        # phase-B §5.3 — its Revise targets ride notes), so a non-null target is
+        # refused there.
+        if self.gate is GateType.SEASON_CONCEPT and self.action is ApprovalAction.APPROVE:
             if self.target is None or self.target.kind is not RevisionTargetKind.PROPOSAL:
                 raise ValueError(
-                    "a STORY LOCK approve carries its decision target "
+                    "a LOCK approve (SEASON_CONCEPT) carries its decision target "
                     "{kind: PROPOSAL, id: proposal_id}"
                 )
         elif self.target is not None:
             raise ValueError(
-                "a decision target rides a STORY LOCK approve only; "
+                "a decision target rides a LOCK approve (SEASON_CONCEPT) only; "
                 "Revise targets belong to its notes"
             )
         if self.gate is GateType.EPISODE_FINAL:

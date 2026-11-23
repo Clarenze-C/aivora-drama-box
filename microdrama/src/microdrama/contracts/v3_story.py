@@ -729,7 +729,10 @@ class CriticFindingV3(ContractModel):
 class CriticReportV3(V3StoryRecord):
     scope: Literal["episode", "season"]
     episode_number: PositiveInt | None = None
-    findings: list[CriticFindingV3] = Field(min_length=1)
+    # a clean round is representable: a critic that found nothing persists an
+    # honest empty report (a CRITICAL finding blocks a STORY LOCK Approve —
+    # phase-B §5.5 — but zero findings is the passing case, never a fabricated one)
+    findings: list[CriticFindingV3] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _scope_shape(self):

@@ -49,14 +49,16 @@ def read_episode_story(tx: Tx, episode_id: UUID) -> EpisodeStoryView:
     if episode is None:
         raise NotFound("episode does not exist", episode_id=str(episode_id))
     if episode["workflow_version"] == "v3":
-        return _read_v3(tx, episode_id, int(episode["episode_number"]))
+        return _read_v3(
+            tx, episode_id, UUID(str(episode["season_id"])), int(episode["episode_number"])
+        )
     return _read_v1(tx, episode_id, episode)
 
 
 # --- the v3 arm: the binding at the episode's current content_revision ----------------------------
 
 
-def _read_v3(tx: Tx, episode_id: UUID, episode_number: int) -> EpisodeStoryView:
+def _read_v3(tx: Tx, episode_id: UUID, season_id: UUID, episode_number: int) -> EpisodeStoryView:
     fence = tx.fetchval(
         "SELECT content_revision FROM episode_tracks WHERE episode_id = %s", (episode_id,)
     )
@@ -73,6 +75,14 @@ def _read_v3(tx: Tx, episode_id: UUID, episode_number: int) -> EpisodeStoryView:
             "no episode story binding at the episode's current content revision",
             episode_id=str(episode_id),
             content_revision=fence,
+        )
+    # B1R2-2: the binding's season is the EPISODE's season — a binding that is
+    # internally consistent with another season (its approval, its pack, the
+    # matching episode number) must not serve that season's story here
+    if str(binding["season_id"]) != str(season_id):
+        raise Conflict(
+            "the binding belongs to a different season than the episode",
+            episode_id=str(episode_id),
         )
     row = tx.fetchone(
         "SELECT payload, content_sha256 FROM v3_story_documents "
@@ -106,13 +116,23 @@ def _read_v3(tx: Tx, episode_id: UUID, episode_number: int) -> EpisodeStoryView:
 
     # B1R2-2: the expected scope is DERIVED through the STORY LOCK approval —
     # §2.6 stores no planning_scope_id column; comparing the pack's scope with
-    # the binding's season_id alone would reject extension packs.
+    # the binding's season_id alone would reject extension packs. The referenced
+    # event must BE one: a STORY LOCK APPROVE is the only approval authority for
+    # the episode's story (a decided SEASON_CONCEPT approval or a STORY LOCK
+    # rejection is not).
     approval = tx.fetchone(
-        "SELECT entity_type, entity_id, extension_id FROM approval_events WHERE id = %s",
+        "SELECT gate_type, action, entity_type, entity_id, extension_id "
+        "FROM approval_events WHERE id = %s",
         (binding["story_lock_approval_event_id"],),
     )
     if approval is None or approval["entity_type"] != "season":
         raise Conflict("the binding's STORY LOCK approval is not a season decision")
+    if approval["gate_type"] != "STORY_LOCK" or approval["action"] != "APPROVE":
+        raise Conflict(
+            "the binding's approval is not a STORY LOCK approve",
+            gate_type=approval["gate_type"],
+            action=approval["action"],
+        )
     if str(approval["entity_id"]) != str(binding["season_id"]):
         raise Conflict("the binding's approval belongs to a different season")
     if approval["extension_id"] is not None:

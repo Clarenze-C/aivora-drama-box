@@ -86,6 +86,7 @@ from microdrama.contracts.season import Script, SeasonScope, ShotManifest
 from microdrama.contracts.v2 import validate_current_rights_grant
 from microdrama.core.events import append_event
 from microdrama.core.registry import CapabilityRegistry, RightsRegistry
+from microdrama.core.workflow import require_episode_workflow
 from microdrama.editing.captions import (
     SpeechObserver,
     spot_caption_track,
@@ -1655,6 +1656,11 @@ class VariantsService:
         release slot, platform post or exposure row is created either — candidates
         are review material; only an eligible-slot assignment (T020) publishes.
         """
+        # B1 §4 (B1R2-1): this tx-less entry reads legacy documents
+        # (_require_main_edl first) — the explicit workflow-check transaction
+        # opens before any of those reads, so a V3 episode refuses
+        # WORKFLOW_MISMATCH here, never a document-absence NotFound.
+        require_episode_workflow(self._db, episode_id)
         main_edl = self._require_main_edl(episode_id)
         episode = self._episode_row(episode_id)
         script = self.script(episode_id)

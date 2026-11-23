@@ -143,7 +143,9 @@ def test_a_non_null_target_is_refused_on_gates_that_define_none(gate: GateType) 
         _command(gate=gate, action=action)
 
 
-@pytest.mark.parametrize("action", [ApprovalAction.APPROVE, ApprovalAction.REVISE, ApprovalAction.REJECT])
+@pytest.mark.parametrize(
+    "action", [ApprovalAction.APPROVE, ApprovalAction.REVISE, ApprovalAction.REJECT]
+)
 def test_story_lock_actions_admit_only_a_null_target(
     action: ApprovalAction,
 ) -> None:
@@ -159,7 +161,9 @@ def test_season_concept_revise_and_reject_admit_only_a_null_target(
     action: ApprovalAction,
 ) -> None:
     with pytest.raises(ValidationError, match="(?s)target"):
-        _command(gate=GateType.SEASON_CONCEPT, action=action, target=_target(RevisionTargetKind.TIER))
+        _command(
+            gate=GateType.SEASON_CONCEPT, action=action, target=_target(RevisionTargetKind.TIER)
+        )
     _command(gate=GateType.SEASON_CONCEPT, action=action)
 
 

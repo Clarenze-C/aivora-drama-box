@@ -368,7 +368,7 @@
     "model": "V3DecisionCommand"
   },
   "examples/v3/valid/V3DecisionCommand__approve.json": {
-    "canonical_sha256": "db47d1543ca1b58d9f9de90a788e0d687e871c50083df0a7bfb6e7634b8d2793",
+    "canonical_sha256": "106e39584d0b0172b8f4cd263117e1f8dfc50e11ce9039908d4ca12684afd658",
     "expect": "valid",
     "model": "V3DecisionCommand"
   },

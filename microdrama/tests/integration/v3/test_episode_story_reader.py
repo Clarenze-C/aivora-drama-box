@@ -320,7 +320,11 @@ def test_v3_binding_of_a_foreign_season_refuses(db: Database) -> None:
             (other_season,),
         )
         foreign_approval = _story_lock_approval(
-            tx, other_season, actors["actor_owner_id"], actors["actor_session_id"]
+            tx,
+            other_season,
+            actors["actor_owner_id"],
+            actors["actor_session_id"],
+            decision_revision=1,
         )
         # the episode's own binding is replaced by one that is fully consistent
         # with the OTHER season (approval, pack, seal, number) but the episode
@@ -331,7 +335,13 @@ def test_v3_binding_of_a_foreign_season_refuses(db: Database) -> None:
             "pack_record_id, pack_version, pack_sha256, story_lock_approval_event_id, "
             "content_revision, story_lock_scope_revision) "
             "VALUES (%s, %s, 1, %s, 1, %s, %s, 1, 0)",
-            (episode_id, other_season, other_pack.record_id, other_pack.content_sha256, foreign_approval),
+            (
+                episode_id,
+                other_season,
+                other_pack.record_id,
+                other_pack.content_sha256,
+                foreign_approval,
+            ),
         )
         tx.execute(
             "UPDATE episode_tracks SET content_revision = 1 WHERE episode_id = %s",
@@ -358,8 +368,13 @@ def test_v3_approval_must_be_a_story_lock_approve(db: Database, gate: str, actio
             (season_id,),
         )
         not_authority = _story_lock_approval(
-            tx, season_id, actors["actor_owner_id"], actors["actor_session_id"],
-            decision_revision=1, gate=gate, action=action,
+            tx,
+            season_id,
+            actors["actor_owner_id"],
+            actors["actor_session_id"],
+            decision_revision=1,
+            gate=gate,
+            action=action,
         )
         tx.execute(
             "INSERT INTO v3_episode_story_bindings (episode_id, season_id, episode_number, "

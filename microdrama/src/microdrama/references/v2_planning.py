@@ -386,6 +386,17 @@ class V2ReferenceRepository:
         verify_v2_record_hash(record)
         require_workflow(tx, season_id=season_id, expected="v1")
         record_season = getattr(record, "season_id", None)
+        if record_season is None:
+            # episode-bound records (PromptManifest, SceneWardrobeAssignment,
+            # StateEvent — episode_id, no season_id) carry their ancestry through
+            # the episode row: resolve it and validate it against the named scope
+            # too, so a record of another season's episode (a V3 episode
+            # especially) cannot ride an unrelated V1 scope (B1R2-1)
+            record_episode = getattr(record, "episode_id", None)
+            if record_episode is not None:
+                record_season = tx.fetchval(
+                    "SELECT season_id FROM episodes WHERE id = %s", (record_episode,)
+                )
         if record_season is not None and UUID(str(record_season)) != season_id:
             raise SchemaInvalid(
                 "the record's season ancestry does not match the named scope",
