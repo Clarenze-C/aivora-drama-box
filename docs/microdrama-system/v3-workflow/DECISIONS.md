@@ -411,3 +411,66 @@ rulings together with every BLOCKING and SHOULD finding. No further Codex round 
   (`list-pod-billing`, per pod, hourly buckets), saved as a JSON evidence file, instead of a console capture. Pass it to
   `tools/t031_billing_verify.py --source CONSOLE --reason "RunPod billing API (MCP list-pod-billing), operator ruling
   23 Nov"`. Only the file's sha256 is stored.
+- **Run log (orchestrator, 23 Nov 01:00–01:25Z):**
+  - Migration `0026_t031_benchmark_experiments.sql` (additive: 10 `benchmark_*` tables) was applied to the canary
+    cluster on the operator's "apply the migration". Pre-migration dump: `/root/.secrets/drama-box/t031-run/canary-pre-0026.dump`.
+  - `prepare` and `seal` OK. Quote from the RunPod catalog read: $0.59/h → 590,400 µUSD/h, a 90-min window. Preflight
+    PASS. Authorization signed as a byte copy of the draft, sha256 `76e19abf…`.
+  - The first `execute` was refused at admission (`BUDGET_EXHAUSTED`, no pod). Cause: R5d `register` seeds the benchmark
+    account like the canary, with all 9,000,000 µUSD in `GPU_GENERATION` and 0 in `CPU_STORAGE_TRANSFER` and
+    `RECOVERY_HEADROOM`. The benchmark admission also reserves storage. Fix through `BudgetService.transfer`, audited
+    in `budget_transfers`: GPU → storage 2,000,000 and GPU → recovery 1,000,000. Card: R5d register must seed the
+    benchmark split.
+  - The screen phase started at 01:23Z (`SCREEN_RUNNING`, hold 2,895,440 µUSD).
+  - **Screen run 1 FAILED** (01:30:54Z, experiment `24ff8cbc…`). The pod booted (provision 186 s, cold start 458 s), then the
+    CLI's masked `OSError/ValueError` branch fired ("invalid or unavailable local input") before any sample was submitted.
+    Cleanup VERIFIED, RunPod lists no pods, GPU time 464.7 s (about $0.08). The hold of 2,895,440 µUSD settles at
+    provider finality. The experiment is terminal, so a re-run needs a fresh experiment id. Root cause + fix: ai-chain
+    `dramabox-t031-fix4` (`t031-benchmark/t031-fix4-build-brief.md`).
+
+### v3-m0m4 verify: load-flake waiver (operator, 23 Nov 06:15Z)
+
+The `dramabox-v3-m0m4` chain stopped at verify (06:06Z): `make check` had 4 integration reds in a 55-min run under load
+33–37: `llm_gateway/test_gateway_recovery.py::test_shim_killed_without_a_result_is_unknown_and_never_relaunched`,
+`pipeline/test_scheduler_driven_path.py::test_scheduler_and_workers_drive_release_with_only_the_two_gates`,
+`v3/test_scheduler_recovery.py::test_kill_around_the_canonical_effects_recovers_through_fire[after-intent-SWEEP_RUNNING]`
+and `[after-effect-SWEEP_DONE]`. The same cases pass in isolation at `c52c9e9` (5 passed, 179 s, load 38), and the
+builder's full `make check` passed 958 integration tests. **Ruling: waive (load flakes) and resume to review.** Verify is
+marked `load_waived` in the chain state. The post-fix AT-8 waiver is re-armed. Card: the load-sensitive tests.
+
+### T031 re-run prep (orchestrator, 23 Nov 15:35–15:55Z)
+
+- **fix4 accepted** (`be24056`, chain SHIP; 1 BLOCKING redaction finding fixed + checked). Root cause of screen run 1:
+  `register` seeded the benchmark episode as number 2 with no identity lock → `RenderRequest` IMP-01 `ValidationError`
+  in `_claim_sample` after the pod was ready. NEEDS RULING 1 (episode renumber UPDATE) → **applied** under the
+  operator's "approved and go": `episodes b1e8e37b…` 2 → 1 (guarded single-row txn; season had no episode 1). NEEDS
+  RULING 2 (debug log redacts only secret shapes) → accepted as stated. Card candidates: AT-3 bypasses composed
+  admission; IMP-01 pre-pod check; 300 s pytest timeout under load.
+- Paid run code = the fix4 worktree (`.scratch/t031-fix4`, migrations head 0026 = paid DB), not the main checkout
+  (`c52c9e9` carries v3 migrations). Env: `.scratch/orchestrator-scripts/t031-env-fix4.sh`.
+- Old pod `64gt4hb1sdjnoz` billing via MCP list-pod-billing: 01:00–02:00Z bucket, total $0.0765027 (GPU 0.0753453,
+  disk 0.0011574); evidence `$RUN/billing-screen-64gt4hb1sdjnoz.json`. `sweep` on the old experiment ingested nothing
+  (no `runpod_billing_buckets` row for the pod); finality left until preflight names it as a blocker.
+- `register` replayed. New experiment `cbbc3794-c779-425c-99a1-4484fcb5edb9`, documents in `$RUN/exp2/`. **`prepare`
+  aliased it to the FAILED experiment:** the repository dedupes on `(episode, plan hash without experiment_id)` and
+  `author` hardcodes `experiment_nonce`. Nothing was written. Flash build `t031-nonce` adds `author --experiment-nonce`.
+- **Nonce fix** `810895d` (Flash, 23/23 targeted tests, re-run by the orchestrator). Re-authored with
+  `--experiment-nonce t031-benchmark-2026-11-rerun2`: `prepare` → PREPARED, `seal` OK, `verify` PASS (ready, no reasons).
+  A40 SECURE stock NONE at 15:51Z, so the screen driver `t031-screen2` waits on a read-only RunPod GraphQL stock check,
+  then quotes, verifies, signs by byte copy (draft sha `668a98e5…`) and executes. Stock Low at 15:53Z, $0.59/h → 590400.
+- **Execute 1 refused at admission** (15:53Z, no pod): `BUDGET_EXHAUSTED` because the FAILED experiment 24ff8cbc still
+  reserves all 2,000,000 storage + 895,440 GPU until provider finality (its sweep ingested no billing). Remedy:
+  `BudgetService.transfer` GPU → CPU_STORAGE_TRANSFER 2,000,000 (audited row in `budget_transfers`; account total
+  unchanged at 9,000,000; reverse after 24ff8cbc finalizes). Execute 2 started 15:55Z.
+- **Screen run 2 FAILED** (15:55–15:59Z, experiment `cbbc3794…`): the pod booted (gpu_ms 283,600, about $0.05), then
+  `NOT_FOUND: preset is not mapped to a workflow template (T014 registry)` (`comfy_jobs.py:508`). Cleanup VERIFIED,
+  RunPod lists no pods. Second data defect found only after a paid boot, because the offline suites seed their own
+  fixtures, not register's rows. **Ruling (orchestrator): no more paid boots until a rehearsal passes.** Chain
+  `dramabox-t031-fix5` (L, base `810895d`): P1 T014 mapping, P2 pre-pod claim check, P3 `tools/t031_rehearse.py` (a
+  copy of the paid DB → the composed path with fake providers to SCREEN_REVIEW), P4 billing finality for FAILED pods.
+  Two holds of 2,895,440 each are open until P4.
+- **B1 fix round resized L → M (operator, 23 Nov 17:20Z):** "GLM is at 29%, do not waste its quota because of the
+  ai-chain/route rule. Adjust if needed." Admission booked an L job at 49% of the window (35 Mtok × 1.4 %/Mtok) and
+  refused at a projected 99.9%. An M job (16.8%) was admitted at a projected 68.6%. `chains/b1.toml` now has `size = "M"`. The
+  waiting runner was stopped (state non-terminal) and resumed in unit `b1-resume`, and the fix step started 17:23Z.
+  Calibration note: fix5 had used about 60 Mtok while the meter read 25–29%. That is about 0.5 %/Mtok against 1.4 configured, one data point.

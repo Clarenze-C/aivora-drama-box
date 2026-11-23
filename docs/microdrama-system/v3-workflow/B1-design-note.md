@@ -103,7 +103,12 @@ and on **all columns except `current`** for the document table (§2.2, B1-1) —
 catalog tests (`X/integration/persistence/test_schema_catalog.py:22-37`, `relkind='r'` only) then
 cover every new table automatically. `EXPECTED_TABLES`
 (`X/integration/persistence/test_migrations.py:32`) grows by the four names; the fresh-create tail
-assertions extend to B1's last applied number.
+assertions extend to B1's last applied number. **(Build pin, P1)** each migration file carries its
+own 0031-style DO loop over that file's tables (trigger names
+`<table>_no_truncate` / `<table>_integer_numbers`), not one shared loop — keeps the four files
+independent; every to-head assertion in `X/integration/persistence/test_migrations.py` (12 sites),
+`test_season_owner_migration.py` (1) and `test_t045_finality_migration.py` (2) gains
+`"0080".."0083"`, and test_a6c's checksum-exclusion tuple gains the same four (the T045 lesson).
 
 ## 2. Records: identity, vocabulary, DDL
 
@@ -132,7 +137,7 @@ short slug below. Regeneration advances `version` and keeps the ID (the V2 conve
 | `character` | `character:<scope>:<character_key>` | `CharacterProfile` (standalone records for **promoted** profiles, phase-B §4.2; embedded copies inside the bible are not separate rows) |
 | `episode` | `episode:<scope>:<n>` | `EpisodePackV3` |
 | `continuity` | `continuity:<scope>:<n>` | `ContinuityStateV3` |
-| `critic` | `critic:<scope>:<n>` / `critic:<scope>:season` | `CriticReportV3` |
+| `critic` | `critic:<scope>:<n>` / `critic:<scope>:season` | `CriticReportV3` — `findings` may be **empty** (b1 fix round, 23 Nov: a clean episode/season round seals without fabricating a finding; a CRITICAL blocks a STORY LOCK Approve — phase-B §5.5 — but zero findings is the passing case) |
 | `demands` | `demands:<scope>` | `SeasonDemandListV3` |
 | `seam` | `seam:<scope>` | `ExtensionSeamV3` |
 | `story-lock` | `story-lock:<scope>:<content_revision>` | `StoryLockBindingV3` |
@@ -215,7 +220,10 @@ Differences from the V2 mirror, each pinned: (a) slugs instead of class names (�
 (`:70` is dropped) — it runs only on the caller's transaction under the held scope-track lock, and its
 rows are guarded by the owning season's L27 row (LOCK-ORDER v1.4.1 §3). `save_bundle(records)` appends
 a group atomically on the **caller's** transaction, refusing duplicate
-`(type, id, version)`, verifying each record's canonical hash before write (`verify_v2_record_hash`
+`(type, id, version)` **strictly — an identical replay is a Conflict too (build pin, P3:
+idempotent replays return their stored command/job response before reaching the store, so
+nothing legitimate re-appends; V2's identical-replay tolerance is not carried over)**,
+verifying each record's canonical hash before write (`verify_v2_record_hash`
 discipline, `S/contracts/v2.py:87`), enforcing **consecutive versions** (the new version must be
 exactly `current.version + 1`, or `1` for a new record — checked under the caller's held scope-track
 lock, §8), and flipping the predecessor's `current` flag in the same transaction; `read(type, id,
@@ -283,6 +291,25 @@ B-T2: **no B1 model or example appears under V1/V2** — the v1/v2 schema sets, 
 manifests are disjoint from `v3_story`'s, and the test asserts the disjointness — and V1/V2 generated
 bytes are asserted byte-identical to the accepted A-phase baseline (A1's frozen-baseline test
 extended to the B1 diff — drift fails the build).
+**(Build pins, P2)** (a) "with their own manifest" is implemented as a distinct generation dir
+`v3_story` — `schemas/v3_story/` + `examples/v3_story/` + its own `manifest.json`, `validate()`'s
+manifest list and the render loop's version dirs both gain it — because the render loop writes one
+manifest per directory, so a shared `examples/v3` tree cannot carry a separate manifest; the
+disjointness oracle (nothing under v1/v2) is unaffected. (b) The no-drift oracle's artifact half is
+byte-identity **across the B1 diff** (`git diff --exit-code <B1 base> -- contracts/schemas/{v1,v2,v3}
+contracts/examples/{v1,v2,v3} …` is empty), not against `9757d42` — T031 R5's
+`PodCreateRequest.provision_models`/`ProviderOperationResult.sampler_ms` regen landed between the
+Phase A baseline and B1 (operator-approved, `2e42540`/`c02e918`); the `9757d42` byte-identity command
+covers exactly the three contract modules, as OB-10/B-T1 word it. `build.main(["--check"])` proves
+committed == regenerated, so the empty B1 diff over the trees proves the regenerated artifacts are
+byte-identical. (c) The envelope base carries `planning_scope_id` (the payload twin of the M/0080
+column) so the store writes the column straight from the record. (d) `StoryTimeV3` carries the V2
+`StoryTime` content fields + validators without the V2 document envelope (an embedded scene time is
+content, not a second sealed document); `SecretEntry`/`PayoffDebt`/`SeasonEscalation`/`CriticalTerm`
+are imported unchanged. (e) The bible's embedded characters/extras and the standalone
+promoted-profile records share `CharacterProfileFields` (embedded copies are not rows, §2.1);
+`ContinuityStateFields` likewise factors the continuity content for the bible's `initial_continuity`
+seed (which carries no source-pack pins — no pack produced it).
 
 ### 2.4 Migration B-2 — the generation-round identity store (PB-2)
 
@@ -487,9 +514,21 @@ historical V2 packs are the legacy partition under `v1` seasons, so the reader n
   (B1R2-2 — §2.6 stores no `planning_scope_id` column, so the expected scope is derived through the
   approval, never read off the binding; comparing the pack's `planning_scope_id` with the binding's
   `season_id` alone would reject extension packs). Verify approval/episode/extension ancestry and
-  range, binding season and episode number, then compare the pack's scope and number. Any mismatch
+  range, binding season and episode number, then compare the pack's scope and number. The approval
+  event must **be** STORY LOCK authority — `gate_type = 'STORY_LOCK'` **and** `action = 'APPROVE'`
+  (b1 fix round, 23 Nov: entity/ancestry checks alone admitted a decided `SEASON_CONCEPT` approval
+  or a `STORY_LOCK` rejection as authority), and the binding's `season_id` must equal the
+  **episode's** `season_id` (the same fix round: a binding internally consistent with another
+  season must not serve that season's story at a matching episode number). Any mismatch
   fails without fallback. A missing binding or episode row is `NotFound`; a hash or scope mismatch
   is `Conflict` (the store discipline). B-T2 tests both season and extension bindings.
+  **(Build pins, P5)** the binding's `pack_sha256` is the pack record's **seal** (`content_sha256`,
+  the RecordRef identity StoryLockBindingV3's members and the PB-9 pins use) — the document column
+  keeps the whole-record canonical hash, and the reader verifies BOTH (column vs recomputed, seal vs
+  binding). On the `v1` arm, more than one current V2 pack claiming the episode is a `Conflict`
+  (ambiguity corrupts the selection; never silently treated as absent), and the V1 pair reads
+  `episodes.plan` plus the script at `episodes.current_script_id` (script absent until scripted;
+  plan absent → `NotFound`).
 - **`v1`:** explicitly select a **qualifying V2 pack when one exists** (the episode's current
   `EpisodePack` document in `v2_contract_documents`, validated under schema `2.0`; V2 pack reads
   reuse `read_v1_manifest` (`S/contracts/v2.py:1041`) where it applies), **otherwise** the V1
@@ -520,7 +559,7 @@ All callables verified present @ `a34a9ff`:
 | D: `S/qa/continuity_sources.py` | new module guard at `V2RecordContinuityExpectations.continuity_expectations` (`:112`) — the entry that opens the module's transaction; the guard runs **inside that entry transaction, before legacy-document reads or early returns** (B1R2-1: the manifest-state early return at `:127` fires before either v0.2 helper site, so guarding only `_verified_doc` (`:38`) / `_current_script` (`:76`) left those paths uncovered). The readers stay behind the guarded entry | B1 module guard |
 | E: `S/editing/service.py` (`_claim` `:638`, `_persist` `:994`, `rebuild_caption_outputs` `:226` — A1 §7 inventory) | **existing A1 refusal guards** — B1 adds nothing | existing |
 | E: `S/editing/edl.py` (`build_edl`, `:102`) | `build_edl` is pure over loaded sources (no transaction) — guarded at its transaction-bearing caller `S/editing/service.py assemble_episode` (calls `build_edl` at `:605`): new module guard at `assemble_episode` entry; the builder stays behind it | B1 module guard (service entry) |
-| E: `S/editing/captions.py` (`spot_caption_track`, `:49`) | `spot_caption_track` is pure (no transaction) — guarded at its transaction-bearing caller `S/editing/service.py _execute` (calls it at `:791`): new module guard at `_execute` entry; the variants path `S/editing/variants_service.py _export_hooks` (calls it at `:1845`) is enumerated in the shared fixture's dispatch section with the same refusal | B1 module guard (service entry) |
+| E: `S/editing/captions.py` (`spot_caption_track`, `:49`) | `spot_caption_track` is pure (no transaction) — guarded at its transaction-bearing caller `S/editing/service.py _execute` (calls it at `:791`): new module guard at `_execute` entry; the variants path `S/editing/variants_service.py _export_hooks` (calls it at `:1845`) reaches the spotter only through the public hooks entry, which takes its **own** module guard (b1 fix round, 23 Nov: `generate_hook_candidates` called `_export_hooks` directly with no guard — a V3 episode died `NotFound` at `_require_main_edl` instead of `WORKFLOW_MISMATCH`; the guard opens the workflow-check transaction before that first legacy read) | B1 module guard (service entry) |
 | F: `S/review/packages.py` (`store_release_package`, `:216`) | **existing A1 refusal guard** (A1 §7 boundary table) | existing |
 | F: `S/review/intake.py` progress views | **existing A1 refusal guards** (`_status`/`_phase`/`_workbench`, A1 §7 inventory) | existing |
 | F: `S/community/grounding.py` (`load_facts`, `:179`) | new module guard at `load_facts` — takes `tx` (the transaction entry); `validate_claims` is pure over its facts and stays behind the boundary | B1 module guard |
@@ -532,6 +571,20 @@ New module guards follow A1 §7's shape: refusal after owner access, **before** 
 package interpretation — `WORKFLOW_MISMATCH` (409), never a filtered-away NotFound. B migrates no
 consumer (phase-B §2.3): the guards make the listed D/E/F entries refuse V3 rows until each owning
 phase moves them to the V3 reader.
+
+**(Build pins, P6)** The tx-less entries (`route_shot`, the editing/qa service entries) share one
+helper `require_episode_workflow(db, episode_id, expected="v1")`, added to A1's
+`S/core/workflow.py` beside `require_workflow` — it opens a `readonly=True` transaction (a plain
+read, no locks — §8's read row) and calls `require_workflow` inside. The generic persistence
+entries take the named scope as a **keyword-only** parameter: `persist_document(tx, record, *,
+season_id)` and `persist_companion_records(records, *, season_id)`; the ancestry check compares
+the record's own `season_id` field against the scope when the model carries one (`EpisodePack`,
+`WardrobeBible`, `StyleBible` …), **resolves an episode-bound record's ancestry through its
+`episode_id → episodes.season_id`** (b1 fix round, 23 Nov: `PromptManifest`/
+`SceneWardrobeAssignment`/`StateEvent` carry an episode id and no season id — an unresolved or
+mismatching ancestry refuses, so a V3 episode's record cannot ride an unrelated V1 scope;
+`ShotReferenceBinding`/`PropSheet`/`LocationLayout` carry neither —
+scope-check only), and callers inside `src/` name the scope by the episode's own season row.
 
 **Shared fixture (B-T2):** the guard inventory lives in one imported module —
 `X/integration/v3/guard_inventory.py` holds **two enumerations** (B1-3): the entry-point table (A1's
@@ -567,6 +620,22 @@ note targets ride D2 (validated against the activation's binding units, A1 §5);
 idiom rides A1's
 `replaces_job_id` validation — one `logical_work_id` per replacement link (A1 §2.4) — so the round
 number scopes the **semantic key**, never the logical work ID (§6).
+
+**(Build pins, P7 — corrected in the b1 fix round, 23 Nov)** D2's requirement sits on the
+**command model**: the LOCK Approve is the **`SEASON_CONCEPT`** gate (phase-B §3.3 — the fix
+round's BLOCKING finding; the earlier "STORY LOCK + APPROVE" pin here misread §3.3's title), so
+SEASON_CONCEPT + APPROVE refuses a missing or non-PROPOSAL target; every other gate/action
+combination refuses a non-null one — **including STORY_LOCK + APPROVE**, whose Approve defines
+no decision target (phase-B §5.3; its Revise targets ride notes) (the exact validator branches
+in `S/contracts/v3.py::_decision_rules`). The B2 Approve callback adds round-membership against
+the bound round's slots — not B1's. Consequences pinned: the `V3DecisionCommand__approve`
+example is a SEASON_CONCEPT Approve carrying a stable synthetic proposal target; the offline
+pilot's STORY LOCK Approve carries **no** target; the HTML decision form
+(`S/review/v3_api.py::decide_form`) keeps its `target_kind`/`target_id` form fields so both
+surfaces still build every gate×action (A1V-6); test helpers that build a SEASON_CONCEPT
+Approve (e.g. `test_commands.py`'s fence row) add a **stable** synthetic target (same-key
+replays must build byte-identical content). The regenerated `schemas/v3`+`examples/v3` surface
+is exactly the 10-file allowlist the extended generated-contracts test asserts.
 
 ## 6. Jobs: the five `story_v3.*` registrations (C-M20)
 
@@ -622,6 +691,24 @@ applies only to B1-registry types; **legacy unknown-handler behaviour is preserv
 — a V1 job with no handler still fails `NO_HANDLER`. B-T2 asserts: (a) an unavailable head candidate
 followed by runnable work — the runnable job claims; (b) the skipped job's attempts and events are
 unchanged; (c) after the handler is installed, the job claims. (See OQ-2.)
+
+**(Build pins, P8)** The five step inputs live in `S/contracts/v3_story.py` (beside the records —
+`contracts/jobs.py` imports them for `JOB_SPECS`; no import cycle; like A1/A3's job-input shapes
+they are **not** generated-contract schemas): a shared `_StoryV3StepFields` base carries
+`round`/`generation_round`/`intake_ref: RecordRef` beside the `V3ScopedStepInput` fence base.
+`SeasonCriticStepInput` carries `repair_origin: Literal["automatic", "human-revise"] | None` (None =
+the initial pass, PB-4) and `authorized_episode_numbers: tuple[int, ...] = ()` (distinct, each
+1–8999, OF-3). The work-identity formulas are functions in the same module —
+`story_v3_logical_work_id(kind, scope, *, n, character_key)` and
+`story_v3_semantic_key(job_type, scope, *, round, generation_round, n, lock_authority,
+bible_version, character_key)`; the key string format is pinned by the tests as
+`<job_type>:<scope>[:<character_key> | :<n>:<proposal_sha256>:<approval_event_id>:b<bible_version>]:r<round>:g<generation_round>`.
+`claim`'s parameter is `handler_job_types: frozenset[str] | None = None` (None = nothing filtered,
+the legacy path byte-identical); the exclusion sits in the candidate SELECT's WHERE clause —
+`AND (job_type NOT LIKE 'story_v3.%' OR track IS NULL OR job_type = ANY(%s))` — ahead of the
+`FOR UPDATE SKIP LOCKED` row lock. `WorkerRuntime.__init__` freezes
+`frozenset(deployment.handlers)` once and passes it on every `run_cycle` claim (the
+"built once per worker at startup" side).
 
 ## 7. The command rows (phase-B §9; A1 §6 format)
 

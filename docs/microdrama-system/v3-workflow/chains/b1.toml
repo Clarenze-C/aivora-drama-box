@@ -14,7 +14,7 @@ build_brief = "/root/AIVORA/drama-box/docs/microdrama-system/v3-workflow/b1-buil
 out_dir = "/root/AIVORA/drama-box/docs/microdrama-system/v3-workflow/chains/b1"
 scope = ["^microdrama/.*"]
 safety_path = true
-size = "L"
+size = "M"  # operator 23 Nov 17:20Z: "GLM is at 29%, do not waste its quota because of the ai-chain/route rule" -> fix round sized M (was L)
 build_effort = "xhigh"
 fix_effort = "xhigh"
 # Same as a6c: full tests/unit in verify takes ~an hour under load; the pilots and

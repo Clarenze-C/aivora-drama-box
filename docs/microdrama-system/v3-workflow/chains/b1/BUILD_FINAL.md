@@ -1,0 +1,11 @@
+**B1: ALL PACKAGES DONE** — report at `/root/AIVORA/drama-box/docs/microdrama-system/v3-workflow/b1-build-REPORT.md` (top marker set, clause→test map complete, base `c52c9e9`, migration tail re-audit 0080–0083 free, no LOCK-ORDER proposals, no NEEDS-RULING items).
+
+- **P1** `eaedfc5`/`099d761` — migrations B-1..B-4 (0080–0083) with §1 guards, catalog + L27 tracer rows, and the populated V1+V2 upgrade (records still validate, hashes byte-identical, nothing rewritten) + direct-SQL DDL immutability cases.
+- **P2** `e01be75`/`f500003` — `contracts/v3_story.py` (ten record models, `V3ProductionLimits` incl. ≥9000 refusal), the `v3_story` contract bump; V1/V2 modules byte-identical to `9757d42`.
+- **P3** `332b039`/`a3165bc` — `StoryV3Store` (no advisory lock, no document-row FOR UPDATE, consecutive versions, hash re-verified on read) + the generation-round store (lazy create, race-free advance).
+- **P4** `2f0a722` — the prompt registry mechanics: canonical encoding, calculated hash, byte-compare refusal, version-pinned re-verifying `resolve_prompt`; no prompt texts.
+- **P5** `7b813ce`/`e425dd8` — `read_episode_story`: `v3` via the current-`content_revision` binding (season **and** extension scopes), `v1` prefers a qualifying V2 pack, corrupt selected record → `Conflict`, never fallback.
+- **P6** `7981ec6`/`af00702` — the eleven `WORKFLOW_MISMATCH` module guards at note §4's pinned sites + the shared `guard_inventory.py` (two enumerations); direct-call refusals proven red→green; `test_discriminator.py` unedited.
+- **P7** `6dcecd8`/`4ccfc28` — D2: five `RevisionTargetKind` wire values, `V3DecisionCommand.target` (required `{kind: PROPOSAL}` on STORY LOCK Approve, refused elsewhere), uuid5 derivations pinned, regenerated `schemas/v3` = exactly the 10-file D2 allowlist.
+- **P8** `68c7eb6`/`9cc9a8e`+`ed00f99` — the five `story_v3.*` registrations (PRODUCTION, `paid=False`) + work-identity formulas + the claim-boundary skip: unavailable types excluded before any row lock, skipped job untouched, V1 `NO_HANDLER` path unfiltered.
+- **P9** `098fcb3` — end-to-end: no-drift oracle empty on the final tree, `make lint` + `make contracts-check` green, one handler-coverage invariant adapted to the unshipped five; full sweep **4,640 tests green, 0 failures** (unit 3,454 · integration/pipeline 53 · integration/v3 628 · contract 505).

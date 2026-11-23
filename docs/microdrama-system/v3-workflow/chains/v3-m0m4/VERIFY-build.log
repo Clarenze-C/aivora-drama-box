@@ -1,0 +1,810 @@
+
+== verify verify 2026-11-23T03:55:20Z HEAD c52c9e9d9b
+
+$ head -3 /root/AIVORA/drama-box/docs/microdrama-system/v3-workflow/v3-m0m4-REPORT.md | grep -q 'V3 M0M4: DONE'
+[exit 0]
+
+$ cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH PYTEST_ADDOPTS='-p no:cacheprovider --basetemp=/tmp/claude-0/v3-m0m4-check-basetemp' make check
+.venv/bin/python -m microdrama.contracts.build --check
+contracts 2.19.0: 136 schemas, 108 valid and 174 invalid examples; OK
+.venv/bin/python -m ruff check src tests tools
+All checks passed!
+.venv/bin/python -m ruff format --check src tests tools
+729 files already formatted
+.venv/bin/python -m pytest tests/unit
+============================= test session starts ==============================
+platform linux -- Python 3.13.11, pytest-9.1.1, pluggy-1.7.0
+rootdir: /root/AIVORA/drama-box/.scratch/v3-m0m4/microdrama
+configfile: pyproject.toml
+plugins: timeout-2.4.0, anyio-4.15.1
+timeout: 300.0s
+timeout method: signal
+timeout func_only: False
+collected 3428 items
+
+tests/unit/analytics/test_analytics_cost.py ...........                  [  0%]
+tests/unit/analytics/test_analytics_definitions.py ........              [  0%]
+tests/unit/analytics/test_analytics_jobs.py .....                        [  0%]
+tests/unit/analytics/test_analytics_ledger.py ....                       [  0%]
+tests/unit/analytics/test_analytics_qualification.py ................... [  1%]
+.                                                                        [  1%]
+tests/unit/analytics/test_analytics_reports.py ......                    [  1%]
+tests/unit/analytics/test_analytics_snapshots.py .............           [  1%]
+tests/unit/api/test_app_shell.py ...........                             [  2%]
+tests/unit/api/test_composition.py ........                              [  2%]
+tests/unit/api/test_serve_entries.py .............                       [  2%]
+tests/unit/budget/test_billing_reconciliation.py .......                 [  3%]
+tests/unit/budget/test_budget_billing_reconciliation.py .......          [  3%]
+tests/unit/budget/test_budget_clock_and_checker.py .......               [  3%]
+tests/unit/budget/test_budget_concurrency.py .......                     [  3%]
+tests/unit/budget/test_budget_expiry_audit.py .................          [  4%]
+tests/unit/budget/test_budget_gpu_transfers.py ..........                [  4%]
+tests/unit/budget/test_budget_late_billing.py ......                     [  4%]
+tests/unit/budget/test_budget_policy.py ................................ [  5%]
+.....                                                                    [  5%]
+tests/unit/budget/test_budget_price_admission.py ....                    [  5%]
+tests/unit/budget/test_budget_price_bounds.py .......................... [  6%]
+.....                                                                    [  6%]
+tests/unit/budget/test_budget_release_inflight.py ......                 [  6%]
+tests/unit/budget/test_budget_research_reports.py ..........             [  7%]
+tests/unit/budget/test_budget_reserve.py ................                [  7%]
+tests/unit/budget/test_budget_settlement.py ..............               [  8%]
+tests/unit/budget/test_budget_shutdown_grant.py ......                   [  8%]
+tests/unit/budget/test_reservation_replay_hash.py .                      [  8%]
+tests/unit/budget/test_t045_allocation.py ........                       [  8%]
+tests/unit/budget/test_t045_finality.py ..................               [  9%]
+tests/unit/budget/test_t045_ingest_state.py ....                         [  9%]
+tests/unit/budget/test_t045_invoice_period.py ...............            [  9%]
+tests/unit/budget/test_t045_reservation_link.py ......                   [  9%]
+tests/unit/community/test_community_backpressure.py ....                 [  9%]
+tests/unit/community/test_community_budget_flood.py .....                [ 10%]
+tests/unit/community/test_community_classification.py ...........        [ 10%]
+tests/unit/community/test_community_dm_offline.py ........               [ 10%]
+tests/unit/community/test_community_grounding_replies.py ..............  [ 11%]
+tests/unit/community/test_community_ingest.py .....                      [ 11%]
+tests/unit/community/test_community_metadata.py ..........               [ 11%]
+tests/unit/community/test_community_moderation.py ......                 [ 11%]
+tests/unit/community/test_community_reply_flow.py ......                 [ 11%]
+tests/unit/contracts/test_v3_notification_events.py .................... [ 12%]
+                                                                         [ 12%]
+tests/unit/core/test_core_a0_defer.py ................                   [ 12%]
+tests/unit/core/test_core_a0_llm_transitions.py ....................     [ 13%]
+tests/unit/core/test_core_api.py ....................................... [ 14%]
+............................................                             [ 15%]
+tests/unit/core/test_core_approvals.py ..............                    [ 16%]
+tests/unit/core/test_core_at02_foundations.py .........                  [ 16%]
+tests/unit/core/test_core_auth.py ........................               [ 17%]
+tests/unit/core/test_core_idempotency.py ..........                      [ 17%]
+tests/unit/core/test_core_jobs.py ...................................... [ 18%]
+......................................                                   [ 19%]
+tests/unit/core/test_core_outbox.py ....................                 [ 20%]
+tests/unit/core/test_core_primitives.py .............                    [ 20%]
+tests/unit/core/test_core_provider_ops.py .............................. [ 21%]
+..................................                                       [ 22%]
+tests/unit/core/test_core_state_machine.py ............................. [ 23%]
+........................................................................ [ 25%]
+.....                                                                    [ 25%]
+tests/unit/editing/test_covers_derivation.py ......                      [ 25%]
+tests/unit/editing/test_creative_derivatives.py .........                [ 26%]
+tests/unit/editing/test_editing_captions.py .......                      [ 26%]
+tests/unit/editing/test_editing_edl.py ..........                        [ 26%]
+tests/unit/editing/test_editing_export.py ......                         [ 26%]
+tests/unit/editing/test_editing_ffmpeg_safety.py ......                  [ 26%]
+tests/unit/editing/test_editing_fonts.py .....                           [ 27%]
+tests/unit/editing/test_editing_invalidation.py ....                     [ 27%]
+tests/unit/editing/test_editing_service.py ..........                    [ 27%]
+tests/unit/editing/test_hooks_candidates.py .......                      [ 27%]
+tests/unit/editing/test_hooks_pure.py ...............                    [ 28%]
+tests/unit/editing/test_variants_export.py ........                      [ 28%]
+tests/unit/editing/test_variants_planning.py .............               [ 28%]
+tests/unit/llm/test_llm_cancellation.py .............                    [ 29%]
+tests/unit/llm/test_llm_gate.py ........                                 [ 29%]
+tests/unit/llm/test_llm_reconciler.py ....................               [ 29%]
+tests/unit/llm/test_llm_reconciler_race.py ..                            [ 30%]
+tests/unit/llm/test_llm_result_validation.py ........................... [ 30%]
+.........                                                                [ 31%]
+tests/unit/llm/test_llm_step_rows.py ................................... [ 32%]
+.........                                                                [ 32%]
+tests/unit/memberships/test_dm_at11_truthfulness.py .......              [ 32%]
+tests/unit/memberships/test_dm_delivery.py ......................        [ 33%]
+tests/unit/memberships/test_membership_catalog_transitions.py .......... [ 33%]
+.........                                                                [ 33%]
+tests/unit/memberships/test_membership_entitlements.py ................. [ 34%]
+....                                                                     [ 34%]
+tests/unit/pipeline/test_benchmark_authorization.py .................... [ 34%]
+......                                                                   [ 35%]
+tests/unit/pipeline/test_benchmark_world_composition.py ...              [ 35%]
+tests/unit/pipeline/test_live_world.py .....                             [ 35%]
+tests/unit/pipeline/test_packaging_summary.py ....                       [ 35%]
+tests/unit/pipeline/test_pipeline_world.py .....                         [ 35%]
+tests/unit/pipeline/test_repair_handler.py ....                          [ 35%]
+tests/unit/pipeline/test_runner_drain_failure.py ..                      [ 35%]
+tests/unit/pipeline/test_scheduling_registry.py ....                     [ 35%]
+tests/unit/pipeline/test_t031_r5a_flag.py .......                        [ 36%]
+tests/unit/pipeline/test_t031_r5c_seal.py ....                           [ 36%]
+tests/unit/pipeline/test_t031_r5d_prepare_run.py ................        [ 36%]
+tests/unit/pipeline/test_t031_r5e_results.py ...                         [ 36%]
+tests/unit/pipeline/test_t031_r5f_billing_verify.py .....                [ 36%]
+tests/unit/pipeline/test_t045_canary_db.py ...........                   [ 37%]
+tests/unit/pipeline/test_t045_canary_runner.py ......................... [ 37%]
+.....                                                                    [ 38%]
+tests/unit/pipeline/test_t045_live_world.py .......                      [ 38%]
+tests/unit/publishing/facebook/test_capability_snapshot.py ...........   [ 38%]
+tests/unit/publishing/facebook/test_facebook_adapter_matrix.py ......... [ 38%]
+.                                                                        [ 38%]
+tests/unit/publishing/facebook/test_routes_and_rules.py ................ [ 39%]
+.                                                                        [ 39%]
+tests/unit/publishing/facebook/test_service_lifecycle.py ..............  [ 39%]
+tests/unit/publishing/instagram/test_instagram_adapter_matrix.py ....... [ 40%]
+...                                                                      [ 40%]
+tests/unit/publishing/instagram/test_instagram_capabilities.py ......... [ 40%]
+.....                                                                    [ 40%]
+tests/unit/publishing/instagram/test_instagram_container_flow.py ....... [ 40%]
+..                                                                       [ 40%]
+tests/unit/publishing/instagram/test_instagram_routing_rules.py ........ [ 41%]
+.....                                                                    [ 41%]
+tests/unit/publishing/instagram/test_instagram_service.py .......        [ 41%]
+tests/unit/publishing/test_metadata_versions.py ........                 [ 41%]
+tests/unit/publishing/test_poll_verify.py ......                         [ 41%]
+tests/unit/publishing/test_publishing_lock_races.py ..                   [ 41%]
+tests/unit/publishing/test_qualification.py .......                      [ 42%]
+tests/unit/publishing/test_reconcile.py .....                            [ 42%]
+tests/unit/publishing/test_slots_schedule.py ............                [ 42%]
+tests/unit/publishing/test_submit_gates.py .............                 [ 42%]
+tests/unit/publishing/test_submit_results.py .......                     [ 43%]
+tests/unit/publishing/test_w09_discovery.py ..........                   [ 43%]
+tests/unit/publishing/tiktok/test_account_settings.py .....              [ 43%]
+tests/unit/publishing/tiktok/test_aigc.py .....                          [ 43%]
+tests/unit/publishing/tiktok/test_duration_ceiling.py ....               [ 43%]
+tests/unit/publishing/tiktok/test_factories_capabilities.py ..........   [ 44%]
+tests/unit/publishing/tiktok/test_inbox_route.py ...                     [ 44%]
+tests/unit/publishing/tiktok/test_service_flow.py ..........             [ 44%]
+tests/unit/publishing/tiktok/test_status_reconcile.py .......            [ 44%]
+tests/unit/publishing/tiktok/test_tiktok_adapter_matrix.py .........     [ 44%]
+tests/unit/publishing/youtube/test_youtube_adapter.py .................. [ 45%]
+.                                                                        [ 45%]
+tests/unit/publishing/youtube/test_youtube_capability.py ........        [ 45%]
+tests/unit/publishing/youtube/test_youtube_service.py ................   [ 46%]
+tests/unit/qa/test_comparison_budget.py .....                            [ 46%]
+tests/unit/qa/test_comparison_canon_anchors.py .........                 [ 46%]
+tests/unit/qa/test_comparison_script.py ............                     [ 46%]
+tests/unit/qa/test_comparison_unsampled.py ......                        [ 47%]
+tests/unit/qa/test_continuity.py ............................            [ 47%]
+tests/unit/qa/test_observation_budget.py .....                           [ 48%]
+tests/unit/qa/test_observation_freeze.py .......                         [ 48%]
+tests/unit/qa/test_observation_request_builder.py ........               [ 48%]
+tests/unit/qa/test_qa_audio.py ..........                                [ 48%]
+tests/unit/qa/test_qa_budget.py .....                                    [ 49%]
+tests/unit/qa/test_qa_captions.py .........                              [ 49%]
+tests/unit/qa/test_qa_continuity_service.py ...............              [ 49%]
+tests/unit/qa/test_qa_coverage.py .........                              [ 49%]
+tests/unit/qa/test_qa_service.py ...................                     [ 50%]
+tests/unit/qa/test_qa_technical.py ..........                            [ 50%]
+tests/unit/qa/test_qa_visual.py ....                                     [ 50%]
+tests/unit/qa/test_repairs_execute.py .....                              [ 51%]
+tests/unit/qa/test_repairs_limits.py .....                               [ 51%]
+tests/unit/qa/test_repairs_plan_feedback.py ......                       [ 51%]
+tests/unit/qa/test_repairs_plan_findings.py .....                        [ 51%]
+tests/unit/qa/test_repairs_rebuild.py ....                               [ 51%]
+tests/unit/references/test_lock_order_races.py ...                       [ 51%]
+tests/unit/references/test_references_budget.py .........                [ 52%]
+tests/unit/references/test_references_caching.py ......                  [ 52%]
+tests/unit/references/test_references_concurrency.py ..                  [ 52%]
+tests/unit/references/test_references_invalidation.py ......             [ 52%]
+tests/unit/references/test_references_lock_hook.py ..........            [ 52%]
+tests/unit/references/test_references_prepare.py ...........             [ 53%]
+tests/unit/references/test_references_render_gate.py .......             [ 53%]
+tests/unit/references/test_v2_binding.py ..                              [ 53%]
+tests/unit/references/test_v2_planning.py ............                   [ 53%]
+tests/unit/registry/test_at13_secrecy.py ........                        [ 53%]
+tests/unit/registry/test_capability_registry.py ........................ [ 54%]
+..........                                                               [ 54%]
+tests/unit/registry/test_credentials.py ................................ [ 55%]
+...........................                                              [ 56%]
+tests/unit/registry/test_policy_import.py .............................. [ 57%]
+............................                                             [ 58%]
+tests/unit/registry/test_preset_registry.py ..............               [ 58%]
+tests/unit/registry/test_provenance_gate.py ............................ [ 59%]
+....................................................                     [ 61%]
+tests/unit/registry/test_release_conditions.py ........................  [ 61%]
+tests/unit/registry/test_rights_registry.py ............................ [ 62%]
+.......                                                                  [ 62%]
+tests/unit/rendering/test_benchmark_experiments.py .............         [ 63%]
+tests/unit/rendering/test_canary_gateway.py ............................ [ 63%]
+.....                                                                    [ 64%]
+tests/unit/rendering/test_comfy_binding.py ........                      [ 64%]
+tests/unit/rendering/test_comfy_graph.py ..........                      [ 64%]
+tests/unit/rendering/test_comfy_recover.py .................             [ 65%]
+tests/unit/rendering/test_comfy_submit.py ...........                    [ 65%]
+tests/unit/rendering/test_comfy_transport.py .......................     [ 66%]
+tests/unit/rendering/test_diagnostics.py ..........                      [ 66%]
+tests/unit/rendering/test_lease_claim.py ...........                     [ 66%]
+tests/unit/rendering/test_lease_lifecycle.py ..............              [ 67%]
+tests/unit/rendering/test_lease_shutdown.py ............                 [ 67%]
+tests/unit/rendering/test_pika_h3_flex.py .......................        [ 68%]
+tests/unit/rendering/test_pika_image_recipe.py ...                       [ 68%]
+tests/unit/rendering/test_pods_filters.py .......................        [ 68%]
+tests/unit/rendering/test_presets_benchmark.py ........                  [ 69%]
+tests/unit/rendering/test_presets_catalog.py .........                   [ 69%]
+tests/unit/rendering/test_routing_dispatch.py .......                    [ 69%]
+tests/unit/rendering/test_routing_filter.py .......                      [ 69%]
+tests/unit/rendering/test_routing_rank.py .........                      [ 70%]
+tests/unit/rendering/test_routing_retry.py .........                     [ 70%]
+tests/unit/rendering/test_runpod_transport.py .......................... [ 71%]
+.................................                                        [ 72%]
+tests/unit/rendering/test_t031_h2b_hb13.py .                             [ 72%]
+tests/unit/rendering/test_t031_h2b_lf_luna.py .......                    [ 72%]
+tests/unit/rendering/test_t031_h2b_p1_modes.py ..........                [ 72%]
+tests/unit/rendering/test_t031_h2b_p2_gate.py ................           [ 73%]
+tests/unit/rendering/test_t031_h2b_p3_ambiguity.py ..................... [ 73%]
+........                                                                 [ 73%]
+tests/unit/rendering/test_t031_h2b_p4_resolution.py ............         [ 74%]
+tests/unit/rendering/test_t031_h2b_p5_terminal.py ...............        [ 74%]
+tests/unit/rendering/test_t031_hcf_f1_receipts.py .....                  [ 74%]
+tests/unit/rendering/test_t031_hcf_f2_locks.py .....                     [ 74%]
+tests/unit/rendering/test_t031_hcf_f3_finality.py ......                 [ 75%]
+tests/unit/rendering/test_t031_hcf_f4_r7_replay.py ......                [ 75%]
+tests/unit/rendering/test_t031_hcf_f5_cli_incidents.py ...               [ 75%]
+tests/unit/rendering/test_t031_hcf_r4_hd1_probe.py ....                  [ 75%]
+tests/unit/rendering/test_t031_r5a_start_sh.py .....                     [ 75%]
+tests/unit/rendering/test_t031_r5b_boot.py ........                      [ 75%]
+tests/unit/rendering/test_t031_r5b_staging.py ..                         [ 75%]
+tests/unit/rendering/test_t031_r5b_timings.py .....                      [ 76%]
+tests/unit/rendering/test_t031_r5c_live.py ..                            [ 76%]
+tests/unit/rendering/test_t031_r5v_boot_service.py .......               [ 76%]
+tests/unit/rendering/test_t045_billing_ingestion.py .................... [ 76%]
+.......                                                                  [ 77%]
+tests/unit/rendering/test_t045_finality_port.py .........                [ 77%]
+tests/unit/rendering/test_t045_quote_attestation.py .............        [ 77%]
+tests/unit/rendering/test_t045_storage_ownership.py .........            [ 78%]
+tests/unit/rendering/test_t045_timing.py .........                       [ 78%]
+tests/unit/rendering/test_v2_comfy_submit.py ..                          [ 78%]
+tests/unit/rendering/test_v2_keyframe_preflight.py ..................... [ 78%]
+..                                                                       [ 79%]
+tests/unit/rendering/test_v2_workflow_binding.py ...                     [ 79%]
+tests/unit/research/test_budget_binding.py ....                          [ 79%]
+tests/unit/research/test_citations_and_ledger.py ........                [ 79%]
+tests/unit/research/test_injection_resistance.py ...                     [ 79%]
+tests/unit/research/test_originality.py .......                          [ 79%]
+tests/unit/research/test_run_lifecycle.py ..........                     [ 80%]
+tests/unit/research/test_script_maker.py ......                          [ 80%]
+tests/unit/research/test_unknowns.py ..........                          [ 80%]
+tests/unit/review/test_feedback_memory.py ........                       [ 80%]
+tests/unit/review/test_gate1.py ..............                           [ 81%]
+tests/unit/review/test_gate2.py ........................................ [ 82%]
+...                                                                      [ 82%]
+tests/unit/review/test_gate2_concurrency.py ...                          [ 82%]
+tests/unit/review/test_gate2_metadata_ui.py ............................ [ 83%]
+.....                                                                    [ 83%]
+tests/unit/review/test_gate_conditions.py .............................. [ 84%]
+.............                                                            [ 84%]
+tests/unit/review/test_http.py ...................................       [ 85%]
+tests/unit/review/test_intake_ui.py .................                    [ 86%]
+tests/unit/review/test_material_change.py ...................            [ 86%]
+tests/unit/review/test_owner_scope.py ..................                 [ 87%]
+tests/unit/review/test_packages.py .............                         [ 87%]
+tests/unit/review/test_progress.py ..............                        [ 88%]
+tests/unit/review/test_ui.py .........................................   [ 89%]
+tests/unit/review/test_v3_tab_vector.py ................................ [ 90%]
+....................................                                     [ 91%]
+tests/unit/scaffold/test_config.py ...........                           [ 91%]
+tests/unit/story/test_canon_and_complexity.py .......                    [ 91%]
+tests/unit/story/test_compile_season.py ..........                       [ 92%]
+tests/unit/story/test_concurrency_and_claims.py ...                      [ 92%]
+tests/unit/story/test_critic_and_rewrite.py ........                     [ 92%]
+tests/unit/story/test_dialogue_prop_routing.py ...                       [ 92%]
+tests/unit/story/test_prompts.py ...                                     [ 92%]
+tests/unit/story/test_staging_simplification.py ...                      [ 92%]
+tests/unit/story/test_story_budget_binding.py ....                       [ 92%]
+tests/unit/story/test_story_research_attribution.py ...                  [ 92%]
+tests/unit/story/test_v2_story_packs.py .................                [ 93%]
+tests/unit/story/test_write_episode.py ..........                        [ 93%]
+tests/unit/test_lock_tracer.py ...........................               [ 94%]
+tests/unit/testing_harness/test_harness_comfy.py ...........             [ 94%]
+tests/unit/testing_harness/test_harness_common.py ...........            [ 95%]
+tests/unit/testing_harness/test_harness_community_membership.py ........ [ 95%]
+.........                                                                [ 95%]
+tests/unit/testing_harness/test_harness_generation.py ..........         [ 95%]
+tests/unit/testing_harness/test_harness_infra_replay.py ........         [ 96%]
+tests/unit/testing_harness/test_harness_media_review.py ................ [ 96%]
+.......                                                                  [ 96%]
+tests/unit/testing_harness/test_harness_network_guard.py ............... [ 97%]
+.......                                                                  [ 97%]
+tests/unit/testing_harness/test_harness_pods.py ..............           [ 97%]
+tests/unit/testing_harness/test_harness_publishing.py ..............     [ 98%]
+tests/unit/testing_harness/test_harness_sources_llm.py .............     [ 98%]
+tests/unit/workers/test_workers_at08_flood.py ....                       [ 98%]
+tests/unit/workers/test_workers_gpu_ownership.py ....                    [ 98%]
+tests/unit/workers/test_workers_janitor.py .....                         [ 99%]
+tests/unit/workers/test_workers_limiter.py ..........                    [ 99%]
+tests/unit/workers/test_workers_rate_gate.py .......                     [ 99%]
+tests/unit/workers/test_workers_runtime.py .........                     [ 99%]
+tests/unit/workers/test_workers_shared_quota.py .......                  [100%]
+
+=============================== warnings summary ===============================
+tests/unit/budget/test_t045_invoice_period.py::test_billed_zero_matches_an_empty_query_after_the_lag
+  /root/AIVORA/drama-box/.scratch/v3-m0m4/microdrama/.venv/lib/python3.13/site-packages/pydantic/main.py:520: UserWarning: Pydantic serializer warnings:
+    PydanticSerializationUnexpectedValue(Expected `enum` - serialized value may not be as expected [field_name='result_state', input_value='EMPTY', input_type=str])
+    return self.__pydantic_serializer__.to_python(
+
+tests/unit/editing/test_creative_derivatives.py::test_poster_asset_persists_lineage_replays_and_projects_into_gate2
+  /root/AIVORA/drama-box/.scratch/v3-m0m4/microdrama/.venv/lib/python3.13/site-packages/pydantic/main.py:520: UserWarning: Pydantic serializer warnings:
+    PydanticSerializationUnexpectedValue(Expected `ReleaseSlotPlan` - serialized value may not be as expected [field_name='release_scope', input_value={'slot': {'series_id': UU...'capability_version': 1}, input_type=dict])
+    PydanticSerializationUnexpectedValue(Expected `QASummary` - serialized value may not be as expected [field_name='qa', input_value={'blocking_finding_ids': ...ETIC: 'FAKE_SYNTHETIC'>}, input_type=dict])
+    return self.__pydantic_serializer__.to_python(
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+================ 3428 passed, 2 warnings in 4155.34s (1:09:15) =================
+.venv/bin/python -m pytest tests/contract
+============================= test session starts ==============================
+platform linux -- Python 3.13.11, pytest-9.1.1, pluggy-1.7.0
+rootdir: /root/AIVORA/drama-box/.scratch/v3-m0m4/microdrama
+configfile: pyproject.toml
+plugins: timeout-2.4.0, anyio-4.15.1
+timeout: 300.0s
+timeout method: signal
+timeout func_only: False
+collected 484 items
+
+tests/contract/analytics/test_analytics_contract.py ............         [  2%]
+tests/contract/budget/test_budget_api_contract.py .....                  [  3%]
+tests/contract/community/test_community_contract.py .............        [  6%]
+tests/contract/contracts/test_billing_contracts.py .....                 [  7%]
+tests/contract/contracts/test_conventions.py .....................       [ 11%]
+tests/contract/contracts/test_generated_contracts.py ........            [ 13%]
+tests/contract/contracts/test_hashing.py .........                       [ 15%]
+tests/contract/contracts/test_states_routes_jobs.py .............        [ 17%]
+tests/contract/contracts/test_v2_contracts.py .......................... [ 23%]
+................                                                         [ 26%]
+tests/contract/contracts/test_v3_budget_contracts.py ......              [ 27%]
+tests/contract/contracts/test_v3_gate_actions.py .....                   [ 28%]
+tests/contract/contracts/test_v3_runtime_contracts.py .....              [ 29%]
+tests/contract/core/test_core_boundaries.py ...............              [ 32%]
+tests/contract/core/test_core_public_surface.py ...........              [ 35%]
+tests/contract/core/test_core_routes_and_states.py ..................... [ 39%]
+..                                                                       [ 39%]
+tests/contract/editing/test_editing_contract.py .......                  [ 41%]
+tests/contract/editing/test_variants_contract.py ..........              [ 43%]
+tests/contract/fakes/test_fake_protocols.py ............................ [ 49%]
+...                                                                      [ 49%]
+tests/contract/fakes/test_fake_provenance.py ..........                  [ 51%]
+tests/contract/fakes/test_media_fixtures.py .................            [ 55%]
+tests/contract/memberships/test_membership_contract.py ..............    [ 58%]
+tests/contract/pipeline/test_scheduling_contract.py ..............       [ 61%]
+tests/contract/publishing/test_facebook_contract.py .............        [ 63%]
+tests/contract/publishing/test_instagram_contract.py .................   [ 67%]
+tests/contract/publishing/test_publishing_contract.py .............      [ 70%]
+tests/contract/publishing/test_tiktok_contract.py ...........            [ 72%]
+tests/contract/publishing/test_youtube_contract.py ...............       [ 75%]
+tests/contract/qa/test_observation_contract.py .....                     [ 76%]
+tests/contract/qa/test_qa_contract.py ........                           [ 78%]
+tests/contract/qa/test_repairs_contract.py .....                         [ 79%]
+tests/contract/references/test_references_contract.py .............      [ 81%]
+tests/contract/registry/test_registry_contract.py ..........             [ 83%]
+tests/contract/rendering/test_comfy_contract.py .....                    [ 84%]
+tests/contract/rendering/test_routing_contract.py ....                   [ 85%]
+tests/contract/research/test_research_contract.py .........              [ 87%]
+tests/contract/review/test_review_contract.py .............              [ 90%]
+tests/contract/scaffold/test_package_boundaries.py ..................    [ 94%]
+tests/contract/story/test_story_contract.py ........................     [ 98%]
+tests/contract/workers/test_workers_contract.py .....                    [100%]
+
+======================= 484 passed in 331.28s (0:05:31) ========================
+.venv/bin/python -m pytest tests/integration
+============================= test session starts ==============================
+platform linux -- Python 3.13.11, pytest-9.1.1, pluggy-1.7.0
+rootdir: /root/AIVORA/drama-box/.scratch/v3-m0m4/microdrama
+configfile: pyproject.toml
+plugins: timeout-2.4.0, anyio-4.15.1
+timeout: 300.0s
+timeout method: signal
+timeout func_only: False
+collected 958 items
+
+tests/integration/llm_gateway/test_gateway_api.py ...........            [  1%]
+tests/integration/llm_gateway/test_gateway_containment.py ...            [  1%]
+tests/integration/llm_gateway/test_gateway_interface.py ..........       [  2%]
+tests/integration/llm_gateway/test_gateway_isolation_latch.py ..         [  2%]
+tests/integration/llm_gateway/test_gateway_launch_argv.py .....          [  3%]
+tests/integration/llm_gateway/test_gateway_launch_evidence.py ........   [  4%]
+tests/integration/llm_gateway/test_gateway_ledger_safety.py .........    [  5%]
+tests/integration/llm_gateway/test_gateway_producer_admission.py ......  [  5%]
+tests/integration/llm_gateway/test_gateway_recovery.py ......F....       [  6%]
+tests/integration/llm_gateway/test_gateway_requalify_security.py ....... [  7%]
+..............                                                           [  8%]
+tests/integration/llm_gateway/test_gateway_socket_perms.py ..            [  9%]
+tests/integration/persistence/test_billing_repository.py .               [  9%]
+tests/integration/persistence/test_billing_schema.py .                   [  9%]
+tests/integration/persistence/test_constraints.py ...................... [ 11%]
+........................................................................ [ 19%]
+.....                                                                    [ 19%]
+tests/integration/persistence/test_ephemeral_pg_guard.py ....            [ 20%]
+tests/integration/persistence/test_migration_0027_llm.py .........       [ 21%]
+tests/integration/persistence/test_migrations.py ...................     [ 23%]
+tests/integration/persistence/test_object_store_and_assets.py .......... [ 24%]
+.....                                                                    [ 24%]
+tests/integration/persistence/test_schema_catalog.py ....                [ 25%]
+tests/integration/persistence/test_season_owner_migration.py ....        [ 25%]
+tests/integration/persistence/test_t045_finality_migration.py ........   [ 26%]
+tests/integration/pipeline/test_full_mock_path.py .                      [ 26%]
+tests/integration/pipeline/test_repair_media_chain.py ....               [ 26%]
+tests/integration/pipeline/test_scheduler_driven_path.py .+++++++++++++++++++++++++++++++++++ Timeout ++++++++++++++++++++++++++++++++++++
+~~~~~~~~~~~~~~~~~ Stack of pool-162-worker-2 (130450432624320) ~~~~~~~~~~~~~~~~~
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 1015, in _bootstrap
+    self._bootstrap_inner()
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 1044, in _bootstrap_inner
+    self.run()
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 995, in run
+    self._target(*self._args, **self._kwargs)
+  File "/root/AIVORA/drama-box/.scratch/v3-m0m4/microdrama/.venv/lib/python3.13/site-packages/psycopg_pool/pool.py", line 602, in worker
+    if isinstance((task := q.get()), StopWorker):
+  File "/root/AIVORA/drama-box/.scratch/v3-m0m4/microdrama/.venv/lib/python3.13/site-packages/psycopg_pool/_acompat.py", line 63, in get
+    return super().get(True, self._WAIT_INTERVAL)
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/queue.py", line 210, in get
+    self.not_empty.wait(remaining)
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 363, in wait
+    gotit = waiter.acquire(True, timeout)
+~~~~~~~~~~~~~~~~~ Stack of pool-162-worker-1 (130450410591936) ~~~~~~~~~~~~~~~~~
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 1015, in _bootstrap
+    self._bootstrap_inner()
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 1044, in _bootstrap_inner
+    self.run()
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 995, in run
+    self._target(*self._args, **self._kwargs)
+  File "/root/AIVORA/drama-box/.scratch/v3-m0m4/microdrama/.venv/lib/python3.13/site-packages/psycopg_pool/pool.py", line 602, in worker
+    if isinstance((task := q.get()), StopWorker):
+  File "/root/AIVORA/drama-box/.scratch/v3-m0m4/microdrama/.venv/lib/python3.13/site-packages/psycopg_pool/_acompat.py", line 63, in get
+    return super().get(True, self._WAIT_INTERVAL)
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/queue.py", line 210, in get
+    self.not_empty.wait(remaining)
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 363, in wait
+    gotit = waiter.acquire(True, timeout)
+~~~~~~~~~~~~~~~~~ Stack of pool-162-worker-0 (130450393806528) ~~~~~~~~~~~~~~~~~
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 1015, in _bootstrap
+    self._bootstrap_inner()
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 1044, in _bootstrap_inner
+    self.run()
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 995, in run
+    self._target(*self._args, **self._kwargs)
+  File "/root/AIVORA/drama-box/.scratch/v3-m0m4/microdrama/.venv/lib/python3.13/site-packages/psycopg_pool/pool.py", line 602, in worker
+    if isinstance((task := q.get()), StopWorker):
+  File "/root/AIVORA/drama-box/.scratch/v3-m0m4/microdrama/.venv/lib/python3.13/site-packages/psycopg_pool/_acompat.py", line 63, in get
+    return super().get(True, self._WAIT_INTERVAL)
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/queue.py", line 210, in get
+    self.not_empty.wait(remaining)
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 363, in wait
+    gotit = waiter.acquire(True, timeout)
+~~~~~~~~~~~~~~~~ Stack of pool-162-scheduler (130450385413824) ~~~~~~~~~~~~~~~~~
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 1015, in _bootstrap
+    self._bootstrap_inner()
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 1044, in _bootstrap_inner
+    self.run()
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 995, in run
+    self._target(*self._args, **self._kwargs)
+  File "/root/AIVORA/drama-box/.scratch/v3-m0m4/microdrama/.venv/lib/python3.13/site-packages/psycopg_pool/sched.py", line 96, in run
+    self._event.wait(delay)
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 660, in wait
+    signaled = self._cond.wait(timeout)
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 363, in wait
+    gotit = waiter.acquire(True, timeout)
++++++++++++++++++++++++++++++++++++ Timeout ++++++++++++++++++++++++++++++++++++
+F                                                                        [ 27%]
+tests/integration/pipeline/test_t045_canary_composed.py ................ [ 28%]
+............................                                             [ 31%]
+tests/integration/pipeline/test_t045_canary_db_durable.py ..             [ 31%]
+tests/integration/scaffold/test_isolated_services.py ...                 [ 32%]
+tests/integration/script_maker/test_composed_script_maker_path.py ..     [ 32%]
+tests/integration/script_maker/test_owner_intake_path.py ......          [ 32%]
+tests/integration/v3/test_a5_at7.py ..............                       [ 34%]
+tests/integration/v3/test_a6a_at13.py .........                          [ 35%]
+tests/integration/v3/test_amendments_apply.py .........                  [ 36%]
+tests/integration/v3/test_amendments_at12b.py .........                  [ 37%]
+tests/integration/v3/test_amendments_coordinator.py .......              [ 37%]
+tests/integration/v3/test_amendments_readers.py ..........               [ 39%]
+tests/integration/v3/test_budget_concurrency.py ....................     [ 41%]
+tests/integration/v3/test_budget_hierarchy.py ......................     [ 43%]
+tests/integration/v3/test_commands.py .................................. [ 46%]
+..                                                                       [ 47%]
+tests/integration/v3/test_cost_ledger.py ...............                 [ 48%]
+tests/integration/v3/test_decision.py ......................             [ 51%]
+tests/integration/v3/test_discriminator.py ............................. [ 54%]
+.............                                                            [ 55%]
+tests/integration/v3/test_fence.py ..................................... [ 59%]
+.........                                                                [ 60%]
+tests/integration/v3/test_gate_rules.py ......................           [ 62%]
+tests/integration/v3/test_handler_availability.py ......                 [ 63%]
+tests/integration/v3/test_lock_order.py ..............................   [ 66%]
+tests/integration/v3/test_notification_messages.py ..............        [ 67%]
+tests/integration/v3/test_notification_recovery.py .........             [ 68%]
+tests/integration/v3/test_notification_sender.py ..............          [ 70%]
+tests/integration/v3/test_outbox_fanout.py .........                     [ 71%]
+tests/integration/v3/test_paid_unit_recovery.py ......                   [ 71%]
+tests/integration/v3/test_production_composition.py .................... [ 73%]
+....................                                                     [ 75%]
+tests/integration/v3/test_runtime_lanes.py ...............               [ 77%]
+tests/integration/v3/test_scheduler_calendar.py ................         [ 79%]
+tests/integration/v3/test_scheduler_metrics.py ..............            [ 80%]
+tests/integration/v3/test_scheduler_recovery.py ............FF.........  [ 82%]
+tests/integration/v3/test_scheduler_singleton.py ............            [ 84%]
+tests/integration/v3/test_story_lock_attach.py .....                     [ 84%]
+tests/integration/v3/test_track_waits.py ..................              [ 86%]
+tests/integration/v3/test_ui_amendments.py .........                     [ 87%]
+tests/integration/v3/test_ui_costs.py ......                             [ 88%]
+tests/integration/v3/test_ui_progress_endpoint.py ............           [ 89%]
+tests/integration/v3/test_ui_recovery.py ..................              [ 91%]
+tests/integration/v3/test_ui_shell.py ...........                        [ 92%]
+tests/integration/v3/test_v3_pilot.py ..                                 [ 92%]
+tests/integration/validation/test_at01_budget_concurrency.py ....        [ 93%]
+tests/integration/validation/test_at02_approval_provenance.py ....       [ 93%]
+tests/integration/validation/test_at03_identity_lock.py ...              [ 93%]
+tests/integration/validation/test_at04_crash_recovery.py ....            [ 94%]
+tests/integration/validation/test_at05_at06_at07_media_qa.py ........... [ 95%]
+.                                                                        [ 95%]
+tests/integration/validation/test_at08_flood_isolation.py ...            [ 95%]
+tests/integration/validation/test_at09_publish_faults.py ......          [ 96%]
+tests/integration/validation/test_at10_at11_at12_hooks_membership_qualification.py . [ 96%]
+...                                                                      [ 96%]
+tests/integration/validation/test_at13_security_offline_wall.py ....     [ 97%]
+tests/integration/validation/test_t042b_continuity_qa.py ..............  [ 98%]
+tests/integration/validation/test_t044b_gate2_owner_metadata.py .        [ 98%]
+tests/integration/validation/test_t047_v2_composed_acceptance.py ....... [ 99%]
+....                                                                     [100%]
+
+=================================== FAILURES ===================================
+______ test_shim_killed_without_a_result_is_unknown_and_never_relaunched _______
+
+gateway_factory = <function gateway_factory.<locals>.start at 0x76a4dc6ecae0>
+
+    def test_shim_killed_without_a_result_is_unknown_and_never_relaunched(gateway_factory):
+        gateway = gateway_factory()
+        invocation_id = accept_invocation(gateway.client, scenario="hang")
+        wait_for_state(gateway.client, invocation_id, ("RUNNING",))
+        # the shim is in its hang loop (no result will ever appear)
+>       read_grandchild_pid(gateway.store, invocation_id)
+
+tests/integration/llm_gateway/test_gateway_recovery.py:171: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+store = PosixPath('/run/a0d-llm-gwtest-1506812/store')
+invocation_id = '9258fc92-5555-49b6-a7b5-5b148467b2be'
+
+    def read_grandchild_pid(store: Path, invocation_id: str) -> int:
+        wait_for_file(store / "invocations" / invocation_id / "grandchild.pid")
+>       return int((store / "invocations" / invocation_id / "grandchild.pid").read_text())
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       ValueError: invalid literal for int() with base 10: ''
+
+tests/integration/llm_gateway/gw_helpers.py:127: ValueError
+_______ test_scheduler_and_workers_drive_release_with_only_the_two_gates _______
+
+self = <microdrama.persistence.db.Database object at 0x76a4dbb37590>
+isolation = <IsolationLevel.READ_COMMITTED: 'READ COMMITTED'>, readonly = False
+
+    @contextmanager
+    def transaction(
+        self, *, isolation: IsolationLevel = IsolationLevel.READ_COMMITTED, readonly: bool = False
+    ) -> Iterator[Tx]:
+        """One DB transaction; commits on success, rolls back on any exception."""
+        with self._pool.connection() as conn:
+            try:
+                conn.execute(
+                    f"SET TRANSACTION ISOLATION LEVEL {isolation.value}"
+                    + (" READ ONLY" if readonly else "")
+                )
+>               yield Tx(conn)
+
+src/microdrama/persistence/db.py:199: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/lock_tracer.py:1083: in cm
+    yield TracingTx(tx.conn, trace)
+src/microdrama/core/jobs.py:867: in claim
+    row = tx.fetchone(
+tests/lock_tracer.py:1053: in fetchone
+    row = super().fetchone(sql, params)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src/microdrama/persistence/db.py:133: in fetchone
+    cur.execute(sql, params)
+.venv/lib/python3.13/site-packages/psycopg/cursor.py:113: in execute
+    self._conn.wait(
+.venv/lib/python3.13/site-packages/psycopg/connection.py:495: in wait
+    return waiting.wait(
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+>   ???
+E   Failed: Timeout (>300.0s) from pytest-timeout.
+
+psycopg_binary/_psycopg/waiting.pyx:236: Failed
+
+During handling of the above exception, another exception occurred:
+
+db = <microdrama.persistence.db.Database object at 0x76a4dbb37590>
+tmp_path = PosixPath('/tmp/claude-0/v3-m0m4-check-basetemp/test_scheduler_and_workers_dri0')
+offline_settings = Settings(execution_mode=<ExecutionMode.OFFLINE_MOCK: 'OFFLINE_MOCK'>, paid_requests_enabled=False, cloud_resources_ena...0.0, llm_gateway_socket='/run/dramabox-llm/gw.sock', llm_expected_policy_identity=None, scheduler_health_interval_s=60)
+
+    def test_scheduler_and_workers_drive_release_with_only_the_two_gates(
+        db: Database, tmp_path, offline_settings: Settings
+    ) -> None:
+        world = build_pipeline_world(offline_settings, db)
+        human = world.human_owner("scheduler-path-owner", "scheduler-not-a-real-password")
+        # The session is durable: rebuilt worlds re-authenticate the SAME token
+        # (SequentialIds restart with the process, so a fresh login would collide).
+        session_token = world.auth.login(
+            "scheduler-path-owner", "scheduler-not-a-real-password"
+        ).session_token
+    
+        # The operator's durable input: a proposed season with a research envelope,
+        # linked to its creator at creation (T044a owner scope).
+        owner_id = UUID(human.principal_id.removeprefix("owner:"))
+        with world.db.transaction() as tx:
+            season_id = seed_season(tx, state="PROPOSED", owner_id=owner_id)
+            world.budget.open_research_account(tx, season_id=season_id, envelope_micro_usd=2_000_000)
+    
+        handled_gates: set = set()
+        fire_errors: list[str] = []
+        fired = 0
+        for step in range(600):
+            # Rebuild the world every 40 steps — a process restart between stages.
+            # Only at boundaries with no in-flight provider operation (the offline
+            # fakes are in-memory; in-flight prompt state is the documented
+            # bootstrap limitation, not a scheduler regression).
+            if step and step % 40 == 0 and _inflight_renders(world) == 0:
+                now = world.fakes.clock.now()
+                # Rebuilt over the same durable state: registries are already
+                # seeded in the database, so the fresh process must not re-seed.
+                world = build_pipeline_world(
+                    offline_settings, db, clock=FakeClock(now), seed_registries=False
+                )
+                human = world.auth.authenticate_session(session_token)
+    
+            scheduler = TriggerScheduler(world, _catalog())
+            runtimes = [
+                world.runtime_for(deployment)
+                for deployment in lane_deployments(world, build_handlers(world)).values()
+            ]
+            now = world.fakes.clock.now()
+            fire_report = scheduler.fire(now=now)
+            fire_errors.extend(fire_report.errors)
+            for runtime in runtimes:
+>               runtime.run_cycle(now=now)
+
+tests/integration/pipeline/test_scheduler_driven_path.py:219: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+src/microdrama/workers/runtime.py:245: in run_cycle
+    job = self._jobs.claim(
+src/microdrama/core/jobs.py:853: in claim
+    with self._db.transaction() as tx:
+         ^^^^^^^^^^^^^^^^^^^^^^
+/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/contextlib.py:162: in __exit__
+    self.gen.throw(value)
+tests/lock_tracer.py:1080: in cm
+    with _ORIGINAL_TRANSACTION(self, isolation=isolation, readonly=readonly) as tx:
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/contextlib.py:162: in __exit__
+    self.gen.throw(value)
+src/microdrama/persistence/db.py:205: in transaction
+    conn.rollback()
+.venv/lib/python3.13/site-packages/psycopg/connection.py:314: in rollback
+    self.wait(self._rollback_gen())
+.venv/lib/python3.13/site-packages/psycopg/connection.py:495: in wait
+    return waiting.wait(
+psycopg_binary/_psycopg/waiting.pyx:227: in psycopg_binary._psycopg.wait_c
+    ???
+.venv/lib/python3.13/site-packages/psycopg/_connection_base.py:617: in _rollback_gen
+    yield from self._exec_command(b"ROLLBACK")
+.venv/lib/python3.13/site-packages/psycopg/_connection_base.py:474: in _exec_command
+    self.pgconn.send_query(command)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+>   ???
+E   psycopg.OperationalError: sending query failed: another command is already in progress
+
+psycopg_binary/pq/pgconn.pyx:310: OperationalError
+------------------------------ Captured log call -------------------------------
+WARNING  psycopg:connection.py:174 error ignored in rollback on <psycopg.Connection [ACTIVE] (host=127.0.0.1 port=51837 user=microdrama database=md_t_737472cd0198) at 0x76a4dc55f350>: sending query failed: another command is already in progress
+another command is already in progress
+WARNING  psycopg.pool:pool.py:814 closing returned connection: <psycopg.Connection [ACTIVE] (host=127.0.0.1 port=51837 user=microdrama database=md_t_737472cd0198) at 0x76a4dc55f350>
+WARNING  psycopg.pool:pool.py:730 discarding closed connection: <psycopg.Connection [BAD] at 0x76a4dc55f350>
+_ test_kill_around_the_canonical_effects_recovers_through_fire[after-intent-SWEEP_RUNNING] _
+
+db = <microdrama.persistence.db.Database object at 0x76a4dbb368d0>
+db_dsn = 'user=microdrama dbname=md_t_f4b836232f0f host=127.0.0.1 port=51837'
+tmp_path = PosixPath('/tmp/claude-0/v3-m0m4-check-basetemp/test_kill_around_the_canonical1')
+hold = 'after-intent', marker = 'SWEEP_RUNNING'
+
+    @pytest.mark.parametrize(
+        "hold,marker",
+        [
+            ("before-intent", "BEFORE_INTENT"),
+            ("after-intent", "SWEEP_RUNNING"),
+            ("after-effect", "SWEEP_DONE"),
+        ],
+    )
+    def test_kill_around_the_canonical_effects_recovers_through_fire(
+        db, db_dsn, tmp_path, hold, marker
+    ) -> None:
+        """N6-12: SIGKILL at each boundary — before the claim+intent commits, after
+        it (the sweep not started), after the first canonical effect (the clean
+        committed, the intent unfinished) — recovery re-enters through the scheduler
+        entry point (fire), within the same period and after rollover: the lease is
+        cleaned exactly once (one evidence event, deduplicated by the deterministic
+        id), the intent ends COMPLETED, no duplicate work."""
+    
+        episode_id = _v1_episode(db)
+        lease_id = _seed_expired_lease(db, episode_id)
+        proc = _spawn_kill_child(db_dsn, tmp_path / f"objects-{hold}", hold)
+        try:
+            _kill_at(proc, marker)
+        finally:
+            if proc.poll() is None:  # pragma: no cover - cleanup
+                proc.kill()
+                proc.wait(timeout=10)
+    
+        settings = Settings(
+            execution_mode=ExecutionMode.OFFLINE_MOCK, object_store_root=tmp_path / "objects-b"
+        )
+        world = build_pipeline_world(settings, db, clock=FakeClock(NOW + timedelta(minutes=30)))
+        scheduler = TriggerScheduler(world, default_catalog())
+    
+        # same-period recovery through the scheduler entry point
+        first = scheduler.fire(now=NOW + timedelta(minutes=30), only={"w12-gpu-janitor"})
+>       assert "w12-gpu-janitor" in first.fired
+E       AssertionError: assert 'w12-gpu-janitor' in []
+E        +  where [] = FireReport(fired=[], skipped=[], errors=[], enqueued_jobs=0, actions={'recovery': [{'effect': 'gpu_janitor_sweep', 'period': '2992354', 'completed': True}]}).fired
+
+tests/integration/v3/test_scheduler_recovery.py:814: AssertionError
+_ test_kill_around_the_canonical_effects_recovers_through_fire[after-effect-SWEEP_DONE] _
+
+db = <microdrama.persistence.db.Database object at 0x76a4d9b8c290>
+db_dsn = 'user=microdrama dbname=md_t_d56c3b4c545b host=127.0.0.1 port=51837'
+tmp_path = PosixPath('/tmp/claude-0/v3-m0m4-check-basetemp/test_kill_around_the_canonical2')
+hold = 'after-effect', marker = 'SWEEP_DONE'
+
+    @pytest.mark.parametrize(
+        "hold,marker",
+        [
+            ("before-intent", "BEFORE_INTENT"),
+            ("after-intent", "SWEEP_RUNNING"),
+            ("after-effect", "SWEEP_DONE"),
+        ],
+    )
+    def test_kill_around_the_canonical_effects_recovers_through_fire(
+        db, db_dsn, tmp_path, hold, marker
+    ) -> None:
+        """N6-12: SIGKILL at each boundary — before the claim+intent commits, after
+        it (the sweep not started), after the first canonical effect (the clean
+        committed, the intent unfinished) — recovery re-enters through the scheduler
+        entry point (fire), within the same period and after rollover: the lease is
+        cleaned exactly once (one evidence event, deduplicated by the deterministic
+        id), the intent ends COMPLETED, no duplicate work."""
+    
+        episode_id = _v1_episode(db)
+        lease_id = _seed_expired_lease(db, episode_id)
+        proc = _spawn_kill_child(db_dsn, tmp_path / f"objects-{hold}", hold)
+        try:
+            _kill_at(proc, marker)
+        finally:
+            if proc.poll() is None:  # pragma: no cover - cleanup
+                proc.kill()
+                proc.wait(timeout=10)
+    
+        settings = Settings(
+            execution_mode=ExecutionMode.OFFLINE_MOCK, object_store_root=tmp_path / "objects-b"
+        )
+        world = build_pipeline_world(settings, db, clock=FakeClock(NOW + timedelta(minutes=30)))
+        scheduler = TriggerScheduler(world, default_catalog())
+    
+        # same-period recovery through the scheduler entry point
+        first = scheduler.fire(now=NOW + timedelta(minutes=30), only={"w12-gpu-janitor"})
+>       assert "w12-gpu-janitor" in first.fired
+E       AssertionError: assert 'w12-gpu-janitor' in []
+E        +  where [] = FireReport(fired=[], skipped=[], errors=[], enqueued_jobs=0, actions={'recovery': [{'effect': 'gpu_janitor_sweep', 'period': '2992354', 'completed': True}]}).fired
+
+tests/integration/v3/test_scheduler_recovery.py:814: AssertionError
+=========================== short test summary info ============================
+FAILED tests/integration/llm_gateway/test_gateway_recovery.py::test_shim_killed_without_a_result_is_unknown_and_never_relaunched
+FAILED tests/integration/pipeline/test_scheduler_driven_path.py::test_scheduler_and_workers_drive_release_with_only_the_two_gates
+FAILED tests/integration/v3/test_scheduler_recovery.py::test_kill_around_the_canonical_effects_recovers_through_fire[after-intent-SWEEP_RUNNING]
+FAILED tests/integration/v3/test_scheduler_recovery.py::test_kill_around_the_canonical_effects_recovers_through_fire[after-effect-SWEEP_DONE]
+================== 4 failed, 954 passed in 3336.95s (0:55:36) ==================
+make: *** [Makefile:51: test-integration] Error 1
+[exit 2]
