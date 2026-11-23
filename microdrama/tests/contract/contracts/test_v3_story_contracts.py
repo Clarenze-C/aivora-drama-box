@@ -10,6 +10,8 @@ are refused.
 
 from __future__ import annotations
 
+import uuid
+
 import pytest
 from pydantic import ValidationError
 
@@ -29,6 +31,9 @@ from microdrama.contracts.v3_story import (
     BIBLE_FREE_TEXT_SECTIONS,
     STORY_V3_NS,
     V3_LIMITS,
+    RecapEntry,
+    RecapPlan,
+    RecordRef,
     v3_demand_id,
     v3_story_record_id,
     verify_v3_record_hash,
@@ -52,9 +57,7 @@ def test_story_v3_ns_is_the_script_maker_convention_and_one_derived_id_is_stable
     assert STORY_V3_NS == uuid5(NAMESPACE_URL, "https://microdrama.invalid/story/v3")
     scope = uuid.UUID("00000000-0000-5000-8000-000000000001")
     assert v3_story_record_id("intake", scope) == uuid5(STORY_V3_NS, f"intake:{scope}")
-    assert v3_story_record_id("episode", scope, "7") == uuid5(
-        STORY_V3_NS, f"episode:{scope}:7"
-    )
+    assert v3_story_record_id("episode", scope, "7") == uuid5(STORY_V3_NS, f"episode:{scope}:7")
     assert v3_demand_id(scope, "CHARACTER", "fon") == uuid5(
         STORY_V3_NS, f"demand:{scope}:CHARACTER:fon"
     )
@@ -106,11 +109,25 @@ def test_v3_pack_refuses_the_v2_duration_generation() -> None:
 
 
 def test_v3_pack_refuses_episode_numbers_in_the_extension_range() -> None:
+    pack = v3_episode_pack()
+    recap = RecapPlan(
+        recap_source=RecordRef(
+            record_id=pack.record_id, version=1, content_sha256=pack.content_sha256
+        ),
+        entries=[RecapEntry(beat_id="beat-2", line_ids=["line-3"])],
+        estimated_ms=5_000,
+    )
     with pytest.raises(ValidationError):
         _patched(v3_episode_pack, episode_number=9_000)  # OF-3: >= 9000 refused
     with pytest.raises(ValidationError):
         _patched(v3_episode_pack, episode_number=0)
-    assert _patched(v3_episode_pack, episode_number=8_999).episode_number == 8_999
+    at_boundary = _patched(
+        v3_episode_pack,
+        episode_number=8_999,
+        recap_plan=recap,
+        estimated_runtime_ms=119_000,  # + the recap's 5 s
+    )
+    assert at_boundary.episode_number == 8_999
 
 
 def test_v3_pack_refuses_out_of_enum_emotion() -> None:
@@ -127,7 +144,9 @@ def test_v3_pack_speaker_limits() -> None:
     base_lines = [line.model_dump(mode="python") for line in pack.lines]
     crowded = [dict(line) for line in base_lines]
     for index in (0, 1, 2):
-        crowded[index]["speaker"] = str(v3_demand_id(pack.planning_scope_id, "CHARACTER", f"s{index}"))
+        crowded[index]["speaker"] = str(
+            v3_demand_id(pack.planning_scope_id, "CHARACTER", f"s{index}")
+        )
         crowded[index]["beat_id"] = pack.scenes[0].beats[0].beat_id
     with pytest.raises(ValidationError, match="speakers"):
         _patched(v3_episode_pack, lines=crowded)
@@ -140,9 +159,7 @@ def test_v3_pack_speaker_limits() -> None:
                 **base_lines[0],
                 "line_id": f"line-x-{index}",
                 "beat_id": beats[index % len(beats)],
-                "speaker": str(
-                    v3_demand_id(pack.planning_scope_id, "CHARACTER", f"crowd-{index}")
-                ),
+                "speaker": str(v3_demand_id(pack.planning_scope_id, "CHARACTER", f"crowd-{index}")),
             }
         )
     with pytest.raises(ValidationError, match="speakers"):
@@ -151,17 +168,21 @@ def test_v3_pack_speaker_limits() -> None:
 
 def test_v3_pack_location_limit_counts_distinct_location_demands() -> None:
     pack = v3_episode_pack()
-    scenes = [scene.model_dump(mode="python") for scene in pack.scenes]
-    for index, scene in enumerate(scenes[1:], start=2):
-        scene["location"]["demand_id"] = str(
-            v3_demand_id(pack.planning_scope_id, "LOCATION", f"loc-{index}")
-        )
+    template = pack.scenes[0].model_dump(mode="python")
+    scenes = []
+    for index in range(4):  # four scenes, four distinct location demands
+        scene = dict(template)
+        scene["scene_id"] = f"scene-{index + 1}"
+        scene["location"] = {
+            **template["location"],
+            "demand_id": str(v3_demand_id(pack.planning_scope_id, "LOCATION", f"loc-{index + 1}")),
+        }
+        scenes.append(scene)
     with pytest.raises(ValidationError, match="locations"):
         _patched(v3_episode_pack, scenes=scenes)
 
 
 def test_v3_proposal_brief_limits() -> None:
-    round_record = v3_proposal_round()
     one = v3_proposal(1).model_dump(mode="python")
     two = v3_proposal(2).model_dump(mode="python")
     too_few = dict(one)
@@ -185,9 +206,10 @@ def test_v3_continuity_packs_the_pb9_source_pins() -> None:
 def test_v3_bible_refuses_broken_joey_order_and_tbd_in_sections() -> None:
     bible = v3_season_bible()
     sections = [section.model_dump(mode="python") for section in bible.sections]
-    sections[0], sections[1] = sections[1], sections[0]
+    swapped = list(sections)
+    swapped[0], swapped[1] = swapped[1], swapped[0]
     with pytest.raises(ValidationError, match="Joey"):
-        _patched(v3_season_bible, sections=sections)
+        _patched(v3_season_bible, sections=swapped)
     tbd_body = [dict(section) for section in sections]
     tbd_body[0]["body"] = "series bible [TBD] section"
     with pytest.raises(ValidationError, match="TBD"):
@@ -195,14 +217,10 @@ def test_v3_bible_refuses_broken_joey_order_and_tbd_in_sections() -> None:
 
 
 def test_v3_profile_requires_a_voice_descriptor_when_the_character_speaks() -> None:
-    with pytest.raises(ValidationError):
-        v3_character_profile().model_copy(
-            update={
-                "speaks": True,
-                "voice_descriptor": None,
-                "content_sha256": "0" * 64,
-            }
-        )
+    profile = v3_character_profile()
+    fields = profile.model_dump(mode="python", exclude={"content_sha256"})
+    with pytest.raises(ValidationError, match="voice"):
+        type(profile).seal(**{**fields, "voice_descriptor": None})  # speaks stays True
     silent = _patched(v3_character_profile, speaks=False, voice_descriptor=None)
     assert silent.speaks is False and silent.voice_descriptor is None
 
@@ -228,14 +246,10 @@ def test_v3_records_seal_and_round_trip_through_json() -> None:
 
 
 def test_v3_story_invalid_cases_are_refused() -> None:
-    cases = [
-        case
-        for case in invalid_cases()
-        if case[0] in set(V3_STORY_VALID_BUILDERS)
-    ]
+    cases = [case for case in invalid_cases() if case[0] in set(V3_STORY_VALID_BUILDERS)]
     assert len(cases) >= 10
-    for model_name, case_id, reason, payload in cases:
-        model = V3_STORY_VALID_BUILDERS[model_name]
+    for model_name, _case_id, _reason, payload in cases:
+        model = type(V3_STORY_VALID_BUILDERS[model_name]())
         with pytest.raises(ValidationError):
             model.model_validate(payload)
 

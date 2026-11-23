@@ -1,0 +1,278 @@
+{
+  "$defs": {
+    "PsychologyByState": {
+      "additionalProperties": false,
+      "properties": {
+        "psychology": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "title": "Psychology",
+          "type": "string"
+        },
+        "state_name": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "State Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "state_name",
+        "psychology"
+      ],
+      "title": "PsychologyByState",
+      "type": "object"
+    },
+    "VoiceDescriptor": {
+      "additionalProperties": false,
+      "description": "Required when the character speaks (§2): gender, age band, pitch, timbre,\npace, accent/dialect, emotional baseline.",
+      "properties": {
+        "accent_dialect": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Accent Dialect",
+          "type": "string"
+        },
+        "age_band": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Age Band",
+          "type": "string"
+        },
+        "emotional_baseline": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Emotional Baseline",
+          "type": "string"
+        },
+        "gender": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Gender",
+          "type": "string"
+        },
+        "pace": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Pace",
+          "type": "string"
+        },
+        "pitch": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Pitch",
+          "type": "string"
+        },
+        "timbre": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Timbre",
+          "type": "string"
+        }
+      },
+      "required": [
+        "gender",
+        "age_band",
+        "pitch",
+        "timbre",
+        "pace",
+        "accent_dialect",
+        "emotional_baseline"
+      ],
+      "title": "VoiceDescriptor",
+      "type": "object"
+    }
+  },
+  "$id": "urn:microdrama:contracts:2.19.0:CharacterProfile",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The standalone record for a promoted profile (slug ``character``).",
+  "properties": {
+    "backstory": {
+      "maxLength": 20000,
+      "minLength": 1,
+      "title": "Backstory",
+      "type": "string"
+    },
+    "character_key": {
+      "pattern": "^[a-z0-9][a-z0-9_.\\-]{0,119}$",
+      "title": "Character Key",
+      "type": "string"
+    },
+    "content_sha256": {
+      "description": "Lowercase SHA-256 hex",
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Content Sha256",
+      "type": "string"
+    },
+    "created_at": {
+      "format": "date-time",
+      "title": "Created At",
+      "type": "string"
+    },
+    "drift_exclusions": {
+      "items": {
+        "maxLength": 500,
+        "minLength": 1,
+        "type": "string"
+      },
+      "title": "Drift Exclusions",
+      "type": "array"
+    },
+    "flaw": {
+      "maxLength": 20000,
+      "minLength": 1,
+      "title": "Flaw",
+      "type": "string"
+    },
+    "goal": {
+      "maxLength": 20000,
+      "minLength": 1,
+      "title": "Goal",
+      "type": "string"
+    },
+    "movement": {
+      "maxLength": 20000,
+      "minLength": 1,
+      "title": "Movement",
+      "type": "string"
+    },
+    "narrative_function": {
+      "maxLength": 20000,
+      "minLength": 1,
+      "title": "Narrative Function",
+      "type": "string"
+    },
+    "planning_scope_id": {
+      "format": "uuid",
+      "title": "Planning Scope Id",
+      "type": "string"
+    },
+    "psychology_by_story_state": {
+      "items": {
+        "$ref": "#/$defs/PsychologyByState"
+      },
+      "title": "Psychology By Story State",
+      "type": "array"
+    },
+    "record_id": {
+      "format": "uuid",
+      "title": "Record Id",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "3.0",
+      "default": "3.0",
+      "description": "V3 story payload; V1/V2 consumers must refuse it",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "secret_ids": {
+      "items": {
+        "pattern": "^[a-z0-9][a-z0-9_.\\-]{0,119}$",
+        "type": "string"
+      },
+      "title": "Secret Ids",
+      "type": "array"
+    },
+    "speaks": {
+      "default": true,
+      "title": "Speaks",
+      "type": "boolean"
+    },
+    "speech": {
+      "maxLength": 20000,
+      "minLength": 1,
+      "title": "Speech",
+      "type": "string"
+    },
+    "stillness": {
+      "maxLength": 20000,
+      "minLength": 1,
+      "title": "Stillness",
+      "type": "string"
+    },
+    "strategy": {
+      "maxLength": 20000,
+      "minLength": 1,
+      "title": "Strategy",
+      "type": "string"
+    },
+    "tier": {
+      "enum": [
+        "PRINCIPAL",
+        "SUPPORTING",
+        "EXTRA"
+      ],
+      "title": "Tier",
+      "type": "string"
+    },
+    "updated_at": {
+      "format": "date-time",
+      "title": "Updated At",
+      "type": "string"
+    },
+    "valid_from": {
+      "format": "date-time",
+      "title": "Valid From",
+      "type": "string"
+    },
+    "valid_until": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Valid Until"
+    },
+    "version": {
+      "minimum": 1,
+      "title": "Version",
+      "type": "integer"
+    },
+    "visual_lock": {
+      "maxLength": 20000,
+      "minLength": 1,
+      "title": "Visual Lock",
+      "type": "string"
+    },
+    "voice_descriptor": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/VoiceDescriptor"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    }
+  },
+  "required": [
+    "record_id",
+    "planning_scope_id",
+    "version",
+    "content_sha256",
+    "created_at",
+    "updated_at",
+    "valid_from",
+    "character_key",
+    "tier",
+    "narrative_function",
+    "visual_lock",
+    "backstory",
+    "speech",
+    "movement",
+    "stillness",
+    "goal",
+    "strategy",
+    "flaw"
+  ],
+  "title": "CharacterProfile",
+  "type": "object"
+}

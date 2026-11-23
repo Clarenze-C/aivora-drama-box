@@ -1,0 +1,59 @@
+{
+  "bible": {
+    "content_sha256": "0e4f536ee94112b8c9a5666327f1b1995d08f0d534d39b29ed954e5f62adfc82",
+    "record_id": "f006e810-19e7-5bb9-b2da-e07df758f163",
+    "version": 1
+  },
+  "content_sha256": "ac9298952bd4c8457ab0e694645565445d1bd8ee9d5c51248102ca15b38278a1",
+  "continuity": [
+    {
+      "content_sha256": "4afac102a0b3ba201c7dc81c4252aae8be113f23f02f781cd46f953ed990e184",
+      "record_id": "d69fab0a-a65b-5ef2-9402-1bae34679f4f",
+      "version": 1
+    },
+    {
+      "content_sha256": "4afac102a0b3ba201c7dc81c4252aae8be113f23f02f781cd46f953ed990e184",
+      "record_id": "d69fab0a-a65b-5ef2-9402-1bae34679f4f",
+      "version": 1
+    }
+  ],
+  "created_at": "2026-10-30T00:00:00Z",
+  "critic_reports": [
+    {
+      "content_sha256": "c66145adb37c16af9fd1eef9ce9e564e018929ad3e5fcd415cf6525ca9d6c75c",
+      "record_id": "20909a9f-6150-5641-a58d-a1f7913d564d",
+      "version": 1
+    }
+  ],
+  "demand_list": {
+    "content_sha256": "5d8012400c0a13f799540c0889648fbc272ed80077e82f9beda255080a3c5ae9",
+    "record_id": "226aec20-595c-5c36-8e81-a25db3853f92",
+    "version": 1
+  },
+  "packs": [
+    {
+      "content_sha256": "ee3fb2a84e34f09583d7a14f9325984a9e4ad0428c8309569d6b43d4ea629019",
+      "record_id": "0dc7dd92-299a-5d19-b0af-2406a72b3295",
+      "version": 1
+    }
+  ],
+  "planning_scope_id": "0eae953a-b1d4-501d-9ab6-de7c6e01f0a5",
+  "promoted_profiles": [],
+  "record_id": "51a956e7-fbf9-55c2-916d-03a27786d3d6",
+  "schema_version": "3.0",
+  "seam": {
+    "content_sha256": "f38ad67306e9face358f6b2009189568eaedd3b7740903f640247f45e8d1c545",
+    "record_id": "c9923225-774f-547e-8991-a0ee94b8d763",
+    "version": 1
+  },
+  "tier_table": [
+    {
+      "character_key": "fon",
+      "tier": "PRINCIPAL"
+    }
+  ],
+  "updated_at": "2026-10-30T00:00:00Z",
+  "valid_from": "2026-10-30T00:00:00Z",
+  "valid_until": null,
+  "version": 1
+}

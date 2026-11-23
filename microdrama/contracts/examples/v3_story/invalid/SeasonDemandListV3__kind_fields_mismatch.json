@@ -1,0 +1,94 @@
+{
+  "content_sha256": "5d8012400c0a13f799540c0889648fbc272ed80077e82f9beda255080a3c5ae9",
+  "created_at": "2026-10-30T00:00:00Z",
+  "demands": [
+    {
+      "demand_id": "8a698f35-ea69-520a-9a27-1d994bf3c08f",
+      "emotions": [],
+      "framing": null,
+      "identity_coverage_required": true,
+      "kind": "CHARACTER",
+      "light_states": [],
+      "logical_key": "fon",
+      "merged_from_role_key": null,
+      "proof_prop": false,
+      "story_days_worn": [],
+      "tier": "PRINCIPAL",
+      "usage": [
+        {
+          "episode_number": 1,
+          "scene_ids": [
+            "scene-1"
+          ]
+        }
+      ]
+    },
+    {
+      "demand_id": "3ff37bf6-5a0d-52cd-a1b7-180f0e853d22",
+      "emotions": [
+        "NEUTRAL",
+        "ANGRY"
+      ],
+      "framing": null,
+      "identity_coverage_required": false,
+      "kind": "VOICE",
+      "light_states": [],
+      "logical_key": "fon",
+      "merged_from_role_key": null,
+      "proof_prop": false,
+      "story_days_worn": [],
+      "tier": "PRINCIPAL",
+      "usage": [
+        {
+          "episode_number": 1,
+          "scene_ids": [
+            "scene-1"
+          ]
+        }
+      ]
+    },
+    {
+      "demand_id": "5f1cf7fe-ba1e-532d-b8c5-558c91879996",
+      "emotions": [],
+      "framing": null,
+      "identity_coverage_required": false,
+      "kind": "LOCATION",
+      "light_states": [
+        {
+          "light_state": "morning",
+          "local_times": [
+            "09:30"
+          ],
+          "usage": [
+            {
+              "episode_number": 1,
+              "scene_ids": [
+                "scene-1"
+              ]
+            }
+          ]
+        }
+      ],
+      "logical_key": "stall",
+      "merged_from_role_key": null,
+      "proof_prop": false,
+      "story_days_worn": [],
+      "tier": null,
+      "usage": [
+        {
+          "episode_number": 1,
+          "scene_ids": [
+            "scene-1"
+          ]
+        }
+      ]
+    }
+  ],
+  "planning_scope_id": "0eae953a-b1d4-501d-9ab6-de7c6e01f0a5",
+  "record_id": "226aec20-595c-5c36-8e81-a25db3853f92",
+  "schema_version": "3.0",
+  "updated_at": "2026-10-30T00:00:00Z",
+  "valid_from": "2026-10-30T00:00:00Z",
+  "valid_until": null,
+  "version": 1
+}

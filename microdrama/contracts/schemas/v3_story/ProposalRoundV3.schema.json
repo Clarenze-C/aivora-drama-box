@@ -1,0 +1,317 @@
+{
+  "$defs": {
+    "ProposalCastBrief": {
+      "additionalProperties": false,
+      "properties": {
+        "character_key": {
+          "pattern": "^[a-z0-9][a-z0-9_.\\-]{0,119}$",
+          "title": "Character Key",
+          "type": "string"
+        },
+        "description": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "title": "Description",
+          "type": "string"
+        },
+        "name_en": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Name En",
+          "type": "string"
+        },
+        "name_th": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Name Th",
+          "type": "string"
+        },
+        "role": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Role",
+          "type": "string"
+        }
+      },
+      "required": [
+        "character_key",
+        "name_th",
+        "name_en",
+        "role",
+        "description"
+      ],
+      "title": "ProposalCastBrief",
+      "type": "object"
+    },
+    "SeasonProposalV3": {
+      "additionalProperties": false,
+      "description": "One materially distinct interpretation of the intake (master §4.1 fields).\n\n``proposal_id`` includes the generation-round identity (PB-2), so proposal\nIDs never repeat across rounds or retries.",
+      "properties": {
+        "cast_briefs": {
+          "items": {
+            "$ref": "#/$defs/ProposalCastBrief"
+          },
+          "maxItems": 6,
+          "minItems": 3,
+          "title": "Cast Briefs",
+          "type": "array"
+        },
+        "ending": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "title": "Ending",
+          "type": "string"
+        },
+        "episode_count": {
+          "maximum": 30,
+          "minimum": 20,
+          "title": "Episode Count",
+          "type": "integer"
+        },
+        "escalation_shape": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "title": "Escalation Shape",
+          "type": "string"
+        },
+        "extension_seam_sketch": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "title": "Extension Seam Sketch",
+          "type": "string"
+        },
+        "genre_tags": {
+          "items": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 6,
+          "minItems": 1,
+          "title": "Genre Tags",
+          "type": "array"
+        },
+        "logline": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Logline",
+          "type": "string"
+        },
+        "originality_notes": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "title": "Originality Notes",
+          "type": "string"
+        },
+        "premise": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "title": "Premise",
+          "type": "string"
+        },
+        "proposal_id": {
+          "format": "uuid",
+          "title": "Proposal Id",
+          "type": "string"
+        },
+        "rights_notes": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "title": "Rights Notes",
+          "type": "string"
+        },
+        "season_promise": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "title": "Season Promise",
+          "type": "string"
+        },
+        "target_length_ms": {
+          "const": 120000,
+          "default": 120000,
+          "title": "Target Length Ms",
+          "type": "integer"
+        },
+        "thesis_question": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "title": "Thesis Question",
+          "type": "string"
+        },
+        "title_en": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Title En",
+          "type": "string"
+        },
+        "title_th": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Title Th",
+          "type": "string"
+        },
+        "tone_tags": {
+          "items": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 6,
+          "minItems": 1,
+          "title": "Tone Tags",
+          "type": "array"
+        },
+        "why_trend": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "title": "Why Trend",
+          "type": "string"
+        }
+      },
+      "required": [
+        "proposal_id",
+        "title_th",
+        "title_en",
+        "logline",
+        "premise",
+        "thesis_question",
+        "genre_tags",
+        "tone_tags",
+        "episode_count",
+        "cast_briefs",
+        "season_promise",
+        "escalation_shape",
+        "ending",
+        "extension_seam_sketch",
+        "why_trend",
+        "originality_notes",
+        "rights_notes"
+      ],
+      "title": "SeasonProposalV3",
+      "type": "object"
+    }
+  },
+  "$id": "urn:microdrama:contracts:2.19.0:ProposalRoundV3",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "All rounds ever written for the scope, as consecutive versions on one\nrecord (C-N7). The durable generation linkage (B1-6): the frozen intake\nreference and the generation-round identity that produced this round.",
+  "properties": {
+    "content_sha256": {
+      "description": "Lowercase SHA-256 hex",
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Content Sha256",
+      "type": "string"
+    },
+    "created_at": {
+      "format": "date-time",
+      "title": "Created At",
+      "type": "string"
+    },
+    "generation_round": {
+      "minimum": 1,
+      "title": "Generation Round",
+      "type": "integer"
+    },
+    "intake_content_sha256": {
+      "description": "Lowercase SHA-256 hex",
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Intake Content Sha256",
+      "type": "string"
+    },
+    "intake_record_id": {
+      "format": "uuid",
+      "title": "Intake Record Id",
+      "type": "string"
+    },
+    "intake_version": {
+      "minimum": 1,
+      "title": "Intake Version",
+      "type": "integer"
+    },
+    "planning_scope_id": {
+      "format": "uuid",
+      "title": "Planning Scope Id",
+      "type": "string"
+    },
+    "proposals": {
+      "items": {
+        "$ref": "#/$defs/SeasonProposalV3"
+      },
+      "maxItems": 3,
+      "minItems": 2,
+      "title": "Proposals",
+      "type": "array"
+    },
+    "record_id": {
+      "format": "uuid",
+      "title": "Record Id",
+      "type": "string"
+    },
+    "revision_note_refs": {
+      "items": {
+        "pattern": "^[a-z0-9][a-z0-9_.\\-]{0,119}$",
+        "type": "string"
+      },
+      "maxItems": 16,
+      "title": "Revision Note Refs",
+      "type": "array"
+    },
+    "round": {
+      "minimum": 1,
+      "title": "Round",
+      "type": "integer"
+    },
+    "schema_version": {
+      "const": "3.0",
+      "default": "3.0",
+      "description": "V3 story payload; V1/V2 consumers must refuse it",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "updated_at": {
+      "format": "date-time",
+      "title": "Updated At",
+      "type": "string"
+    },
+    "valid_from": {
+      "format": "date-time",
+      "title": "Valid From",
+      "type": "string"
+    },
+    "valid_until": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Valid Until"
+    },
+    "version": {
+      "minimum": 1,
+      "title": "Version",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "record_id",
+    "planning_scope_id",
+    "version",
+    "content_sha256",
+    "created_at",
+    "updated_at",
+    "valid_from",
+    "round",
+    "generation_round",
+    "intake_record_id",
+    "intake_version",
+    "intake_content_sha256",
+    "proposals"
+  ],
+  "title": "ProposalRoundV3",
+  "type": "object"
+}

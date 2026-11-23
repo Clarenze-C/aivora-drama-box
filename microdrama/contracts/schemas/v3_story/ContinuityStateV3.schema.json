@@ -1,0 +1,283 @@
+{
+  "$defs": {
+    "ContinuityCharacterV3": {
+      "additionalProperties": false,
+      "properties": {
+        "appearance_state_demand_ids": {
+          "items": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "title": "Appearance State Demand Ids",
+          "type": "array"
+        },
+        "character_demand_id": {
+          "format": "uuid",
+          "title": "Character Demand Id",
+          "type": "string"
+        },
+        "end_psychology": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "title": "End Psychology",
+          "type": "string"
+        },
+        "known_secret_ids": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9_.\\-]{0,119}$",
+            "type": "string"
+          },
+          "title": "Known Secret Ids",
+          "type": "array"
+        },
+        "location_demand_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Location Demand Id"
+        },
+        "outfit_demand_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Outfit Demand Id"
+        }
+      },
+      "required": [
+        "character_demand_id",
+        "end_psychology"
+      ],
+      "title": "ContinuityCharacterV3",
+      "type": "object"
+    },
+    "ContinuityPropV3": {
+      "additionalProperties": false,
+      "properties": {
+        "holder_character_demand_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Holder Character Demand Id"
+        },
+        "prop_demand_id": {
+          "format": "uuid",
+          "title": "Prop Demand Id",
+          "type": "string"
+        },
+        "state_key": {
+          "pattern": "^[a-z0-9][a-z0-9_.\\-]{0,119}$",
+          "title": "State Key",
+          "type": "string"
+        }
+      },
+      "required": [
+        "prop_demand_id",
+        "state_key"
+      ],
+      "title": "ContinuityPropV3",
+      "type": "object"
+    },
+    "StoryTimeV3": {
+      "additionalProperties": false,
+      "description": "The V2 ``StoryTime`` content (C-N10): story day, local time, setting.",
+      "properties": {
+        "local_time": {
+          "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$",
+          "title": "Local Time",
+          "type": "string"
+        },
+        "setting": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Setting",
+          "type": "string"
+        },
+        "story_day": {
+          "minimum": 1,
+          "title": "Story Day",
+          "type": "integer"
+        },
+        "timezone": {
+          "default": "Asia/Bangkok",
+          "title": "Timezone",
+          "type": "string"
+        }
+      },
+      "required": [
+        "story_day",
+        "local_time",
+        "setting"
+      ],
+      "title": "StoryTimeV3",
+      "type": "object"
+    },
+    "WardrobeHistoryEntryV3": {
+      "additionalProperties": false,
+      "properties": {
+        "character_demand_id": {
+          "format": "uuid",
+          "title": "Character Demand Id",
+          "type": "string"
+        },
+        "outfit_demand_id": {
+          "format": "uuid",
+          "title": "Outfit Demand Id",
+          "type": "string"
+        },
+        "story_day": {
+          "minimum": 1,
+          "title": "Story Day",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "story_day",
+        "character_demand_id",
+        "outfit_demand_id"
+      ],
+      "title": "WardrobeHistoryEntryV3",
+      "type": "object"
+    }
+  },
+  "$id": "urn:microdrama:contracts:2.19.0:ContinuityStateV3",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The standalone continuity record (slug ``continuity``). PB-9: the state\nnames the pack version that produced it, so a later re-write visibly breaks\na lock's binding instead of silently changing what it bound.",
+  "properties": {
+    "characters": {
+      "items": {
+        "$ref": "#/$defs/ContinuityCharacterV3"
+      },
+      "minItems": 1,
+      "title": "Characters",
+      "type": "array"
+    },
+    "content_sha256": {
+      "description": "Lowercase SHA-256 hex",
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Content Sha256",
+      "type": "string"
+    },
+    "created_at": {
+      "format": "date-time",
+      "title": "Created At",
+      "type": "string"
+    },
+    "episode_number": {
+      "maximum": 8999,
+      "minimum": 1,
+      "title": "Episode Number",
+      "type": "integer"
+    },
+    "planning_scope_id": {
+      "format": "uuid",
+      "title": "Planning Scope Id",
+      "type": "string"
+    },
+    "props": {
+      "items": {
+        "$ref": "#/$defs/ContinuityPropV3"
+      },
+      "title": "Props",
+      "type": "array"
+    },
+    "record_id": {
+      "format": "uuid",
+      "title": "Record Id",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "3.0",
+      "default": "3.0",
+      "description": "V3 story payload; V1/V2 consumers must refuse it",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "source_pack_sha256": {
+      "description": "Lowercase SHA-256 hex",
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Source Pack Sha256",
+      "type": "string"
+    },
+    "source_pack_version": {
+      "minimum": 1,
+      "title": "Source Pack Version",
+      "type": "integer"
+    },
+    "story_clock": {
+      "$ref": "#/$defs/StoryTimeV3"
+    },
+    "updated_at": {
+      "format": "date-time",
+      "title": "Updated At",
+      "type": "string"
+    },
+    "valid_from": {
+      "format": "date-time",
+      "title": "Valid From",
+      "type": "string"
+    },
+    "valid_until": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Valid Until"
+    },
+    "version": {
+      "minimum": 1,
+      "title": "Version",
+      "type": "integer"
+    },
+    "wardrobe_history": {
+      "items": {
+        "$ref": "#/$defs/WardrobeHistoryEntryV3"
+      },
+      "title": "Wardrobe History",
+      "type": "array"
+    }
+  },
+  "required": [
+    "record_id",
+    "planning_scope_id",
+    "version",
+    "content_sha256",
+    "created_at",
+    "updated_at",
+    "valid_from",
+    "episode_number",
+    "characters",
+    "story_clock",
+    "source_pack_version",
+    "source_pack_sha256"
+  ],
+  "title": "ContinuityStateV3",
+  "type": "object"
+}

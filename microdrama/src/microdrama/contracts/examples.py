@@ -245,6 +245,53 @@ from microdrama.contracts.v3 import (
     WaitingItem,
     WaitRow,
 )
+from microdrama.contracts.v3_story import (
+    STORY_V3_NS,
+    BibleLocation,
+    BibleSection,
+    CallToActionV3,
+    CharacterProfile,
+    CharacterProfileFields,
+    ConceptIntakeV3,
+    ContinuityCharacterV3,
+    ContinuityStateV3,
+    CriticFindingV3,
+    CriticReportV3,
+    CriticTargetV3,
+    DemandUsageV3,
+    DialogueLineV3,
+    EpisodePackV3,
+    EpisodeSceneV3,
+    ExtensionSeamV3,
+    InitialContinuity,
+    LocationLightStateV3,
+    LocationRefV3,
+    LockAuthorityV3,
+    LogicalDemandV3,
+    PackBeatV3,
+    PayoffSettlementEffect,
+    ProposalCastBrief,
+    ProposalRoundV3,
+    PsychologyByState,
+    PsychologyEntryV3,
+    RecordRef,
+    SeamThreadV3,
+    SeasonBibleV3,
+    SeasonDemandListV3,
+    SeasonProposalV3,
+    SeasonStoryLedgerV3,
+    SecretLedgerV3,
+    StoryLockBindingV3,
+    StoryTimeV3,
+    TierTableEntryV3,
+    VisibleCastEntry,
+    VoiceDescriptor,
+    WardrobeChangeEffect,
+    WardrobeHistoryEntryV3,
+    WardrobeRefV3,
+    v3_demand_id,
+    v3_story_record_id,
+)
 
 # --- A5: the progress contracts (the poll payload's parts) ------------------------------------------
 
@@ -1404,6 +1451,551 @@ V3_VALID_BUILDERS: dict[str, Callable[[], BaseModel]] = {
     "ReleaseTodayRow": release_today_row,
     "EpisodeBoardRow": episode_board_row,
     "V3SeasonProgress": v3_season_progress,
+}
+
+
+# --- B1 §2.3: the V3 story record examples -----------------------------------------------------
+
+V3_SCOPE = uid("v3-story-scope")
+V3_FON_DEMAND = v3_demand_id(V3_SCOPE, "CHARACTER", "fon")
+V3_LEK_DEMAND = v3_demand_id(V3_SCOPE, "CHARACTER", "lek")
+V3_STALL_DEMAND = v3_demand_id(V3_SCOPE, "LOCATION", "stall")
+V3_FON_OUTFIT = v3_demand_id(V3_SCOPE, "OUTFIT", "fon:apron")
+
+
+def _v3_record(model, slug: str, name: str, *key: str, **values):
+    """A V3 story example with a reproducible derivation and a real seal."""
+    defaults = {
+        "planning_scope_id": V3_SCOPE,
+        "record_id": v3_story_record_id(slug, V3_SCOPE, *key),
+        "version": 1,
+        "content_sha256": h(f"v3-placeholder-{name}"),
+        "created_at": V2_T0,
+        "updated_at": V2_T0,
+        "valid_from": V2_T0,
+    }
+    defaults.update(values)
+    return model.seal(**defaults)
+
+
+def v3_voice_descriptor() -> VoiceDescriptor:
+    return VoiceDescriptor(
+        gender="female",
+        age_band="late 20s",
+        pitch="medium",
+        timbre="warm",
+        pace="brisk",
+        accent_dialect="central thai",
+        emotional_baseline="guarded",
+    )
+
+
+def v3_profile_fields(key: str, tier: str, *, speaks: bool = True) -> CharacterProfileFields:
+    return CharacterProfileFields(
+        character_key=key,
+        tier=tier,
+        speaks=speaks,
+        voice_descriptor=v3_voice_descriptor() if speaks else None,
+        narrative_function="Carries the debt discovery and the reconciliation.",
+        visual_lock="Apron over work clothes; hair tied back; small scar on the left brow.",
+        backstory="Left the stall for the city at eighteen; returns after her mother's death.",
+        psychology_by_story_state=[
+            PsychologyByState(state_name="grieving", psychology="controlled, task-focused"),
+            PsychologyByState(state_name="cornered", psychology="flinty, risk-tolerant"),
+        ],
+        speech="Short declaratives; drops particles when stressed; code-switches to English on money terms.",
+        movement="Economical; wipes hands on the apron before anything important.",
+        stillness="Holds eye contact one beat too long when lied to.",
+        drift_exclusions=["never mentions the lottery", "never quotes the mother directly"],
+        goal="Clear the stall's hidden debt without selling the land.",
+        strategy="Audit the ledger herself; keep the creditor talking.",
+        flaw="Assumes every kindness has an invoice attached.",
+        secret_ids=["co_signed_debt"],
+    )
+
+
+def v3_concept_intake() -> ConceptIntakeV3:
+    return _v3_record(
+        ConceptIntakeV3,
+        "intake",
+        "intake",
+        mode="TITLE",
+        idea_line="หนี้ที่ไม่มีใครบอก — a daughter inherits a food stall and its hidden debt.",
+        genre_hints=["family", "drama"],
+        tone_hints=["quiet tension"],
+        requested_episode_count=24,
+    )
+
+
+def v3_proposal(slot: int) -> SeasonProposalV3:
+    return SeasonProposalV3(
+        proposal_id=uuid5(STORY_V3_NS, f"proposal:{V3_SCOPE}:1:{slot}"),
+        title_th="หนี้ที่ไม่มีใครบอก" if slot == 1 else "สมุดบัญชีป้ายแดง",
+        title_en="The Debt Nobody Mentioned" if slot == 1 else "The Red-Tag Ledger",
+        logline="A hidden family debt surfaces where a daughter least expects it.",
+        premise="Original fiction: family obligation against money pressure, in a Bangkok shophouse.",
+        thesis_question="What does a person owe the people who hid the truth from them?",
+        genre_tags=["family", "drama"],
+        tone_tags=["quiet tension"],
+        episode_count=24,
+        cast_briefs=[
+            ProposalCastBrief(
+                character_key="fon",
+                name_th="ฝน",
+                name_en="Fon",
+                role="lead",
+                description="Returning daughter, pragmatic, guarded.",
+            ),
+            ProposalCastBrief(
+                character_key="lek",
+                name_th="ลุงเล็ก",
+                name_en="Uncle Lek",
+                role="supporting",
+                description="Stall cook, loyal, hiding guilt.",
+            ),
+            ProposalCastBrief(
+                character_key="nok",
+                name_th="นก",
+                name_en="Nok",
+                role="supporting",
+                description="Credit collector with a conscience.",
+            ),
+        ],
+        season_promise="Every episode ends with the debt one step closer to Fon.",
+        escalation_shape="The deadline shortens each act; the creditor changes tactics twice.",
+        ending="The co-signer is named; Fon chooses the stall over the land.",
+        extension_seam_sketch="The land title has a second page nobody has read.",
+        why_trend="Debt-in-the-family stories share well in Thai short drama; the ledger hook is visual.",
+        originality_notes="Original premise; no real persons, brands or events referenced.",
+        rights_notes="All characters and settings are original fiction.",
+    )
+
+
+def v3_proposal_round() -> ProposalRoundV3:
+    intake = v3_concept_intake()
+    return _v3_record(
+        ProposalRoundV3,
+        "proposals",
+        "proposals",
+        round=1,
+        generation_round=1,
+        intake_record_id=intake.record_id,
+        intake_version=intake.version,
+        intake_content_sha256=intake.content_sha256,
+        proposals=[v3_proposal(1), v3_proposal(2)],
+    )
+
+
+def v3_lock_authority() -> LockAuthorityV3:
+    return LockAuthorityV3(
+        proposal_content_sha256=h("v3-approved-proposal"), approval_event_id=uid("v3-lock-event")
+    )
+
+
+def v3_story_time(day: int = 1, time: str = "09:30") -> StoryTimeV3:
+    return StoryTimeV3(story_day=day, local_time=time, setting="Morning at the stall")
+
+
+def v3_secret_ledger() -> SecretLedgerV3:
+    return SecretLedgerV3(
+        secrets=[
+            SecretEntry(
+                secret_id="co_signed_debt",
+                held_by_character_id="lek",
+                fact="Lek co-signed the loan.",
+                planned_reveal_episode=2,
+                known_by_character_ids=["lek"],
+            )
+        ]
+    )
+
+
+def v3_season_story_ledger() -> SeasonStoryLedgerV3:
+    return SeasonStoryLedgerV3(
+        approved_scope_hash=h("v3-approved-proposal"),
+        promise="Each debt reveals a family choice.",
+        payoff_debts=[
+            PayoffDebt(
+                debt_id="co_signed_debt",
+                description="Reveal who co-signed the loan.",
+                due_episode=2,
+                status="OPEN",
+            )
+        ],
+        escalations=[
+            SeasonEscalation(episode_number=1, description="The creditor arrives early."),
+            SeasonEscalation(episode_number=2, description="The deadline is shortened."),
+        ],
+        character_keys=["fon", "lek"],
+    )
+
+
+def v3_initial_continuity() -> InitialContinuity:
+    return InitialContinuity(
+        episode_number=1,
+        characters=[
+            ContinuityCharacterV3(
+                character_demand_id=V3_FON_DEMAND,
+                outfit_demand_id=V3_FON_OUTFIT,
+                location_demand_id=V3_STALL_DEMAND,
+                known_secret_ids=[],
+                end_psychology="grieving, task-focused",
+            )
+        ],
+        story_clock=v3_story_time(),
+    )
+
+
+def v3_season_bible() -> SeasonBibleV3:
+    return _v3_record(
+        SeasonBibleV3,
+        "bible",
+        "bible",
+        lock_authority=v3_lock_authority(),
+        title_th="ร้านข้าวมันไก่ของแม่",
+        title_en="Mother's Chicken Rice Stall",
+        logline="A daughter returns to save her late mother's stall from a hidden debt.",
+        sections=[
+            BibleSection(
+                section_path="premise",
+                body="Original fiction. Family obligation against money pressure.",
+            ),
+            BibleSection(section_path="thesis", body="Debt as inherited silence."),
+            BibleSection(section_path="timeline", body="Ten days, one per escalation beat."),
+            BibleSection(
+                section_path="era_aesthetics",
+                body="Present-day Bangkok shophouse; monsoon palette.",
+            ),
+            BibleSection(
+                section_path="world_rules",
+                body="No supernatural elements; money moves at bank speed.",
+            ),
+            BibleSection(
+                section_path="factions",
+                body="The family; the creditor's office; the market neighbours.",
+            ),
+            BibleSection(section_path="relationships", body="Fon-Lek trust erodes then rebuilds."),
+            BibleSection(section_path="story_engines", body="Each ledger page forces a choice."),
+            BibleSection(
+                section_path="production_rules",
+                body="Two speaking roles on screen at most per scene.",
+            ),
+            BibleSection(
+                section_path="camera_package", body="Handheld 35mm-look; 50mm for interiors."
+            ),
+            BibleSection(
+                section_path="palette", body="Warm neutrals with one red accent per scene."
+            ),
+            BibleSection(
+                section_path="lighting_language", body="Practical-first; daylight for truth scenes."
+            ),
+            BibleSection(
+                section_path="pacing_rule",
+                body="A turn every 20 seconds; cliffhanger in the last beat.",
+            ),
+        ],
+        locations=[
+            BibleLocation(
+                location_key="stall",
+                description="The mother's chicken-rice stall, Chinatown shophouse row.",
+                light_language="Morning practicals; dusk neon spill; one cold fluorescent for the ledger.",
+            )
+        ],
+        characters=[v3_profile_fields("fon", "PRINCIPAL"), v3_profile_fields("lek", "SUPPORTING")],
+        secret_ledger=v3_secret_ledger(),
+        story_ledger=v3_season_story_ledger(),
+        initial_continuity=v3_initial_continuity(),
+    )
+
+
+def v3_character_profile() -> CharacterProfile:
+    fields = v3_profile_fields("fon", "SUPPORTING")
+    return _v3_record(
+        CharacterProfile,
+        "character",
+        "profile",
+        "fon",
+        **fields.model_dump(mode="python"),
+    )
+
+
+def v3_episode_pack() -> EpisodePackV3:
+    fon, lek = V3_FON_DEMAND, V3_LEK_DEMAND
+    lines = [
+        DialogueLineV3(
+            line_id="line-1",
+            beat_id="beat-1",
+            speaker=fon,
+            text_th="สมุดเล่มนี้ของแม่ใช่ไหม",
+            text_en="Was this ledger Mother's?",
+            text_zh="这本账簿是妈妈的吗",
+            emotion="NEUTRAL",
+            estimated_ms=6_000,
+            critical_terms=[CriticalTerm(kind="NAME", value_th="สมุดบัญชี", value_en="ledger")],
+        ),
+        DialogueLineV3(
+            line_id="line-2",
+            beat_id="beat-1",
+            speaker=lek,
+            off_screen=True,
+            text_th="เอาไว้ก่อนนะ",
+            text_en="Not yet, please.",
+            text_zh="先别看",
+            emotion="FEARFUL",
+            delivery_note="quiet, from the kitchen",
+            estimated_ms=5_000,
+        ),
+        DialogueLineV3(
+            line_id="line-3",
+            beat_id="beat-2",
+            speaker=fon,
+            text_th="ใครเซ็นรองให้",
+            text_en="Who co-signed?",
+            text_zh="谁联署的",
+            emotion="ANGRY",
+            estimated_ms=5_000,
+        ),
+        DialogueLineV3(
+            line_id="line-4",
+            beat_id="beat-3",
+            speaker=lek,
+            text_th="พี่ขอโทษ",
+            text_en="I'm sorry.",
+            text_zh="对不起",
+            emotion="SAD",
+            estimated_ms=4_000,
+        ),
+    ]
+    beats = [
+        PackBeatV3(
+            beat_id="beat-1",
+            text="Fon finds the ledger under the counter; Lek calls out from the kitchen.",
+            planned_hold_ms=25_000,
+            line_ids=["line-1", "line-2"],
+        ),
+        PackBeatV3(
+            beat_id="beat-2",
+            text="The red tag on page two: a second signature.",
+            planned_hold_ms=20_000,
+            line_ids=["line-3"],
+            reveals=["co_signed_debt"],
+            effects=[
+                PayoffSettlementEffect(
+                    effect="PAYOFF_SETTLEMENT",
+                    debt_id="co_signed_debt",
+                    resolving_action="Lek admits the co-signature.",
+                )
+            ],
+        ),
+        PackBeatV3(
+            beat_id="beat-3",
+            text="Lek's apology hangs; the market noise swallows it.",
+            planned_hold_ms=45_000,
+            line_ids=["line-4"],
+            effects=[
+                WardrobeChangeEffect(
+                    effect="WARDROBE_CHANGE",
+                    subject_character_demand_id=fon,
+                    target_outfit_demand_id=V3_FON_OUTFIT,
+                )
+            ],
+        ),
+    ]
+    scene = EpisodeSceneV3(
+        scene_id="scene-1",
+        story_time=v3_story_time(),
+        location=LocationRefV3(demand_id=V3_STALL_DEMAND, light_state="morning"),
+        visible_cast=[
+            VisibleCastEntry(demand_id=fon, framing="RECOGNISABLE"),
+            VisibleCastEntry(demand_id=lek, framing="BACKGROUND"),
+        ],
+        props=[],
+        wardrobe=[
+            WardrobeRefV3(
+                character_demand_id=fon,
+                outfit_demand_id=V3_FON_OUTFIT,
+                appearance_state_demand_ids=[
+                    v3_demand_id(V3_SCOPE, "APPEARANCE_STATE", "fon:frazzled")
+                ],
+            )
+        ],
+        beats=beats,
+    )
+    runtime = (
+        sum(line.estimated_ms for line in lines)
+        + sum(beat.planned_hold_ms for beat in beats)
+        + 4_000
+    )
+    return _v3_record(
+        EpisodePackV3,
+        "episode",
+        "episode-pack-1",
+        "1",
+        episode_number=1,
+        lock_authority=v3_lock_authority(),
+        title_th="หนี้ที่ไม่มีใครบอก",
+        title_en="The Debt Nobody Mentioned",
+        synopsis="Fon reopens the stall and finds a ledger page with a second signature.",
+        recap_plan=None,
+        scenes=[scene],
+        cliffhanger_beat_id="beat-3",
+        lines=lines,
+        cta=CallToActionV3(
+            intent_line="ตอนต่อไป: ใครเซ็นรองให้ — follow for episode 2", estimated_ms=4_000
+        ),
+        psychology=[
+            PsychologyEntryV3(
+                character_demand_id=fon, start_state="grieving", end_state="suspicious"
+            ),
+            PsychologyEntryV3(
+                character_demand_id=lek, start_state="evasive", end_state="confessional"
+            ),
+        ],
+        promise="Each debt reveals a family choice.",
+        payoff_debt=["Who co-signed the loan"],
+        escalation="The creditor arrives early.",
+        estimated_runtime_ms=runtime,
+    )
+
+
+def v3_continuity_state() -> ContinuityStateV3:
+    pack = v3_episode_pack()
+    return _v3_record(
+        ContinuityStateV3,
+        "continuity",
+        "continuity-1",
+        "1",
+        episode_number=1,
+        characters=[
+            ContinuityCharacterV3(
+                character_demand_id=V3_FON_DEMAND,
+                outfit_demand_id=V3_FON_OUTFIT,
+                location_demand_id=V3_STALL_DEMAND,
+                known_secret_ids=["co_signed_debt"],
+                end_psychology="suspicious",
+            )
+        ],
+        story_clock=v3_story_time(day=1, time="10:15"),
+        wardrobe_history=[
+            WardrobeHistoryEntryV3(
+                story_day=1, character_demand_id=V3_FON_DEMAND, outfit_demand_id=V3_FON_OUTFIT
+            )
+        ],
+        source_pack_version=pack.version,
+        source_pack_sha256=pack.content_sha256,
+    )
+
+
+def v3_critic_report() -> CriticReportV3:
+    return _v3_record(
+        CriticReportV3,
+        "critic",
+        "critic-1",
+        "1",
+        scope="episode",
+        episode_number=1,
+        findings=[
+            CriticFindingV3(
+                severity="MAJOR",
+                rule_id="prop-continuity",
+                target=CriticTargetV3(kind="scene", ref="scene-1"),
+                evidence="The ledger prop is open on the counter after the beat that closes it.",
+            )
+        ],
+    )
+
+
+def v3_demand_list() -> SeasonDemandListV3:
+    return _v3_record(
+        SeasonDemandListV3,
+        "demands",
+        "demands",
+        demands=[
+            LogicalDemandV3(
+                kind="CHARACTER",
+                logical_key="fon",
+                demand_id=V3_FON_DEMAND,
+                tier="PRINCIPAL",
+                identity_coverage_required=True,
+                usage=[DemandUsageV3(episode_number=1, scene_ids=["scene-1"])],
+            ),
+            LogicalDemandV3(
+                kind="VOICE",
+                logical_key="fon",
+                demand_id=v3_demand_id(V3_SCOPE, "VOICE", "fon"),
+                emotions=["NEUTRAL", "ANGRY"],
+                usage=[DemandUsageV3(episode_number=1, scene_ids=["scene-1"])],
+            ),
+            LogicalDemandV3(
+                kind="LOCATION",
+                logical_key="stall",
+                demand_id=V3_STALL_DEMAND,
+                light_states=[
+                    LocationLightStateV3(
+                        light_state="morning",
+                        local_times=["09:30"],
+                        usage=[DemandUsageV3(episode_number=1, scene_ids=["scene-1"])],
+                    )
+                ],
+                usage=[DemandUsageV3(episode_number=1, scene_ids=["scene-1"])],
+            ),
+        ],
+    )
+
+
+def v3_extension_seam() -> ExtensionSeamV3:
+    return _v3_record(
+        ExtensionSeamV3,
+        "seam",
+        "seam",
+        threads=[
+            SeamThreadV3(
+                thread_id="land-title",
+                description="The land title has a second page nobody has read.",
+                open_payoff_debt_ids=["second_page"],
+                constraints=["The ending's sale must remain final."],
+                reserves_growth=True,
+                status="OPEN",
+            )
+        ],
+    )
+
+
+def v3_story_lock_binding() -> StoryLockBindingV3:
+    def ref(record) -> RecordRef:
+        return RecordRef(
+            record_id=record.record_id, version=record.version, content_sha256=record.content_sha256
+        )
+
+    bible = v3_season_bible()
+    pack = v3_episode_pack()
+    continuity = v3_continuity_state()
+    return _v3_record(
+        StoryLockBindingV3,
+        "story-lock",
+        "story-lock",
+        "0",
+        bible=ref(bible),
+        packs=[ref(pack)],
+        continuity=[ref(continuity)],
+        demand_list=ref(v3_demand_list()),
+        seam=ref(v3_extension_seam()),
+        tier_table=[TierTableEntryV3(character_key="fon", tier="PRINCIPAL")],
+        critic_reports=[ref(v3_critic_report())],
+    )
+
+
+V3_STORY_VALID_BUILDERS: dict[str, Callable[[], BaseModel]] = {
+    "ConceptIntakeV3": v3_concept_intake,
+    "ProposalRoundV3": v3_proposal_round,
+    "SeasonBibleV3": v3_season_bible,
+    "CharacterProfile": v3_character_profile,
+    "EpisodePackV3": v3_episode_pack,
+    "ContinuityStateV3": v3_continuity_state,
+    "CriticReportV3": v3_critic_report,
+    "SeasonDemandListV3": v3_demand_list,
+    "ExtensionSeamV3": v3_extension_seam,
+    "StoryLockBindingV3": v3_story_lock_binding,
 }
 
 
@@ -3487,6 +4079,138 @@ def invalid_cases() -> list[tuple[str, str, str, dict[str, Any]]]:
             "enabled_without_rights",
             "enabled preset needs a rights route",
             m(preset_record, _set("rights_route_id", None)),
+        ),
+        # --- B1 §2.3: the V3 story records --------------------------------------------
+        (
+            "ConceptIntakeV3",
+            "count_out_of_band",
+            "requested_episode_count outside the 20-30 band (B-T2)",
+            m(v3_concept_intake, _set("requested_episode_count", 10)),
+        ),
+        (
+            "ConceptIntakeV3",
+            "trend_mode_refused",
+            "only TITLE is admitted (C-N12; TREND is MODE_UNAVAILABLE at the route)",
+            m(v3_concept_intake, _set("mode", "TREND")),
+        ),
+        (
+            "ProposalRoundV3",
+            "single_proposal",
+            "a round carries 2-3 proposals",
+            m(v3_proposal_round, _set("proposals", [v3_proposal(1).model_dump(mode="json")])),
+        ),
+        (
+            "ProposalRoundV3",
+            "round_two_without_notes",
+            "a later round names the revision notes that produced it",
+            m(v3_proposal_round, _set("round", 2)),
+        ),
+        (
+            "SeasonBibleV3",
+            "joey_order_broken",
+            "bible sections must follow the Joey order",
+            _mutate(
+                v3_season_bible,
+                lambda payload: payload["sections"].reverse(),
+            ),
+        ),
+        (
+            "CharacterProfile",
+            "speaks_without_voice",
+            "a speaking character requires a voice descriptor",
+            _mutate(
+                v3_character_profile,
+                lambda payload: payload.update(voice_descriptor=None),
+            ),
+        ),
+        (
+            "EpisodePackV3",
+            "runtime_out_of_band",
+            "estimated_runtime_ms must lie in the 105-135 s band (B-T2: 180 s refused)",
+            m(
+                v3_episode_pack,
+                _set("estimated_runtime_ms", 180_000),
+            ),
+        ),
+        (
+            "EpisodePackV3",
+            "episode_number_in_extension_range",
+            "episode numbers >= 9000 are refused (OF-3; B-T2)",
+            m(v3_episode_pack, _set("episode_number", 9_000)),
+        ),
+        (
+            "EpisodePackV3",
+            "too_many_speakers",
+            "at most 5 distinct speakers per episode (MA19/O-12)",
+            _mutate(
+                v3_episode_pack,
+                lambda payload: [
+                    line.update(speaker=str(v3_demand_id(V3_SCOPE, "CHARACTER", f"extra-{i}")))
+                    for i, line in enumerate(payload["lines"])
+                ],
+            ),
+        ),
+        (
+            "EpisodePackV3",
+            "out_of_enum_emotion",
+            "emotion is a closed six-value vocabulary (O-B3; B-T7)",
+            _mutate(
+                v3_episode_pack,
+                lambda payload: payload["lines"][0].update(emotion="MELANCHOLY"),
+            ),
+        ),
+        (
+            "EpisodePackV3",
+            "fourth_location",
+            "at most 3 distinct locations per episode (O-B1/C-M13c)",
+            _mutate(
+                v3_episode_pack,
+                lambda payload: payload["scenes"][0]["location"].update(
+                    demand_id=str(v3_demand_id(V3_SCOPE, "LOCATION", "location-4"))
+                ),
+            ),
+        ),
+        (
+            "ContinuityStateV3",
+            "episode_number_in_extension_range",
+            "episode numbers >= 9000 are refused (OF-3)",
+            m(v3_continuity_state, _set("episode_number", 9_000)),
+        ),
+        (
+            "CriticReportV3",
+            "season_report_names_episode",
+            "a season report names no episode",
+            m(
+                v3_critic_report,
+                _set("scope", "season"),
+            ),
+        ),
+        (
+            "SeasonDemandListV3",
+            "kind_fields_mismatch",
+            "only a CHARACTER demand carries a tier",
+            _mutate(
+                v3_demand_list,
+                lambda payload: payload["demands"][1].update(tier="PRINCIPAL"),
+            ),
+        ),
+        (
+            "ExtensionSeamV3",
+            "unknown_thread_status",
+            "seam thread status is OPEN or RESOLVED (derived, C-M9)",
+            _mutate(
+                v3_extension_seam,
+                lambda payload: payload["threads"][0].update(status="PAUSED"),
+            ),
+        ),
+        (
+            "StoryLockBindingV3",
+            "continuity_count_mismatch",
+            "one continuity record per bound pack, in episode order",
+            _mutate(
+                v3_story_lock_binding,
+                lambda payload: payload["continuity"].append(payload["continuity"][0]),
+            ),
         ),
     ]
     v2_specific = {

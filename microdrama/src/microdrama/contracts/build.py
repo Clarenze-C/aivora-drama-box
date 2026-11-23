@@ -27,6 +27,7 @@ from microdrama.contracts import CONTRACT_VERSION
 from microdrama.contracts.examples import (
     EXTRA_VALID,
     V2_VALID_BUILDERS,
+    V3_STORY_VALID_BUILDERS,
     V3_VALID_BUILDERS,
     VALID_BUILDERS,
     invalid_cases,
@@ -34,6 +35,7 @@ from microdrama.contracts.examples import (
 from microdrama.contracts.hashing import canonical_hash
 from microdrama.contracts.registry import ALL_MODELS, CORE_PAYLOADS
 from microdrama.contracts.v2 import V2Record, verify_v2_record_hash
+from microdrama.contracts.v3_story import V3StoryRecord, verify_v3_record_hash
 
 ROOT = Path(__file__).resolve().parents[3] / "contracts"
 LEGACY_CONTRACT_VERSION = "1.16.0"
@@ -66,6 +68,10 @@ def _schema_generation(model: type[BaseModel]) -> tuple[str, str]:
         return "v2", CONTRACT_VERSION
     if model.__module__.endswith(".contracts.v3"):
         return "v3", CONTRACT_VERSION
+    # B1-2: contracts.v3_story is its own generation family — without this it
+    # would silently generate (and validate) as V1.
+    if model.__module__.endswith(".contracts.v3_story"):
+        return "v3_story", CONTRACT_VERSION
     return "v1", LEGACY_CONTRACT_VERSION
 
 
@@ -142,6 +148,7 @@ def render() -> dict[str, str]:
     valid.update(EXTRA_VALID)
     valid.update(V2_VALID_BUILDERS)
     valid.update(V3_VALID_BUILDERS)
+    valid.update(V3_STORY_VALID_BUILDERS)
     for example_name, builder in sorted(valid.items()):
         model_name = example_name.split("__", 1)[0]
         instance = builder()
@@ -164,7 +171,7 @@ def render() -> dict[str, str]:
             "reason": reason,
             "json_schema_rejects": _schema_rejects(schema, payload),
         }
-    for version_dir in ("v1", "v2", "v3"):
+    for version_dir in ("v1", "v2", "v3", "v3_story"):
         subset = {
             path: entry
             for path, entry in manifest.items()
@@ -183,6 +190,7 @@ def validate(files: dict[str, str]) -> list[str]:
             "examples/v1/manifest.json",
             "examples/v2/manifest.json",
             "examples/v3/manifest.json",
+            "examples/v3_story/manifest.json",
         )
         if path in files
     ]
@@ -201,6 +209,12 @@ def validate(files: dict[str, str]) -> list[str]:
                     verify_v2_record_hash(instance)
                 except ValueError as exc:
                     problems.append(f"{path}: invalid V2 content hash: {exc}")
+                    continue
+            if isinstance(instance, V3StoryRecord):
+                try:
+                    verify_v3_record_hash(instance)
+                except ValueError as exc:
+                    problems.append(f"{path}: invalid V3 content hash: {exc}")
                     continue
             if canonical_hash(instance) != entry["canonical_sha256"]:
                 problems.append(f"{path}: canonical hash not reproducible")

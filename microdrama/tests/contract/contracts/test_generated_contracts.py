@@ -11,6 +11,7 @@ from pathlib import Path
 from microdrama.contracts import CONTRACT_VERSION, build
 from microdrama.contracts.examples import (
     V2_VALID_BUILDERS,
+    V3_STORY_VALID_BUILDERS,
     V3_VALID_BUILDERS,
     VALID_BUILDERS,
     episode_review_view,
@@ -20,16 +21,22 @@ from microdrama.contracts.registry import ALL_MODELS, CORE_PAYLOADS
 from microdrama.contracts.routes import EpisodeReviewView
 
 MODULE_ROOT = Path(__file__).resolve().parents[3]
+#: B1's base commit — the frozen-baseline oracle for the V1/V2 artifact trees
+#: (the three contract modules are compared against the Phase A baseline
+#: `9757d42` itself; the artifacts against B1's base, because T031 R5's
+#: `PodCreateRequest.provision_models` / `ProviderOperationResult.sampler_ms`
+#: regen landed between the two — operator-approved, pre-B1).
+B1_BASE = "c52c9e9d9bb6faac31c73aab7430fe5367900da3"
 
 
 def test_every_spec_payload_has_valid_and_invalid_examples() -> None:
-    assert set(VALID_BUILDERS) | (set(V2_VALID_BUILDERS) - {"V1ManifestReadback"}) == set(
-        CORE_PAYLOADS
-    ) - set(V3_VALID_BUILDERS)
+    assert set(VALID_BUILDERS) | (set(V2_VALID_BUILDERS) - {"V1ManifestReadback"}) == (
+        set(CORE_PAYLOADS) - set(V3_VALID_BUILDERS) - set(V3_STORY_VALID_BUILDERS)
+    )
     assert {case[0] for case in invalid_cases()} >= set(CORE_PAYLOADS)
     assert (
-        len(CORE_PAYLOADS) == 84
-    )  # A1 §4: +V3DecisionCommand, +SeasonRevisionNote; A2 §6: +SeasonCostsV3; A3 §2.2: +V3ScopedStepInput, +TrackCancelledPayload, +TrackRewoundPayload; A4 §3.5: +V3AmendmentPlanRequest, +V3AmendmentConfirmCommand, +AmendmentImpact, +AmendmentAppliedPayload; A6a §8.4: +12 bot event payloads, +LlmRouteEdgePayload; A5 (C6/#474): +9 progress contracts (TabProgress, TabPrimaryAction, TabVector, WaitingItem, WaitRow, BudgetStateV3, ReleaseTodayRow, EpisodeBoardRow, V3SeasonProgress)
+        len(CORE_PAYLOADS) == 94
+    )  # A1 §4: +V3DecisionCommand, +SeasonRevisionNote; A2 §6: +SeasonCostsV3; A3 §2.2: +V3ScopedStepInput, +TrackCancelledPayload, +TrackRewoundPayload; A4 §3.5: +V3AmendmentPlanRequest, +V3AmendmentConfirmCommand, +AmendmentImpact, +AmendmentAppliedPayload; A6a §8.4: +12 bot event payloads, +LlmRouteEdgePayload; A5 (C6/#474): +9 progress contracts (TabProgress, TabPrimaryAction, TabVector, WaitingItem, WaitRow, BudgetStateV3, ReleaseTodayRow, EpisodeBoardRow, V3SeasonProgress); B1 §2.3: +10 V3 story records (ConceptIntakeV3, ProposalRoundV3, SeasonBibleV3, CharacterProfile, EpisodePackV3, ContinuityStateV3, CriticReportV3, SeasonDemandListV3, ExtensionSeamV3, StoryLockBindingV3)
 
 
 def test_generated_files_validate() -> None:
@@ -98,3 +105,95 @@ def test_structural_defects_are_rejected_by_the_published_schemas() -> None:
         )
         entry = manifest[f"examples/{version_dir}/invalid/{name}.json"]
         assert entry["json_schema_rejects"] is True, name
+
+
+# --- B1 (B1-2, OB-10): the no-drift oracle and the v3_story disjointness -------------------------
+
+
+def _git(*args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", "-C", MODULE_ROOT, *args], capture_output=True, text=True, check=False
+    )
+
+
+def test_b1_v1_v2_contract_modules_are_byte_identical_to_the_phase_a_baseline() -> None:
+    """B-T1/B-T2 (OB-10): the three V1/V2 contract modules are byte-identical to
+    the accepted Phase A baseline `9757d42` — B1's contract bump classifies and
+    registers without touching them."""
+    result = _git(
+        "diff",
+        "--exit-code",
+        "9757d42",
+        "--",
+        "src/microdrama/contracts/season.py",
+        "src/microdrama/contracts/v2.py",
+        "src/microdrama/contracts/primitives.py",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_b1_regenerated_v1_v2_artifacts_are_byte_identical_across_the_b1_diff() -> None:
+    """B-T1/B-T2 (OB-10): the committed V1/V2 (and v3) schema/example trees are
+    byte-identical across the B1 diff — `build.main(["--check"])` proves the
+    committed artifacts equal the regenerated ones, so an empty B1 diff over the
+    trees proves the regenerated artifacts are byte-identical. Only the new
+    `v3_story` trees appear."""
+    result = _git(
+        "diff",
+        "--exit-code",
+        B1_BASE,
+        "--",
+        "contracts/schemas/v1",
+        "contracts/schemas/v2",
+        "contracts/schemas/v3",
+        "contracts/examples/v1",
+        "contracts/examples/v2",
+        "contracts/examples/v3",
+        "contracts/VERSION",
+        "contracts/COMPATIBILITY.md",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_b1_no_v3_story_model_or_example_under_v1_or_v2() -> None:
+    """B-T2 (B1-2): the v1/v2 schema sets, example trees and manifests are
+    disjoint from `v3_story`'s — no B1 model or example appears under V1/V2."""
+    v3_story_models = set(V3_STORY_VALID_BUILDERS)
+    for version_dir in ("v1", "v2"):
+        schemas = {
+            path.name.removesuffix(".schema.json")
+            for path in (MODULE_ROOT / "contracts" / "schemas" / version_dir).glob("*.schema.json")
+        }
+        assert schemas.isdisjoint(v3_story_models)
+        examples = {
+            path.name.removesuffix(".json")
+            for path in (MODULE_ROOT / "contracts" / "examples" / version_dir).rglob("*.json")
+            if path.name != "manifest.json"
+        }
+        assert examples.isdisjoint(v3_story_models), version_dir
+        manifest = json.loads(
+            (MODULE_ROOT / "contracts" / "examples" / version_dir / "manifest.json").read_text()
+        )
+        assert all(entry["model"] not in v3_story_models for entry in manifest.values())
+    # and the classification agrees: every v3_story model generates as v3_story
+    for name in v3_story_models:
+        assert build._schema_generation(ALL_MODELS[name])[0] == "v3_story", name
+
+
+def test_b1_v3_story_examples_validate_under_their_own_manifest() -> None:
+    """B-T2 (B1-2): validation manifest discovery learned the v3_story family —
+    every valid example parses, hash-verifies, satisfies its generated schema
+    and reproduces its canonical hash (build.validate covers the merge)."""
+    files = build.render()
+    problems = build.validate(files)
+    assert problems == []
+    manifest = json.loads(files["examples/v3_story/manifest.json"])
+    assert sum(1 for entry in manifest.values() if entry["expect"] == "valid") == len(
+        V3_STORY_VALID_BUILDERS
+    )
+    invalid_models = {
+        case[0] for case in invalid_cases() if case[0] in set(V3_STORY_VALID_BUILDERS)
+    }
+    assert invalid_models == set(V3_STORY_VALID_BUILDERS), (
+        "every v3_story record needs at least one invalid example"
+    )

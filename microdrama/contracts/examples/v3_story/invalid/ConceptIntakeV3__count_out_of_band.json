@@ -1,0 +1,23 @@
+{
+  "content_sha256": "4506322110181f317a173889f27465ad2d3171675a9b7af4a06f7aec994a92f9",
+  "created_at": "2026-10-30T00:00:00Z",
+  "genre_hints": [
+    "family",
+    "drama"
+  ],
+  "idea_line": "หนี้ที่ไม่มีใครบอก — a daughter inherits a food stall and its hidden debt.",
+  "language": "th",
+  "mode": "TITLE",
+  "original_fiction": true,
+  "planning_scope_id": "0eae953a-b1d4-501d-9ab6-de7c6e01f0a5",
+  "record_id": "4bc3825a-a43e-5b5d-a2c1-6db8259371ba",
+  "requested_episode_count": 10,
+  "schema_version": "3.0",
+  "tone_hints": [
+    "quiet tension"
+  ],
+  "updated_at": "2026-10-30T00:00:00Z",
+  "valid_from": "2026-10-30T00:00:00Z",
+  "valid_until": null,
+  "version": 1
+}

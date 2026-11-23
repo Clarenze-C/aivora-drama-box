@@ -1,0 +1,24 @@
+{
+  "content_sha256": "c66145adb37c16af9fd1eef9ce9e564e018929ad3e5fcd415cf6525ca9d6c75c",
+  "created_at": "2026-10-30T00:00:00Z",
+  "episode_number": 1,
+  "findings": [
+    {
+      "evidence": "The ledger prop is open on the counter after the beat that closes it.",
+      "rule_id": "prop-continuity",
+      "severity": "MAJOR",
+      "target": {
+        "kind": "scene",
+        "ref": "scene-1"
+      }
+    }
+  ],
+  "planning_scope_id": "0eae953a-b1d4-501d-9ab6-de7c6e01f0a5",
+  "record_id": "20909a9f-6150-5641-a58d-a1f7913d564d",
+  "schema_version": "3.0",
+  "scope": "season",
+  "updated_at": "2026-10-30T00:00:00Z",
+  "valid_from": "2026-10-30T00:00:00Z",
+  "valid_until": null,
+  "version": 1
+}

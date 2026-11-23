@@ -1,0 +1,113 @@
+{
+  "content_sha256": "a3a71c53e58c1b16ca2425aa99e6ea4891602c4967e449c24566c3f5e52e54a1",
+  "created_at": "2026-10-30T00:00:00Z",
+  "generation_round": 1,
+  "intake_content_sha256": "4506322110181f317a173889f27465ad2d3171675a9b7af4a06f7aec994a92f9",
+  "intake_record_id": "4bc3825a-a43e-5b5d-a2c1-6db8259371ba",
+  "intake_version": 1,
+  "planning_scope_id": "0eae953a-b1d4-501d-9ab6-de7c6e01f0a5",
+  "proposals": [
+    {
+      "cast_briefs": [
+        {
+          "character_key": "fon",
+          "description": "Returning daughter, pragmatic, guarded.",
+          "name_en": "Fon",
+          "name_th": "ฝน",
+          "role": "lead"
+        },
+        {
+          "character_key": "lek",
+          "description": "Stall cook, loyal, hiding guilt.",
+          "name_en": "Uncle Lek",
+          "name_th": "ลุงเล็ก",
+          "role": "supporting"
+        },
+        {
+          "character_key": "nok",
+          "description": "Credit collector with a conscience.",
+          "name_en": "Nok",
+          "name_th": "นก",
+          "role": "supporting"
+        }
+      ],
+      "ending": "The co-signer is named; Fon chooses the stall over the land.",
+      "episode_count": 24,
+      "escalation_shape": "The deadline shortens each act; the creditor changes tactics twice.",
+      "extension_seam_sketch": "The land title has a second page nobody has read.",
+      "genre_tags": [
+        "family",
+        "drama"
+      ],
+      "logline": "A hidden family debt surfaces where a daughter least expects it.",
+      "originality_notes": "Original premise; no real persons, brands or events referenced.",
+      "premise": "Original fiction: family obligation against money pressure, in a Bangkok shophouse.",
+      "proposal_id": "3b1613c6-c554-5c54-8698-6c083415340c",
+      "rights_notes": "All characters and settings are original fiction.",
+      "season_promise": "Every episode ends with the debt one step closer to Fon.",
+      "target_length_ms": 120000,
+      "thesis_question": "What does a person owe the people who hid the truth from them?",
+      "title_en": "The Debt Nobody Mentioned",
+      "title_th": "หนี้ที่ไม่มีใครบอก",
+      "tone_tags": [
+        "quiet tension"
+      ],
+      "why_trend": "Debt-in-the-family stories share well in Thai short drama; the ledger hook is visual."
+    },
+    {
+      "cast_briefs": [
+        {
+          "character_key": "fon",
+          "description": "Returning daughter, pragmatic, guarded.",
+          "name_en": "Fon",
+          "name_th": "ฝน",
+          "role": "lead"
+        },
+        {
+          "character_key": "lek",
+          "description": "Stall cook, loyal, hiding guilt.",
+          "name_en": "Uncle Lek",
+          "name_th": "ลุงเล็ก",
+          "role": "supporting"
+        },
+        {
+          "character_key": "nok",
+          "description": "Credit collector with a conscience.",
+          "name_en": "Nok",
+          "name_th": "นก",
+          "role": "supporting"
+        }
+      ],
+      "ending": "The co-signer is named; Fon chooses the stall over the land.",
+      "episode_count": 24,
+      "escalation_shape": "The deadline shortens each act; the creditor changes tactics twice.",
+      "extension_seam_sketch": "The land title has a second page nobody has read.",
+      "genre_tags": [
+        "family",
+        "drama"
+      ],
+      "logline": "A hidden family debt surfaces where a daughter least expects it.",
+      "originality_notes": "Original premise; no real persons, brands or events referenced.",
+      "premise": "Original fiction: family obligation against money pressure, in a Bangkok shophouse.",
+      "proposal_id": "374f6271-89de-5728-92b8-809d3260a631",
+      "rights_notes": "All characters and settings are original fiction.",
+      "season_promise": "Every episode ends with the debt one step closer to Fon.",
+      "target_length_ms": 120000,
+      "thesis_question": "What does a person owe the people who hid the truth from them?",
+      "title_en": "The Red-Tag Ledger",
+      "title_th": "สมุดบัญชีป้ายแดง",
+      "tone_tags": [
+        "quiet tension"
+      ],
+      "why_trend": "Debt-in-the-family stories share well in Thai short drama; the ledger hook is visual."
+    }
+  ],
+  "record_id": "b5f8a426-2cf7-55cc-b6c6-f5314a4bfcd5",
+  "revision_note_refs": [],
+  "round": 2,
+  "schema_version": "3.0",
+  "updated_at": "2026-10-30T00:00:00Z",
+  "valid_from": "2026-10-30T00:00:00Z",
+  "valid_until": null,
+  "version": 1
+}

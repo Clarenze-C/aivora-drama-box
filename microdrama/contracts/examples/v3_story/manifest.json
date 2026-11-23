@@ -1,0 +1,148 @@
+{
+  "examples/v3_story/invalid/CharacterProfile__speaks_without_voice.json": {
+    "expect": "invalid",
+    "json_schema_rejects": false,
+    "model": "CharacterProfile",
+    "reason": "a speaking character requires a voice descriptor"
+  },
+  "examples/v3_story/invalid/ConceptIntakeV3__count_out_of_band.json": {
+    "expect": "invalid",
+    "json_schema_rejects": true,
+    "model": "ConceptIntakeV3",
+    "reason": "requested_episode_count outside the 20-30 band (B-T2)"
+  },
+  "examples/v3_story/invalid/ConceptIntakeV3__trend_mode_refused.json": {
+    "expect": "invalid",
+    "json_schema_rejects": true,
+    "model": "ConceptIntakeV3",
+    "reason": "only TITLE is admitted (C-N12; TREND is MODE_UNAVAILABLE at the route)"
+  },
+  "examples/v3_story/invalid/ContinuityStateV3__episode_number_in_extension_range.json": {
+    "expect": "invalid",
+    "json_schema_rejects": true,
+    "model": "ContinuityStateV3",
+    "reason": "episode numbers >= 9000 are refused (OF-3)"
+  },
+  "examples/v3_story/invalid/CriticReportV3__season_report_names_episode.json": {
+    "expect": "invalid",
+    "json_schema_rejects": false,
+    "model": "CriticReportV3",
+    "reason": "a season report names no episode"
+  },
+  "examples/v3_story/invalid/EpisodePackV3__episode_number_in_extension_range.json": {
+    "expect": "invalid",
+    "json_schema_rejects": true,
+    "model": "EpisodePackV3",
+    "reason": "episode numbers >= 9000 are refused (OF-3; B-T2)"
+  },
+  "examples/v3_story/invalid/EpisodePackV3__fourth_location.json": {
+    "expect": "invalid",
+    "json_schema_rejects": false,
+    "model": "EpisodePackV3",
+    "reason": "at most 3 distinct locations per episode (O-B1/C-M13c)"
+  },
+  "examples/v3_story/invalid/EpisodePackV3__out_of_enum_emotion.json": {
+    "expect": "invalid",
+    "json_schema_rejects": true,
+    "model": "EpisodePackV3",
+    "reason": "emotion is a closed six-value vocabulary (O-B3; B-T7)"
+  },
+  "examples/v3_story/invalid/EpisodePackV3__runtime_out_of_band.json": {
+    "expect": "invalid",
+    "json_schema_rejects": false,
+    "model": "EpisodePackV3",
+    "reason": "estimated_runtime_ms must lie in the 105-135 s band (B-T2: 180 s refused)"
+  },
+  "examples/v3_story/invalid/EpisodePackV3__too_many_speakers.json": {
+    "expect": "invalid",
+    "json_schema_rejects": false,
+    "model": "EpisodePackV3",
+    "reason": "at most 5 distinct speakers per episode (MA19/O-12)"
+  },
+  "examples/v3_story/invalid/ExtensionSeamV3__unknown_thread_status.json": {
+    "expect": "invalid",
+    "json_schema_rejects": true,
+    "model": "ExtensionSeamV3",
+    "reason": "seam thread status is OPEN or RESOLVED (derived, C-M9)"
+  },
+  "examples/v3_story/invalid/ProposalRoundV3__round_two_without_notes.json": {
+    "expect": "invalid",
+    "json_schema_rejects": false,
+    "model": "ProposalRoundV3",
+    "reason": "a later round names the revision notes that produced it"
+  },
+  "examples/v3_story/invalid/ProposalRoundV3__single_proposal.json": {
+    "expect": "invalid",
+    "json_schema_rejects": true,
+    "model": "ProposalRoundV3",
+    "reason": "a round carries 2-3 proposals"
+  },
+  "examples/v3_story/invalid/SeasonBibleV3__joey_order_broken.json": {
+    "expect": "invalid",
+    "json_schema_rejects": false,
+    "model": "SeasonBibleV3",
+    "reason": "bible sections must follow the Joey order"
+  },
+  "examples/v3_story/invalid/SeasonDemandListV3__kind_fields_mismatch.json": {
+    "expect": "invalid",
+    "json_schema_rejects": false,
+    "model": "SeasonDemandListV3",
+    "reason": "only a CHARACTER demand carries a tier"
+  },
+  "examples/v3_story/invalid/StoryLockBindingV3__continuity_count_mismatch.json": {
+    "expect": "invalid",
+    "json_schema_rejects": false,
+    "model": "StoryLockBindingV3",
+    "reason": "one continuity record per bound pack, in episode order"
+  },
+  "examples/v3_story/valid/CharacterProfile.json": {
+    "canonical_sha256": "7dc59832536622045cd3cdcd06f7e3bbcbf9fdaf5fae761ca1fdd321dce7f0c5",
+    "expect": "valid",
+    "model": "CharacterProfile"
+  },
+  "examples/v3_story/valid/ConceptIntakeV3.json": {
+    "canonical_sha256": "4b44007f9118f2891ae4ed830b3393d82d664ab0ec974ea8d1b1237c90ef7bad",
+    "expect": "valid",
+    "model": "ConceptIntakeV3"
+  },
+  "examples/v3_story/valid/ContinuityStateV3.json": {
+    "canonical_sha256": "9f2c329f51f460cbe21794f4ac11119b71b21584ff96708fdccdd22a9e81efb1",
+    "expect": "valid",
+    "model": "ContinuityStateV3"
+  },
+  "examples/v3_story/valid/CriticReportV3.json": {
+    "canonical_sha256": "974c450ad9fba458cac620a750ea8540760a8d144f03b7bb6ef0189eeb0905f3",
+    "expect": "valid",
+    "model": "CriticReportV3"
+  },
+  "examples/v3_story/valid/EpisodePackV3.json": {
+    "canonical_sha256": "2a64ce1645ab08663f39f1574764e4aea50bbb5254ee32a19ba7598776cd192f",
+    "expect": "valid",
+    "model": "EpisodePackV3"
+  },
+  "examples/v3_story/valid/ExtensionSeamV3.json": {
+    "canonical_sha256": "1056bf3f8e09e51009dd450d20ff624c7548dea1e6cc40e63e277e0b7d8db51e",
+    "expect": "valid",
+    "model": "ExtensionSeamV3"
+  },
+  "examples/v3_story/valid/ProposalRoundV3.json": {
+    "canonical_sha256": "9e88494951f55efd736a79072eef4a081e3d47522b6b704e4d0a9b2427db8eaf",
+    "expect": "valid",
+    "model": "ProposalRoundV3"
+  },
+  "examples/v3_story/valid/SeasonBibleV3.json": {
+    "canonical_sha256": "146b14ad28e21fd64d65ba99a5e3b255a6671e024434b1c063523f143029b874",
+    "expect": "valid",
+    "model": "SeasonBibleV3"
+  },
+  "examples/v3_story/valid/SeasonDemandListV3.json": {
+    "canonical_sha256": "2d48a709767d36aeb612d07a0a05177989db9ede6bfe32b677ba745a6ac7695a",
+    "expect": "valid",
+    "model": "SeasonDemandListV3"
+  },
+  "examples/v3_story/valid/StoryLockBindingV3.json": {
+    "canonical_sha256": "ebc3571efaab0fe576959b066f69fa6f839c6fd2f4f021c2ab8fe10ee25a0cfc",
+    "expect": "valid",
+    "model": "StoryLockBindingV3"
+  }
+}

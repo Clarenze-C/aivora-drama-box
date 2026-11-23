@@ -1,0 +1,805 @@
+{
+  "$defs": {
+    "CallToActionV3": {
+      "additionalProperties": false,
+      "description": "An intent line, <= 5 s. No template_id (C-N1): the copy resolves in E/F.",
+      "properties": {
+        "estimated_ms": {
+          "maximum": 5000,
+          "minimum": 0,
+          "title": "Estimated Ms",
+          "type": "integer"
+        },
+        "intent_line": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "title": "Intent Line",
+          "type": "string"
+        }
+      },
+      "required": [
+        "intent_line",
+        "estimated_ms"
+      ],
+      "title": "CallToActionV3",
+      "type": "object"
+    },
+    "CriticalTerm": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/CriticalTermKind"
+        },
+        "value_en": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Value En"
+        },
+        "value_th": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Value Th",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "value_th"
+      ],
+      "title": "CriticalTerm",
+      "type": "object"
+    },
+    "CriticalTermKind": {
+      "enum": [
+        "NAME",
+        "MONEY",
+        "NUMBER",
+        "NEGATION",
+        "RELATIONSHIP_TERM",
+        "DATE_TIME"
+      ],
+      "title": "CriticalTermKind",
+      "type": "string"
+    },
+    "DialogueLineV3": {
+      "additionalProperties": false,
+      "properties": {
+        "beat_id": {
+          "pattern": "^[a-z0-9][a-z0-9_.\\-]{0,119}$",
+          "title": "Beat Id",
+          "type": "string"
+        },
+        "critical_terms": {
+          "items": {
+            "$ref": "#/$defs/CriticalTerm"
+          },
+          "title": "Critical Terms",
+          "type": "array"
+        },
+        "delivery_note": {
+          "default": "",
+          "maxLength": 200,
+          "title": "Delivery Note",
+          "type": "string"
+        },
+        "emotion": {
+          "enum": [
+            "NEUTRAL",
+            "HAPPY",
+            "SAD",
+            "ANGRY",
+            "FEARFUL",
+            "SURPRISED"
+          ],
+          "title": "Emotion",
+          "type": "string"
+        },
+        "estimated_ms": {
+          "description": "Integer milliseconds > 0",
+          "exclusiveMinimum": 0,
+          "title": "Estimated Ms",
+          "type": "integer"
+        },
+        "line_id": {
+          "pattern": "^[a-z0-9][a-z0-9_.\\-]{0,119}$",
+          "title": "Line Id",
+          "type": "string"
+        },
+        "off_screen": {
+          "default": false,
+          "title": "Off Screen",
+          "type": "boolean"
+        },
+        "speaker": {
+          "format": "uuid",
+          "title": "Speaker",
+          "type": "string"
+        },
+        "text_en": {
+          "maxLength": 1000,
+          "minLength": 1,
+          "title": "Text En",
+          "type": "string"
+        },
+        "text_th": {
+          "maxLength": 1000,
+          "minLength": 1,
+          "title": "Text Th",
+          "type": "string"
+        },
+        "text_zh": {
+          "maxLength": 1000,
+          "minLength": 1,
+          "title": "Text Zh",
+          "type": "string"
+        }
+      },
+      "required": [
+        "line_id",
+        "beat_id",
+        "speaker",
+        "text_th",
+        "text_en",
+        "text_zh",
+        "emotion",
+        "estimated_ms"
+      ],
+      "title": "DialogueLineV3",
+      "type": "object"
+    },
+    "EpisodeSceneV3": {
+      "additionalProperties": false,
+      "properties": {
+        "beats": {
+          "items": {
+            "$ref": "#/$defs/PackBeatV3"
+          },
+          "minItems": 1,
+          "title": "Beats",
+          "type": "array"
+        },
+        "location": {
+          "$ref": "#/$defs/LocationRefV3"
+        },
+        "props": {
+          "items": {
+            "$ref": "#/$defs/PropRefV3"
+          },
+          "title": "Props",
+          "type": "array"
+        },
+        "scene_id": {
+          "pattern": "^[a-z0-9][a-z0-9_.\\-]{0,119}$",
+          "title": "Scene Id",
+          "type": "string"
+        },
+        "story_time": {
+          "$ref": "#/$defs/StoryTimeV3"
+        },
+        "visible_cast": {
+          "items": {
+            "$ref": "#/$defs/VisibleCastEntry"
+          },
+          "title": "Visible Cast",
+          "type": "array"
+        },
+        "wardrobe": {
+          "items": {
+            "$ref": "#/$defs/WardrobeRefV3"
+          },
+          "title": "Wardrobe",
+          "type": "array"
+        }
+      },
+      "required": [
+        "scene_id",
+        "story_time",
+        "location",
+        "beats"
+      ],
+      "title": "EpisodeSceneV3",
+      "type": "object"
+    },
+    "LocationRefV3": {
+      "additionalProperties": false,
+      "description": "A scene's location: the logical demand + the light state (OB-4).",
+      "properties": {
+        "demand_id": {
+          "format": "uuid",
+          "title": "Demand Id",
+          "type": "string"
+        },
+        "light_state": {
+          "pattern": "^[a-z0-9][a-z0-9_.\\-]{0,119}$",
+          "title": "Light State",
+          "type": "string"
+        }
+      },
+      "required": [
+        "demand_id",
+        "light_state"
+      ],
+      "title": "LocationRefV3",
+      "type": "object"
+    },
+    "LockAuthorityV3": {
+      "additionalProperties": false,
+      "description": "The LOCK authority (V3C-4): the approved proposal's hash + the event.",
+      "properties": {
+        "approval_event_id": {
+          "format": "uuid",
+          "title": "Approval Event Id",
+          "type": "string"
+        },
+        "proposal_content_sha256": {
+          "description": "Lowercase SHA-256 hex",
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Proposal Content Sha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "proposal_content_sha256",
+        "approval_event_id"
+      ],
+      "title": "LockAuthorityV3",
+      "type": "object"
+    },
+    "PackBeatV3": {
+      "additionalProperties": false,
+      "properties": {
+        "beat_id": {
+          "pattern": "^[a-z0-9][a-z0-9_.\\-]{0,119}$",
+          "title": "Beat Id",
+          "type": "string"
+        },
+        "effects": {
+          "items": {
+            "discriminator": {
+              "mapping": {
+                "PAYOFF_SETTLEMENT": "#/$defs/PayoffSettlementEffect",
+                "WARDROBE_CHANGE": "#/$defs/WardrobeChangeEffect"
+              },
+              "propertyName": "effect"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/WardrobeChangeEffect"
+              },
+              {
+                "$ref": "#/$defs/PayoffSettlementEffect"
+              }
+            ]
+          },
+          "title": "Effects",
+          "type": "array"
+        },
+        "line_ids": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9_.\\-]{0,119}$",
+            "type": "string"
+          },
+          "title": "Line Ids",
+          "type": "array"
+        },
+        "planned_hold_ms": {
+          "description": "Integer milliseconds > 0",
+          "exclusiveMinimum": 0,
+          "title": "Planned Hold Ms",
+          "type": "integer"
+        },
+        "reveals": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9_.\\-]{0,119}$",
+            "type": "string"
+          },
+          "title": "Reveals",
+          "type": "array"
+        },
+        "text": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "beat_id",
+        "text",
+        "planned_hold_ms"
+      ],
+      "title": "PackBeatV3",
+      "type": "object"
+    },
+    "PayoffSettlementEffect": {
+      "additionalProperties": false,
+      "description": "Settles a ledger debt by its stable ``debt_id`` (PB-12/PB5-5): the\nledger's ``PayoffDebt.debt_id`` is reused unchanged — nothing is added to\nit, and an unknown reference is CRITICAL (§6.2).",
+      "properties": {
+        "debt_id": {
+          "pattern": "^[a-z0-9][a-z0-9_.\\-]{0,119}$",
+          "title": "Debt Id",
+          "type": "string"
+        },
+        "effect": {
+          "const": "PAYOFF_SETTLEMENT",
+          "title": "Effect",
+          "type": "string"
+        },
+        "resolving_action": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "title": "Resolving Action",
+          "type": "string"
+        }
+      },
+      "required": [
+        "effect",
+        "debt_id",
+        "resolving_action"
+      ],
+      "title": "PayoffSettlementEffect",
+      "type": "object"
+    },
+    "PropRefV3": {
+      "additionalProperties": false,
+      "properties": {
+        "demand_id": {
+          "format": "uuid",
+          "title": "Demand Id",
+          "type": "string"
+        },
+        "holder_character_demand_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Holder Character Demand Id"
+        },
+        "state_key": {
+          "pattern": "^[a-z0-9][a-z0-9_.\\-]{0,119}$",
+          "title": "State Key",
+          "type": "string"
+        }
+      },
+      "required": [
+        "demand_id",
+        "state_key"
+      ],
+      "title": "PropRefV3",
+      "type": "object"
+    },
+    "PsychologyEntryV3": {
+      "additionalProperties": false,
+      "description": "Start/end states for each appearing principal or supporting character\n(C-M13a: \"appears\" = at least one line or one visible-cast entry).",
+      "properties": {
+        "character_demand_id": {
+          "format": "uuid",
+          "title": "Character Demand Id",
+          "type": "string"
+        },
+        "end_state": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "title": "End State",
+          "type": "string"
+        },
+        "start_state": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "title": "Start State",
+          "type": "string"
+        }
+      },
+      "required": [
+        "character_demand_id",
+        "start_state",
+        "end_state"
+      ],
+      "title": "PsychologyEntryV3",
+      "type": "object"
+    },
+    "RecapEntry": {
+      "additionalProperties": false,
+      "description": "A recap beat of episode n-1's pack and its lines (OB-17).",
+      "properties": {
+        "beat_id": {
+          "pattern": "^[a-z0-9][a-z0-9_.\\-]{0,119}$",
+          "title": "Beat Id",
+          "type": "string"
+        },
+        "line_ids": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9_.\\-]{0,119}$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Line Ids",
+          "type": "array"
+        }
+      },
+      "required": [
+        "beat_id",
+        "line_ids"
+      ],
+      "title": "RecapEntry",
+      "type": "object"
+    },
+    "RecapPlan": {
+      "additionalProperties": false,
+      "description": "Beats and lines of episode n-1's pack (the version this pack was planned\nagainst), with the Σ estimate <= 10 s. Empty for episode 1.",
+      "properties": {
+        "entries": {
+          "items": {
+            "$ref": "#/$defs/RecapEntry"
+          },
+          "minItems": 1,
+          "title": "Entries",
+          "type": "array"
+        },
+        "estimated_ms": {
+          "maximum": 10000,
+          "minimum": 0,
+          "title": "Estimated Ms",
+          "type": "integer"
+        },
+        "recap_source": {
+          "$ref": "#/$defs/RecordRef"
+        }
+      },
+      "required": [
+        "recap_source",
+        "entries",
+        "estimated_ms"
+      ],
+      "title": "RecapPlan",
+      "type": "object"
+    },
+    "RecordRef": {
+      "additionalProperties": false,
+      "description": "A member of a hashed set: identity triple ``(record_id, version, sha)``.",
+      "properties": {
+        "content_sha256": {
+          "description": "Lowercase SHA-256 hex",
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Content Sha256",
+          "type": "string"
+        },
+        "record_id": {
+          "format": "uuid",
+          "title": "Record Id",
+          "type": "string"
+        },
+        "version": {
+          "minimum": 1,
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "record_id",
+        "version",
+        "content_sha256"
+      ],
+      "title": "RecordRef",
+      "type": "object"
+    },
+    "StoryTimeV3": {
+      "additionalProperties": false,
+      "description": "The V2 ``StoryTime`` content (C-N10): story day, local time, setting.",
+      "properties": {
+        "local_time": {
+          "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$",
+          "title": "Local Time",
+          "type": "string"
+        },
+        "setting": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Setting",
+          "type": "string"
+        },
+        "story_day": {
+          "minimum": 1,
+          "title": "Story Day",
+          "type": "integer"
+        },
+        "timezone": {
+          "default": "Asia/Bangkok",
+          "title": "Timezone",
+          "type": "string"
+        }
+      },
+      "required": [
+        "story_day",
+        "local_time",
+        "setting"
+      ],
+      "title": "StoryTimeV3",
+      "type": "object"
+    },
+    "VisibleCastEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "demand_id": {
+          "format": "uuid",
+          "title": "Demand Id",
+          "type": "string"
+        },
+        "framing": {
+          "enum": [
+            "RECOGNISABLE",
+            "BACKGROUND"
+          ],
+          "title": "Framing",
+          "type": "string"
+        }
+      },
+      "required": [
+        "demand_id",
+        "framing"
+      ],
+      "title": "VisibleCastEntry",
+      "type": "object"
+    },
+    "WardrobeChangeEffect": {
+      "additionalProperties": false,
+      "properties": {
+        "effect": {
+          "const": "WARDROBE_CHANGE",
+          "title": "Effect",
+          "type": "string"
+        },
+        "subject_character_demand_id": {
+          "format": "uuid",
+          "title": "Subject Character Demand Id",
+          "type": "string"
+        },
+        "target_outfit_demand_id": {
+          "format": "uuid",
+          "title": "Target Outfit Demand Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "effect",
+        "subject_character_demand_id",
+        "target_outfit_demand_id"
+      ],
+      "title": "WardrobeChangeEffect",
+      "type": "object"
+    },
+    "WardrobeRefV3": {
+      "additionalProperties": false,
+      "properties": {
+        "appearance_state_demand_ids": {
+          "items": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Appearance State Demand Ids",
+          "type": "array"
+        },
+        "character_demand_id": {
+          "format": "uuid",
+          "title": "Character Demand Id",
+          "type": "string"
+        },
+        "outfit_demand_id": {
+          "format": "uuid",
+          "title": "Outfit Demand Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "character_demand_id",
+        "outfit_demand_id",
+        "appearance_state_demand_ids"
+      ],
+      "title": "WardrobeRefV3",
+      "type": "object"
+    }
+  },
+  "$id": "urn:microdrama:contracts:2.19.0:EpisodePackV3",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "cliffhanger_beat_id": {
+      "pattern": "^[a-z0-9][a-z0-9_.\\-]{0,119}$",
+      "title": "Cliffhanger Beat Id",
+      "type": "string"
+    },
+    "content_sha256": {
+      "description": "Lowercase SHA-256 hex",
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Content Sha256",
+      "type": "string"
+    },
+    "created_at": {
+      "format": "date-time",
+      "title": "Created At",
+      "type": "string"
+    },
+    "cta": {
+      "$ref": "#/$defs/CallToActionV3"
+    },
+    "duration_target_ms": {
+      "const": 120000,
+      "default": 120000,
+      "title": "Duration Target Ms",
+      "type": "integer"
+    },
+    "episode_number": {
+      "maximum": 8999,
+      "minimum": 1,
+      "title": "Episode Number",
+      "type": "integer"
+    },
+    "escalation": {
+      "maxLength": 20000,
+      "minLength": 1,
+      "title": "Escalation",
+      "type": "string"
+    },
+    "estimated_runtime_ms": {
+      "minimum": 1,
+      "title": "Estimated Runtime Ms",
+      "type": "integer"
+    },
+    "lines": {
+      "items": {
+        "$ref": "#/$defs/DialogueLineV3"
+      },
+      "minItems": 1,
+      "title": "Lines",
+      "type": "array"
+    },
+    "lock_authority": {
+      "$ref": "#/$defs/LockAuthorityV3"
+    },
+    "payoff_debt": {
+      "items": {
+        "maxLength": 20000,
+        "minLength": 1,
+        "type": "string"
+      },
+      "title": "Payoff Debt",
+      "type": "array"
+    },
+    "planning_scope_id": {
+      "format": "uuid",
+      "title": "Planning Scope Id",
+      "type": "string"
+    },
+    "promise": {
+      "maxLength": 20000,
+      "minLength": 1,
+      "title": "Promise",
+      "type": "string"
+    },
+    "psychology": {
+      "items": {
+        "$ref": "#/$defs/PsychologyEntryV3"
+      },
+      "minItems": 1,
+      "title": "Psychology",
+      "type": "array"
+    },
+    "recap_plan": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RecapPlan"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "record_id": {
+      "format": "uuid",
+      "title": "Record Id",
+      "type": "string"
+    },
+    "scenes": {
+      "items": {
+        "$ref": "#/$defs/EpisodeSceneV3"
+      },
+      "minItems": 1,
+      "title": "Scenes",
+      "type": "array"
+    },
+    "schema_version": {
+      "const": "3.0",
+      "default": "3.0",
+      "description": "V3 story payload; V1/V2 consumers must refuse it",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "synopsis": {
+      "maxLength": 20000,
+      "minLength": 1,
+      "title": "Synopsis",
+      "type": "string"
+    },
+    "title_en": {
+      "maxLength": 500,
+      "minLength": 1,
+      "title": "Title En",
+      "type": "string"
+    },
+    "title_th": {
+      "maxLength": 500,
+      "minLength": 1,
+      "title": "Title Th",
+      "type": "string"
+    },
+    "updated_at": {
+      "format": "date-time",
+      "title": "Updated At",
+      "type": "string"
+    },
+    "valid_from": {
+      "format": "date-time",
+      "title": "Valid From",
+      "type": "string"
+    },
+    "valid_until": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Valid Until"
+    },
+    "version": {
+      "minimum": 1,
+      "title": "Version",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "record_id",
+    "planning_scope_id",
+    "version",
+    "content_sha256",
+    "created_at",
+    "updated_at",
+    "valid_from",
+    "episode_number",
+    "lock_authority",
+    "title_th",
+    "title_en",
+    "synopsis",
+    "scenes",
+    "cliffhanger_beat_id",
+    "lines",
+    "cta",
+    "psychology",
+    "promise",
+    "escalation",
+    "estimated_runtime_ms"
+  ],
+  "title": "EpisodePackV3",
+  "type": "object"
+}

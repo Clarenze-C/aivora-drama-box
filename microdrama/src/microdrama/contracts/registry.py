@@ -149,4 +149,22 @@ V3_CORE_PAYLOADS: dict[str, type[BaseModel]] = {
     "V3SeasonProgress": v3_contracts.V3SeasonProgress,
 }
 CORE_PAYLOADS.update(V3_CORE_PAYLOADS)
+
+# B1 §2.3 (B1-2): the V3 story records publish under schemas/v3_story with their
+# own examples and manifest — classified by module, never as V1.
+from microdrama.contracts import v3_story as v3_story_contracts  # noqa: E402
+
+V3_STORY_CORE_PAYLOADS: dict[str, type[BaseModel]] = {
+    "ConceptIntakeV3": v3_story_contracts.ConceptIntakeV3,
+    "ProposalRoundV3": v3_story_contracts.ProposalRoundV3,
+    "SeasonBibleV3": v3_story_contracts.SeasonBibleV3,
+    "CharacterProfile": v3_story_contracts.CharacterProfile,
+    "EpisodePackV3": v3_story_contracts.EpisodePackV3,
+    "ContinuityStateV3": v3_story_contracts.ContinuityStateV3,
+    "CriticReportV3": v3_story_contracts.CriticReportV3,
+    "SeasonDemandListV3": v3_story_contracts.SeasonDemandListV3,
+    "ExtensionSeamV3": v3_story_contracts.ExtensionSeamV3,
+    "StoryLockBindingV3": v3_story_contracts.StoryLockBindingV3,
+}
+CORE_PAYLOADS.update(V3_STORY_CORE_PAYLOADS)
 ALL_MODELS: dict[str, type[BaseModel]] = {**CORE_PAYLOADS, **SUPPORTING_PAYLOADS}

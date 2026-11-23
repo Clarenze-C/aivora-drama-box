@@ -1,0 +1,867 @@
+{
+  "$defs": {
+    "BibleLocation": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "title": "Description",
+          "type": "string"
+        },
+        "light_language": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "title": "Light Language",
+          "type": "string"
+        },
+        "location_key": {
+          "pattern": "^[a-z0-9][a-z0-9_.\\-]{0,119}$",
+          "title": "Location Key",
+          "type": "string"
+        }
+      },
+      "required": [
+        "location_key",
+        "description",
+        "light_language"
+      ],
+      "title": "BibleLocation",
+      "type": "object"
+    },
+    "BibleSection": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "title": "Body",
+          "type": "string"
+        },
+        "section_path": {
+          "pattern": "^[a-z0-9][a-z0-9_.\\-]{0,119}$",
+          "title": "Section Path",
+          "type": "string"
+        }
+      },
+      "required": [
+        "section_path",
+        "body"
+      ],
+      "title": "BibleSection",
+      "type": "object"
+    },
+    "CharacterProfileFields": {
+      "additionalProperties": false,
+      "description": "The profile content (phase-B §2) — shared by the bible's embedded copies\nand the standalone promoted records (embedded copies are not rows, §2.1).",
+      "properties": {
+        "backstory": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "title": "Backstory",
+          "type": "string"
+        },
+        "character_key": {
+          "pattern": "^[a-z0-9][a-z0-9_.\\-]{0,119}$",
+          "title": "Character Key",
+          "type": "string"
+        },
+        "drift_exclusions": {
+          "items": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Drift Exclusions",
+          "type": "array"
+        },
+        "flaw": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "title": "Flaw",
+          "type": "string"
+        },
+        "goal": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "title": "Goal",
+          "type": "string"
+        },
+        "movement": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "title": "Movement",
+          "type": "string"
+        },
+        "narrative_function": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "title": "Narrative Function",
+          "type": "string"
+        },
+        "psychology_by_story_state": {
+          "items": {
+            "$ref": "#/$defs/PsychologyByState"
+          },
+          "title": "Psychology By Story State",
+          "type": "array"
+        },
+        "secret_ids": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9_.\\-]{0,119}$",
+            "type": "string"
+          },
+          "title": "Secret Ids",
+          "type": "array"
+        },
+        "speaks": {
+          "default": true,
+          "title": "Speaks",
+          "type": "boolean"
+        },
+        "speech": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "title": "Speech",
+          "type": "string"
+        },
+        "stillness": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "title": "Stillness",
+          "type": "string"
+        },
+        "strategy": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "title": "Strategy",
+          "type": "string"
+        },
+        "tier": {
+          "enum": [
+            "PRINCIPAL",
+            "SUPPORTING",
+            "EXTRA"
+          ],
+          "title": "Tier",
+          "type": "string"
+        },
+        "visual_lock": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "title": "Visual Lock",
+          "type": "string"
+        },
+        "voice_descriptor": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VoiceDescriptor"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "character_key",
+        "tier",
+        "narrative_function",
+        "visual_lock",
+        "backstory",
+        "speech",
+        "movement",
+        "stillness",
+        "goal",
+        "strategy",
+        "flaw"
+      ],
+      "title": "CharacterProfileFields",
+      "type": "object"
+    },
+    "ContinuityCharacterV3": {
+      "additionalProperties": false,
+      "properties": {
+        "appearance_state_demand_ids": {
+          "items": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "title": "Appearance State Demand Ids",
+          "type": "array"
+        },
+        "character_demand_id": {
+          "format": "uuid",
+          "title": "Character Demand Id",
+          "type": "string"
+        },
+        "end_psychology": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "title": "End Psychology",
+          "type": "string"
+        },
+        "known_secret_ids": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9_.\\-]{0,119}$",
+            "type": "string"
+          },
+          "title": "Known Secret Ids",
+          "type": "array"
+        },
+        "location_demand_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Location Demand Id"
+        },
+        "outfit_demand_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Outfit Demand Id"
+        }
+      },
+      "required": [
+        "character_demand_id",
+        "end_psychology"
+      ],
+      "title": "ContinuityCharacterV3",
+      "type": "object"
+    },
+    "ContinuityPropV3": {
+      "additionalProperties": false,
+      "properties": {
+        "holder_character_demand_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Holder Character Demand Id"
+        },
+        "prop_demand_id": {
+          "format": "uuid",
+          "title": "Prop Demand Id",
+          "type": "string"
+        },
+        "state_key": {
+          "pattern": "^[a-z0-9][a-z0-9_.\\-]{0,119}$",
+          "title": "State Key",
+          "type": "string"
+        }
+      },
+      "required": [
+        "prop_demand_id",
+        "state_key"
+      ],
+      "title": "ContinuityPropV3",
+      "type": "object"
+    },
+    "ExtrasRole": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "title": "Description",
+          "type": "string"
+        },
+        "framing": {
+          "enum": [
+            "RECOGNISABLE",
+            "BACKGROUND"
+          ],
+          "title": "Framing",
+          "type": "string"
+        },
+        "role_key": {
+          "pattern": "^[a-z0-9][a-z0-9_.\\-]{0,119}$",
+          "title": "Role Key",
+          "type": "string"
+        }
+      },
+      "required": [
+        "role_key",
+        "description",
+        "framing"
+      ],
+      "title": "ExtrasRole",
+      "type": "object"
+    },
+    "InitialContinuity": {
+      "additionalProperties": false,
+      "description": "The bible's seed state for episode 1 (C-N1) — no pack produced it, so it\ncarries no source-pack pins.",
+      "properties": {
+        "characters": {
+          "items": {
+            "$ref": "#/$defs/ContinuityCharacterV3"
+          },
+          "minItems": 1,
+          "title": "Characters",
+          "type": "array"
+        },
+        "episode_number": {
+          "maximum": 8999,
+          "minimum": 1,
+          "title": "Episode Number",
+          "type": "integer"
+        },
+        "props": {
+          "items": {
+            "$ref": "#/$defs/ContinuityPropV3"
+          },
+          "title": "Props",
+          "type": "array"
+        },
+        "story_clock": {
+          "$ref": "#/$defs/StoryTimeV3"
+        },
+        "wardrobe_history": {
+          "items": {
+            "$ref": "#/$defs/WardrobeHistoryEntryV3"
+          },
+          "title": "Wardrobe History",
+          "type": "array"
+        }
+      },
+      "required": [
+        "episode_number",
+        "characters",
+        "story_clock"
+      ],
+      "title": "InitialContinuity",
+      "type": "object"
+    },
+    "LockAuthorityV3": {
+      "additionalProperties": false,
+      "description": "The LOCK authority (V3C-4): the approved proposal's hash + the event.",
+      "properties": {
+        "approval_event_id": {
+          "format": "uuid",
+          "title": "Approval Event Id",
+          "type": "string"
+        },
+        "proposal_content_sha256": {
+          "description": "Lowercase SHA-256 hex",
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Proposal Content Sha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "proposal_content_sha256",
+        "approval_event_id"
+      ],
+      "title": "LockAuthorityV3",
+      "type": "object"
+    },
+    "PayoffDebt": {
+      "additionalProperties": false,
+      "properties": {
+        "debt_id": {
+          "pattern": "^[a-z0-9][a-z0-9_.\\-]{0,119}$",
+          "title": "Debt Id",
+          "type": "string"
+        },
+        "description": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "title": "Description",
+          "type": "string"
+        },
+        "due_episode": {
+          "minimum": 1,
+          "title": "Due Episode",
+          "type": "integer"
+        },
+        "status": {
+          "default": "OPEN",
+          "enum": [
+            "OPEN",
+            "PAID_OFF"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "debt_id",
+        "description",
+        "due_episode"
+      ],
+      "title": "PayoffDebt",
+      "type": "object"
+    },
+    "PsychologyByState": {
+      "additionalProperties": false,
+      "properties": {
+        "psychology": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "title": "Psychology",
+          "type": "string"
+        },
+        "state_name": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "State Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "state_name",
+        "psychology"
+      ],
+      "title": "PsychologyByState",
+      "type": "object"
+    },
+    "SeasonEscalation": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "title": "Description",
+          "type": "string"
+        },
+        "episode_number": {
+          "minimum": 1,
+          "title": "Episode Number",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "episode_number",
+        "description"
+      ],
+      "title": "SeasonEscalation",
+      "type": "object"
+    },
+    "SeasonStoryLedgerV3": {
+      "additionalProperties": false,
+      "description": "The ledger sibling: the V2 ``SeasonStoryLedger`` content (same\nvalidators) keyed to character keys — profiles are embedded in the bible.",
+      "properties": {
+        "approved_scope_hash": {
+          "description": "Lowercase SHA-256 hex",
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Approved Scope Hash",
+          "type": "string"
+        },
+        "character_keys": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9_.\\-]{0,119}$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Character Keys",
+          "type": "array"
+        },
+        "escalations": {
+          "items": {
+            "$ref": "#/$defs/SeasonEscalation"
+          },
+          "minItems": 1,
+          "title": "Escalations",
+          "type": "array"
+        },
+        "payoff_debts": {
+          "items": {
+            "$ref": "#/$defs/PayoffDebt"
+          },
+          "minItems": 1,
+          "title": "Payoff Debts",
+          "type": "array"
+        },
+        "promise": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "title": "Promise",
+          "type": "string"
+        }
+      },
+      "required": [
+        "approved_scope_hash",
+        "promise",
+        "payoff_debts",
+        "escalations",
+        "character_keys"
+      ],
+      "title": "SeasonStoryLedgerV3",
+      "type": "object"
+    },
+    "SecretEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "fact": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "title": "Fact",
+          "type": "string"
+        },
+        "held_by_character_id": {
+          "pattern": "^[a-z0-9][a-z0-9_.\\-]{0,119}$",
+          "title": "Held By Character Id",
+          "type": "string"
+        },
+        "known_by_character_ids": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9_.\\-]{0,119}$",
+            "type": "string"
+          },
+          "title": "Known By Character Ids",
+          "type": "array"
+        },
+        "planned_reveal_episode": {
+          "minimum": 1,
+          "title": "Planned Reveal Episode",
+          "type": "integer"
+        },
+        "secret_id": {
+          "pattern": "^[a-z0-9][a-z0-9_.\\-]{0,119}$",
+          "title": "Secret Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "secret_id",
+        "held_by_character_id",
+        "fact",
+        "planned_reveal_episode"
+      ],
+      "title": "SecretEntry",
+      "type": "object"
+    },
+    "SecretLedgerV3": {
+      "additionalProperties": false,
+      "properties": {
+        "secrets": {
+          "items": {
+            "$ref": "#/$defs/SecretEntry"
+          },
+          "minItems": 1,
+          "title": "Secrets",
+          "type": "array"
+        }
+      },
+      "required": [
+        "secrets"
+      ],
+      "title": "SecretLedgerV3",
+      "type": "object"
+    },
+    "StoryTimeV3": {
+      "additionalProperties": false,
+      "description": "The V2 ``StoryTime`` content (C-N10): story day, local time, setting.",
+      "properties": {
+        "local_time": {
+          "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$",
+          "title": "Local Time",
+          "type": "string"
+        },
+        "setting": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Setting",
+          "type": "string"
+        },
+        "story_day": {
+          "minimum": 1,
+          "title": "Story Day",
+          "type": "integer"
+        },
+        "timezone": {
+          "default": "Asia/Bangkok",
+          "title": "Timezone",
+          "type": "string"
+        }
+      },
+      "required": [
+        "story_day",
+        "local_time",
+        "setting"
+      ],
+      "title": "StoryTimeV3",
+      "type": "object"
+    },
+    "TbdEntry": {
+      "additionalProperties": false,
+      "description": "The declared TBD form (C-N11): a field path plus the reason.",
+      "properties": {
+        "field_path": {
+          "pattern": "^[a-z0-9][a-z0-9_.\\-]{0,119}$",
+          "title": "Field Path",
+          "type": "string"
+        },
+        "reason": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "field_path",
+        "reason"
+      ],
+      "title": "TbdEntry",
+      "type": "object"
+    },
+    "VoiceDescriptor": {
+      "additionalProperties": false,
+      "description": "Required when the character speaks (§2): gender, age band, pitch, timbre,\npace, accent/dialect, emotional baseline.",
+      "properties": {
+        "accent_dialect": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Accent Dialect",
+          "type": "string"
+        },
+        "age_band": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Age Band",
+          "type": "string"
+        },
+        "emotional_baseline": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Emotional Baseline",
+          "type": "string"
+        },
+        "gender": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Gender",
+          "type": "string"
+        },
+        "pace": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Pace",
+          "type": "string"
+        },
+        "pitch": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Pitch",
+          "type": "string"
+        },
+        "timbre": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Timbre",
+          "type": "string"
+        }
+      },
+      "required": [
+        "gender",
+        "age_band",
+        "pitch",
+        "timbre",
+        "pace",
+        "accent_dialect",
+        "emotional_baseline"
+      ],
+      "title": "VoiceDescriptor",
+      "type": "object"
+    },
+    "WardrobeHistoryEntryV3": {
+      "additionalProperties": false,
+      "properties": {
+        "character_demand_id": {
+          "format": "uuid",
+          "title": "Character Demand Id",
+          "type": "string"
+        },
+        "outfit_demand_id": {
+          "format": "uuid",
+          "title": "Outfit Demand Id",
+          "type": "string"
+        },
+        "story_day": {
+          "minimum": 1,
+          "title": "Story Day",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "story_day",
+        "character_demand_id",
+        "outfit_demand_id"
+      ],
+      "title": "WardrobeHistoryEntryV3",
+      "type": "object"
+    }
+  },
+  "$id": "urn:microdrama:contracts:2.19.0:SeasonBibleV3",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "characters": {
+      "items": {
+        "$ref": "#/$defs/CharacterProfileFields"
+      },
+      "minItems": 1,
+      "title": "Characters",
+      "type": "array"
+    },
+    "content_sha256": {
+      "description": "Lowercase SHA-256 hex",
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Content Sha256",
+      "type": "string"
+    },
+    "created_at": {
+      "format": "date-time",
+      "title": "Created At",
+      "type": "string"
+    },
+    "extras_roles": {
+      "items": {
+        "$ref": "#/$defs/ExtrasRole"
+      },
+      "title": "Extras Roles",
+      "type": "array"
+    },
+    "initial_continuity": {
+      "$ref": "#/$defs/InitialContinuity"
+    },
+    "locations": {
+      "items": {
+        "$ref": "#/$defs/BibleLocation"
+      },
+      "minItems": 1,
+      "title": "Locations",
+      "type": "array"
+    },
+    "lock_authority": {
+      "$ref": "#/$defs/LockAuthorityV3"
+    },
+    "logline": {
+      "maxLength": 500,
+      "minLength": 1,
+      "title": "Logline",
+      "type": "string"
+    },
+    "planning_scope_id": {
+      "format": "uuid",
+      "title": "Planning Scope Id",
+      "type": "string"
+    },
+    "record_id": {
+      "format": "uuid",
+      "title": "Record Id",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "3.0",
+      "default": "3.0",
+      "description": "V3 story payload; V1/V2 consumers must refuse it",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "secret_ledger": {
+      "$ref": "#/$defs/SecretLedgerV3"
+    },
+    "sections": {
+      "items": {
+        "$ref": "#/$defs/BibleSection"
+      },
+      "minItems": 1,
+      "title": "Sections",
+      "type": "array"
+    },
+    "story_ledger": {
+      "$ref": "#/$defs/SeasonStoryLedgerV3"
+    },
+    "tbd": {
+      "items": {
+        "$ref": "#/$defs/TbdEntry"
+      },
+      "title": "Tbd",
+      "type": "array"
+    },
+    "title_en": {
+      "maxLength": 500,
+      "minLength": 1,
+      "title": "Title En",
+      "type": "string"
+    },
+    "title_th": {
+      "maxLength": 500,
+      "minLength": 1,
+      "title": "Title Th",
+      "type": "string"
+    },
+    "updated_at": {
+      "format": "date-time",
+      "title": "Updated At",
+      "type": "string"
+    },
+    "valid_from": {
+      "format": "date-time",
+      "title": "Valid From",
+      "type": "string"
+    },
+    "valid_until": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Valid Until"
+    },
+    "version": {
+      "minimum": 1,
+      "title": "Version",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "record_id",
+    "planning_scope_id",
+    "version",
+    "content_sha256",
+    "created_at",
+    "updated_at",
+    "valid_from",
+    "lock_authority",
+    "title_th",
+    "title_en",
+    "logline",
+    "sections",
+    "locations",
+    "characters",
+    "secret_ledger",
+    "story_ledger",
+    "initial_continuity"
+  ],
+  "title": "SeasonBibleV3",
+  "type": "object"
+}

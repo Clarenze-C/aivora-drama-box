@@ -1,0 +1,274 @@
+{
+  "$defs": {
+    "DemandUsageV3": {
+      "additionalProperties": false,
+      "properties": {
+        "episode_number": {
+          "minimum": 1,
+          "title": "Episode Number",
+          "type": "integer"
+        },
+        "scene_ids": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9_.\\-]{0,119}$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Scene Ids",
+          "type": "array"
+        }
+      },
+      "required": [
+        "episode_number",
+        "scene_ids"
+      ],
+      "title": "DemandUsageV3",
+      "type": "object"
+    },
+    "LocationLightStateV3": {
+      "additionalProperties": false,
+      "properties": {
+        "light_state": {
+          "pattern": "^[a-z0-9][a-z0-9_.\\-]{0,119}$",
+          "title": "Light State",
+          "type": "string"
+        },
+        "local_times": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 64,
+          "minItems": 1,
+          "title": "Local Times",
+          "type": "array"
+        },
+        "usage": {
+          "items": {
+            "$ref": "#/$defs/DemandUsageV3"
+          },
+          "minItems": 1,
+          "title": "Usage",
+          "type": "array"
+        }
+      },
+      "required": [
+        "light_state",
+        "local_times",
+        "usage"
+      ],
+      "title": "LocationLightStateV3",
+      "type": "object"
+    },
+    "LogicalDemandV3": {
+      "additionalProperties": false,
+      "properties": {
+        "demand_id": {
+          "format": "uuid",
+          "title": "Demand Id",
+          "type": "string"
+        },
+        "emotions": {
+          "items": {
+            "enum": [
+              "NEUTRAL",
+              "HAPPY",
+              "SAD",
+              "ANGRY",
+              "FEARFUL",
+              "SURPRISED"
+            ],
+            "type": "string"
+          },
+          "title": "Emotions",
+          "type": "array"
+        },
+        "framing": {
+          "anyOf": [
+            {
+              "enum": [
+                "RECOGNISABLE",
+                "BACKGROUND"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Framing"
+        },
+        "identity_coverage_required": {
+          "default": false,
+          "title": "Identity Coverage Required",
+          "type": "boolean"
+        },
+        "kind": {
+          "enum": [
+            "CHARACTER",
+            "OUTFIT",
+            "APPEARANCE_STATE",
+            "PROP",
+            "LOCATION",
+            "EXTRAS_ROLE",
+            "VOICE"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "light_states": {
+          "items": {
+            "$ref": "#/$defs/LocationLightStateV3"
+          },
+          "title": "Light States",
+          "type": "array"
+        },
+        "logical_key": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Logical Key",
+          "type": "string"
+        },
+        "merged_from_role_key": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9_.\\-]{0,119}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Merged From Role Key"
+        },
+        "proof_prop": {
+          "default": false,
+          "title": "Proof Prop",
+          "type": "boolean"
+        },
+        "story_days_worn": {
+          "items": {
+            "type": "integer"
+          },
+          "title": "Story Days Worn",
+          "type": "array"
+        },
+        "tier": {
+          "anyOf": [
+            {
+              "enum": [
+                "PRINCIPAL",
+                "SUPPORTING",
+                "EXTRA"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tier"
+        },
+        "usage": {
+          "items": {
+            "$ref": "#/$defs/DemandUsageV3"
+          },
+          "minItems": 1,
+          "title": "Usage",
+          "type": "array"
+        }
+      },
+      "required": [
+        "kind",
+        "logical_key",
+        "demand_id",
+        "usage"
+      ],
+      "title": "LogicalDemandV3",
+      "type": "object"
+    }
+  },
+  "$id": "urn:microdrama:contracts:2.19.0:SeasonDemandListV3",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "content_sha256": {
+      "description": "Lowercase SHA-256 hex",
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Content Sha256",
+      "type": "string"
+    },
+    "created_at": {
+      "format": "date-time",
+      "title": "Created At",
+      "type": "string"
+    },
+    "demands": {
+      "items": {
+        "$ref": "#/$defs/LogicalDemandV3"
+      },
+      "minItems": 1,
+      "title": "Demands",
+      "type": "array"
+    },
+    "planning_scope_id": {
+      "format": "uuid",
+      "title": "Planning Scope Id",
+      "type": "string"
+    },
+    "record_id": {
+      "format": "uuid",
+      "title": "Record Id",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "3.0",
+      "default": "3.0",
+      "description": "V3 story payload; V1/V2 consumers must refuse it",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "updated_at": {
+      "format": "date-time",
+      "title": "Updated At",
+      "type": "string"
+    },
+    "valid_from": {
+      "format": "date-time",
+      "title": "Valid From",
+      "type": "string"
+    },
+    "valid_until": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Valid Until"
+    },
+    "version": {
+      "minimum": 1,
+      "title": "Version",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "record_id",
+    "planning_scope_id",
+    "version",
+    "content_sha256",
+    "created_at",
+    "updated_at",
+    "valid_from",
+    "demands"
+  ],
+  "title": "SeasonDemandListV3",
+  "type": "object"
+}

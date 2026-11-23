@@ -1,0 +1,126 @@
+{
+  "$id": "urn:microdrama:contracts:2.19.0:ConceptIntakeV3",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "content_sha256": {
+      "description": "Lowercase SHA-256 hex",
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Content Sha256",
+      "type": "string"
+    },
+    "created_at": {
+      "format": "date-time",
+      "title": "Created At",
+      "type": "string"
+    },
+    "genre_hints": {
+      "items": {
+        "maxLength": 500,
+        "minLength": 1,
+        "type": "string"
+      },
+      "maxItems": 8,
+      "title": "Genre Hints",
+      "type": "array"
+    },
+    "idea_line": {
+      "maxLength": 300,
+      "minLength": 1,
+      "title": "Idea Line",
+      "type": "string"
+    },
+    "language": {
+      "const": "th",
+      "default": "th",
+      "title": "Language",
+      "type": "string"
+    },
+    "mode": {
+      "const": "TITLE",
+      "default": "TITLE",
+      "title": "Mode",
+      "type": "string"
+    },
+    "original_fiction": {
+      "const": true,
+      "default": true,
+      "title": "Original Fiction",
+      "type": "boolean"
+    },
+    "planning_scope_id": {
+      "format": "uuid",
+      "title": "Planning Scope Id",
+      "type": "string"
+    },
+    "record_id": {
+      "format": "uuid",
+      "title": "Record Id",
+      "type": "string"
+    },
+    "requested_episode_count": {
+      "default": 24,
+      "maximum": 30,
+      "minimum": 20,
+      "title": "Requested Episode Count",
+      "type": "integer"
+    },
+    "schema_version": {
+      "const": "3.0",
+      "default": "3.0",
+      "description": "V3 story payload; V1/V2 consumers must refuse it",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "tone_hints": {
+      "items": {
+        "maxLength": 500,
+        "minLength": 1,
+        "type": "string"
+      },
+      "maxItems": 8,
+      "title": "Tone Hints",
+      "type": "array"
+    },
+    "updated_at": {
+      "format": "date-time",
+      "title": "Updated At",
+      "type": "string"
+    },
+    "valid_from": {
+      "format": "date-time",
+      "title": "Valid From",
+      "type": "string"
+    },
+    "valid_until": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Valid Until"
+    },
+    "version": {
+      "minimum": 1,
+      "title": "Version",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "record_id",
+    "planning_scope_id",
+    "version",
+    "content_sha256",
+    "created_at",
+    "updated_at",
+    "valid_from",
+    "idea_line"
+  ],
+  "title": "ConceptIntakeV3",
+  "type": "object"
+}

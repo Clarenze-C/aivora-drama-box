@@ -1,0 +1,25 @@
+{
+  "content_sha256": "f38ad67306e9face358f6b2009189568eaedd3b7740903f640247f45e8d1c545",
+  "created_at": "2026-10-30T00:00:00Z",
+  "planning_scope_id": "0eae953a-b1d4-501d-9ab6-de7c6e01f0a5",
+  "record_id": "c9923225-774f-547e-8991-a0ee94b8d763",
+  "schema_version": "3.0",
+  "threads": [
+    {
+      "constraints": [
+        "The ending's sale must remain final."
+      ],
+      "description": "The land title has a second page nobody has read.",
+      "open_payoff_debt_ids": [
+        "second_page"
+      ],
+      "reserves_growth": true,
+      "status": "OPEN",
+      "thread_id": "land-title"
+    }
+  ],
+  "updated_at": "2026-10-30T00:00:00Z",
+  "valid_from": "2026-10-30T00:00:00Z",
+  "valid_until": null,
+  "version": 1
+}
