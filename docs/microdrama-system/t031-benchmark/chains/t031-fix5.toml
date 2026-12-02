@@ -1,0 +1,19 @@
+# ai-chain: T031 fix5 (T014 template mapping, pre-pod claim check, paid-path rehearsal, billing finality). Opus orchestrator 23 Nov.
+name = "dramabox-t031-fix5"
+workstream = "drama-box"
+cwd = "/root/AIVORA/drama-box/.scratch/t031-fix4"
+build_brief = "/root/AIVORA/drama-box/docs/microdrama-system/t031-benchmark/t031-fix5-build-brief.md"
+out_dir = "/root/AIVORA/drama-box/docs/microdrama-system/t031-benchmark/chains/t031-fix5"
+scope = ["^microdrama/.*", "^docs/microdrama-system/t031-benchmark/PAID-RUN-SHEET\\.md$"]  # the brief (P3) requires the run-sheet step (orchestrator 23 Nov 22:40Z)
+safety_path = true
+size = "M"  # auto-resize: fix round waited for L admission (operator 23 Nov 17:20Z ruling)
+build_effort = "xhigh"
+fix_effort = "high"
+review_effort = "xhigh"
+check_effort = "high"
+verify_timeout_s = 10800
+verify = [
+  "head -3 /root/AIVORA/drama-box/docs/microdrama-system/t031-benchmark/t031-fix5-REPORT.md | grep -qE 'T031 FIX5: (DONE|NEEDS RULING)'",
+  "cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH PYTEST_ADDOPTS='-p no:cacheprovider --basetemp=/tmp/claude-0/t031-fix5-check-basetemp' make check",
+  "cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH make pilot",
+]

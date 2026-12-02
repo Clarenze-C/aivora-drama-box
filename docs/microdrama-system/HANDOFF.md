@@ -1,10 +1,79 @@
-# Drama Box microdrama handoff — updated 22 November 2026 UTC
+# Drama Box microdrama handoff — updated 2 December 2026 UTC
 
 ## CURRENT — read this first (11 Nov 2026 18:35Z, Opus orchestrator session 21694f19, final handoff)
 
 Everything below this section is history. This section is the live state.
 
-### RESUME HERE: 22 Nov 17:05Z (Opus session 63a3d0ba; Opus reset 15:59Z, week 0%; operator: routing only, keep Opus quota)
+### RESUME HERE: 2 Dec 23:50Z (Opus session 2d47642d; status refresh, nothing re-ruled)
+
+**State.** Phase A is done (22 Nov), T031 is closed (27 Nov), and phase B has shipped: B1 to B6, all on the autonomy
+rule above. Phase C is building. Order (SPEC-v3 §15): C → D → E → F → G.
+
+| Package | Head | Shipped | Open findings carried forward |
+|---|---|---|---|
+| B5 | `feat/b5-lock` | 29 Nov 20:15Z, ship-and-card | 4 BLOCKING (#570–#573) → B6 P0.5 |
+| B6 | `feat/b6-tabs` @ `f61ed42` | 2 Dec 06:28Z, ship-and-card (`c1-pipe`) | 5 BLOCKING in `chains/b6/CHECK.md` → C1 P0.5 (`71cc7e3`). The production worker's story handlers stay phase G (DECISIONS 1 Dec 07:55Z) |
+| C1 | `feat/c1-records` in `.scratch/c1-records` | building | — |
+
+B6's route there: build 30 Nov 21:25Z → review NO-GO with 10 BLOCKING → fix `ca296e3` closed 8 → verify2 hit two red
+herrings: a date bomb (`f61ed42`, Flash) and load timeouts (re-run unchanged). Check 2 Dec 06:20Z: 5 BLOCKING still
+open.
+
+**Running.**
+- Unit `c1-pipe` (`pkg-next.sh b6 c1`) runs ai-chain `dramabox-c1` (L, GLM-5.4 xhigh), started 06:28Z from `f61ed42`.
+- P0.5 (`7d007c0` V1 lock order, `71cc7e3` B6 carry-over + demand-list `prop_states` #571) and P1–P13 (migrations
+  0085–0091, contracts, store, references, locks, records, lock tracer) are committed. P14, the crossing register,
+  is the last package; at 23:40Z it was running.
+- The build hit the z.ai window 4 times on 2 Dec (07:11, 09:04, 14:50, 20:56Z) and resumed after each reset.
+- Then: verify → Codex review → one fix → one check (round budget). Report: `v3-workflow/c1-build-REPORT.md`.
+
+**Next.**
+1. When `dramabox-c1` ends: accept-read `c1-build-REPORT.md` and `chains/c1/REPORT.md`; exit 3 → ship-and-card,
+   leftovers into C2's P0.5.
+2. Draft C2 (GLM brief → one Codex critique → revise). C2 reads the demand list; #571 landed in C1 P0.5.
+3. Host load: verify2 runs have flaked under load ~20–32 on 8 CPUs (syncthing ~90%, MT5, VS Code server). The CPU
+   watchdog killed this Opus session at 23:37Z (its `claude` exemption misses the full path); operator fix pending.
+
+**Housekeeping.**
+- Docs for B2–C1 (briefs, reports, chain outputs, T031 fix4–fix6) were committed on `feat/microdrama-m0-m4` on 2 Dec,
+  and the branch is pushed. Code for B2–C1 lives only on the local package branches (`feat/b6-tabs`,
+  `feat/c1-records`); `feat/microdrama-m0-m4` is not fast-forwarded past B1.
+- Not committed: `.bak*` copies, and the stray `docs/microdrama-system/v3/workflow/` (3 files, from a path typo; move
+  them into `v3-workflow/` or delete).
+- Operator items from 24 Nov, not re-checked on 2 Dec: Codex app-server version, the `models.json` build-luna diff,
+  the Joey-method "never embedded" ruling before any live run, and `ENABLE_TOOL_SEARCH=false` in the build role.
+
+### RESUME HERE (superseded): 24 Nov 18:05Z (Opus session 63a3d0ba; operator driving 8 h, FULL AUTONOMY for phase B from 16:20Z)
+
+**Autonomy rule (DECISIONS 24 Nov 16:20Z).**
+- B packages: a BLOCKING finding still open after the check means "ship and card". The exception is a data-loss path,
+  which gets one extra round and then ships and cards.
+- T031 (money path): one more scoped round if needed. Run 3 stays inside the $8 cap, on one secure A40.
+
+**Running units.** Read each log with `journalctl -u UNIT -o cat | grep '^\['`. Scripts are in `.scratch/orchestrator-scripts/`.
+
+| Unit | What |
+|---|---|
+| `t031fix6-pipe` (`t031-fix6-pipe.sh`) → `t031fix6r-pipe` (`t031-fix6r-pipe.sh`) | **25 Nov 17:54Z:** fix6 built (`9f45eec`, `t031-fix6-REPORT.md` accepted: F1 option b, F2 incident `PROVIDER_BILLED_AFTER_TERMINATION`, F3 guard + audited `--stop-running`). Its `make check` failed on ONE test: the fix5 rehearsal stops at billing-settle (`PENDING_PROVIDER_FINALITY`), which is run 4's pre-flight gate. `t031fix6r-pipe` has GLM fix that regression (`t031-fix6-regress-brief.md`, M, after the 19:28Z z.ai reset), then resumes the fix6 chain at verify → review → fix → check. Wind-down sequence: `t031-fix6-REPORT.md` "Wind-down on the paid DB". **Before that:** T031 is blocked at admission (DECISIONS 25 Nov 06:55Z). Run 3's pod was killed at 01:13Z by Opus's loop sweep (incident 02:55Z). Run 4 (`t031-run4.sh`, experiment `45ea8677` sealed) stopped at rehearsal: the parked cbbc3794 + d78f5b77 hold the whole $4 storage pot and can't be wound down by the current code. fix6 chain (F1 resolve a SUBMITTED op once its source is verified gone; F2 ingest buckets billed after a too-early termination; F3 CLI sweep guard) queued from 06:52Z. After it ships: accept-read `t031-fix6-REPORT.md`, wind down both experiments with the CLI, make the 2,316 µUSD storage→recovery transfer (operator-approved), then `systemd-run --unit t031-run4 -p CPUQuota=45% -p MemoryMax=6G ... t031-run4.sh`. No pods are running (RunPod checked 02:58Z). **26 Nov 01:15Z:** regression fixed in the harness only (`384b69c`, `t031-fix6-regress-REPORT.md`: the rehearsal's fake RunPod echoed the asked window as one bucket; prod untouched). Chain verify green; Codex review NO-GO, 7 BLOCKING (6 prod on F1/F2/F3, 1 test); the fix round waits on z.ai admission (5h window projected >90%, reset 05:30Z). Run 4 stays held until the check; any BLOCKING still open → operator (money path). No pods running (list-pods 01:13Z). **26 Nov ~16:30Z:** fix6 shipped by operator ruling with 2 BLOCKING carded (#550, #551; DECISIONS 26 Nov). Wind-down done on the paid DB: `d78f5b77` and `cbbc3794` BILLED/CLOSED (MATCHED vs RunPod); 2,316 transfer done. **Run 4 launched** (`t031-run4` unit, experiment `45ea8677`). **26 Nov 17:00Z: run 4 at SCREEN_REVIEW**, cleanup VERIFIED, no pods (pod `s69xw2vlrw5osq`, A40 SECURE $0.59/h, 16:29–~16:56Z, gpu_ms 1,572,045). S01-R1, S03-R1, S07-R1 SUCCEEDED (480×832, 24 fps, 5.2 s; hashes match). Copies for Pass A in `/root/AIVORA/media/samples/t031-run4/`. Next: operator Pass A → `record-screening`; billing guard check ~19:05Z; full phase only on operator go. **27 Nov 01:00Z: T031 CLOSED** (operator): Pass A FAIL recorded on staging (S03/S07), but Thai speech confirmed correct — the T031 risk is answered; no run 5/full phase. Run 4 billing MATCHED vs RunPod (262,553). Staging quality deferred to the directing line (DECISIONS 27 Nov). |
+| `b2b3-pipe` (`b2b3-pipeline.sh`) | B2 fix2 is done: its check left 7 BLOCKING open, so B2 shipped under "ship and card" at `b5f15a4` (DECISIONS 20:55Z; cards #514–517; five of the fixes go to B4 package P0.5). **B3** (`chains/b3.toml`, L) built in `.scratch/b3-bible` (P1–P6, verify passed 08:58Z 25 Nov). Codex review 08:59Z: **NO-GO, 4 BLOCKING** (lock_gate.py:212 prompts unregistered on Approve; handlers.py:681 reconciler fake gateway; tiers.py:222 duplicate extras keys; bible.py:799 round-2 advance on LOCKED). Fix round done; the scoped check (19:43Z) left 3 BLOCKING open → **B3 shipped under ship-and-card** (DECISIONS 25 Nov 19:50Z, card #527); the three fixes are B4's **P0.6**. |
+| `b4-pipe` (`pkg-next.sh b3 b4`) | B4 brief drafted 10:57Z and accepted by Opus (DECISIONS 25 Nov 11:00Z): `b4-build-brief.md` P0 note + P0.5 (B2 carry-over) + P1–P8, `chains/b4.toml` (L). B4 builds from `feat/b3-bible` once B3 ships, or ship-and-card on exit 3. **26 Nov 01:15Z:** B3 shipped (ship-and-card); B4 chain started 19:47Z from `46637e0` but its L build has waited on z.ai admission ever since (SFW/ICT jobs in other sessions filled the window); retry at the 05:30Z reset. **27 Nov 17:10Z:** build done 14:26Z (P0.5–P8, 4 GLM windows), verify green 16:26Z, Codex review NO-GO: 9 BLOCKING (all prod: rate-limit→WAITING_PROVIDER, accepted-call double submit, critic-off settlement, join ledger trusts SUCCEEDED, stale predecessor, critic schema, cast/location key clash, whitespace dialogue, proposal ordinal), 2 SHOULD-FIX → cards #564/#565. Fix round running since 16:32Z. **28 Nov 03:55Z: B4 SHIPPED (ship-and-card)** at `73cd50e`: fix closed 6 of 9; 3 non-data-loss BLOCKING → cards #566–#568 + B6 P0.5 carry-over. **B5 building** from `73cd50e` since 22:50Z: P1–P5 committed, P6 next. |
+| `b5`/`b6-pipe` | **29 Nov 20:15Z: B5 SHIPPED (ship-and-card)** at `feat/b5-lock` head: verify fix `92f6b9e` (clock in the kill test), review 8 BLOCKING, fix closed 4; 4 left → cards #570–#573 + B6 P0.5. **B6 building** next (brief ruled: NR-1 default, NR-2 option A). |
+| `c1-pipe` (`c1-pipe.sh` → `pkg-next.sh b6 c1`) | **28 Nov 12:15Z:** Phase C prep. Waits for B5's build step, then GLM drafts the C1 note + brief + `chains/c1.toml`, one Codex critique, GLM revise; then C1 builds from B6's shipped head (DECISIONS 28 Nov 12:15Z). |
+
+**Next.**
+- **B5:** unit `b5-pipe` (`b5-pipe.sh`, started 25 Nov 17:08Z): GLM drafts `b5-build-brief.md` + `chains/b5.toml` and refreshes `B5-design-note.md` to v0.5 (facts only) → one Codex critique (`codex-b5-brief-critique.md`) → GLM applies it under the Opus standing ruling (`b5-brief-revise-brief.md`) → **brief accepted 21:00Z** (15 critique findings applied; OR-1..OR-5 ruled by Opus, DECISIONS 25 Nov 21:00Z) → now in `pkg-next.sh b4 b5`: waits for B4's review, builds `feat/b5-lock` when B4 ships.
+- **B6:** builds on **B5**, not B4. Tab 3 carries the STORY LOCK gate buttons and the TIER-targeted Revise (spec §10), and B5 builds those. A5's shell is already in the lineage (`d9c129d`). Unit `b6-pipe` (`pkg-next.sh b5 b6`, started 25 Nov 17:09Z; BR map has `[b5]=b5-lock`; `b6-brief-draft-brief.md` written) drafts B6 when B5's review exists and builds `feat/b6-tabs` when B5 ships. The B5 brief has a "What B6 needs from B5" section.
+- **Cards filed:** #506–508 (ai-route), #511–513 (B2 SHOULD-FIX and test oracle).
+
+**Operator.**
+- Push `feat/microdrama-m0-m4`, where B1 is fast-forwarded, local only.
+- Pass A on T031 run 3's screen outputs.
+- Codex app-server is still on 0.164.0.
+- Another session left a `models.json` diff (build-luna).
+- The Joey-method "never embedded" ruling, before any live run.
+- Keep `ENABLE_TOOL_SEARCH=false` in the build role? It works around z.ai 1210 (memory note).
+
+### RESUME HERE (superseded): 22 Nov 17:05Z (Opus session 63a3d0ba; Opus reset 15:59Z, week 0%; operator: routing only, keep Opus quota)
 
 **State.** Phase A is complete and integrated: `feat/v3-integrate2` at `9757d42` in `.scratch/v3-integrate2`. A6c's
 Flash fix `faffa8d` (on `feat/a6c-prod`, closes `production.py:588`) hit one merge conflict in `notifications/sender.py`,

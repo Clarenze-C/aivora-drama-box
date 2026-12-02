@@ -1,0 +1,30 @@
+# ai-chain: B2 fix2 - ONE scoped extra fix round for the six BLOCKING findings Codex's check of dramabox-b2 left open
+# (chains/b2/CHECK.md). Opus 24 Nov ~18:00Z under the operator's 16:20Z autonomy rule (data-loss path -> one extra
+# round, then ship and card). build = the fix brief; "review" = a check scoped to those six findings
+# (review_template b2fix2-check.md), stop_after_review = true -> no further fix round. Base c93e464.
+name = "dramabox-b2fix2"
+workstream = "drama-box"
+cwd = "/root/AIVORA/drama-box/.scratch/b2-intake"
+build_brief = "/root/AIVORA/drama-box/docs/microdrama-system/v3-workflow/b2-fix2-build-brief.md"
+out_dir = "/root/AIVORA/drama-box/docs/microdrama-system/v3-workflow/chains/b2fix2"
+scope = ["^microdrama/.*"]
+safety_path = true
+size = "M"
+review_template = "/root/AIVORA/drama-box/docs/microdrama-system/v3-workflow/chains/b2fix2-check.md"
+review_effort = "high"
+stop_after_review = true
+build_effort = "xhigh"
+fix_effort = "xhigh"
+# Same as b1: full tests/unit in verify takes ~an hour under load; the pilots and
+# contracts-check add minutes, not hours.
+verify_timeout_s = 7200
+verify = [
+  "head -1 /root/AIVORA/drama-box/docs/microdrama-system/v3-workflow/b2-fix2-REPORT.md | grep -q 'B2 FIX2: DONE'",
+  "cd microdrama && make lint",
+  "cd microdrama && make contracts-check",
+  "cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/b2fix2-chain-verify-unit-basetemp tests/unit",
+  "cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/b2fix2-chain-verify-pipeline-basetemp tests/integration/pipeline",
+  "cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH make v3-pilot",
+  "cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH make pilot",
+  "cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/b2fix2-chain-verify-basetemp tests/integration/v3 tests/contract",
+]

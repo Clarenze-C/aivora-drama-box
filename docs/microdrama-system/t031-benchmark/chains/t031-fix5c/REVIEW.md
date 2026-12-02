@@ -1,0 +1,5 @@
+VERDICT: NO-GO
+FINDINGS:
+- [BLOCKING][prod] microdrama/src/microdrama/rendering/janitor.py:743 — Recovery for a scoped warm-transfer receiver closes the pod’s storage interval by pod ID, even when that interval belongs to an out-of-scope creating lease. The F1 test seeds the interval already closed, so it misses this write.
+- [BLOCKING][prod] microdrama/src/microdrama/rendering/janitor.py:744 — A failed list call still allows billing ingestion for a scoped `ACTIVE`/`RUNNING` lease with no verified termination. The deferral only covers terminal or `RELEASING` leases, while the brief requires it for every scoped lease without confirmed termination.
+- [BLOCKING][prod] microdrama/src/microdrama/pipeline/benchmark_service.py:1911 — Each authorization’s pass still receives every lease in the experiment. If two RunPod accounts share a namespace, the first pass can fail billing for the second account’s pod and write a shared per-pod backoff. The correctly credentialed pass then skips billing, and the first pass can renew the backoff on each retry.

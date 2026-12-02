@@ -1,0 +1,22 @@
+# ai-chain: T031 fix6 - wind-down paths for the two parked experiments + CLI sweep guard (operator 25 Nov ~06:45Z "Queue fix6").
+# Opus 25 Nov ~06:50Z. Medium money-path round: build -> scoped Codex review (high) -> one fix -> one check. Base 44b6f4b.
+name = "dramabox-t031-fix6"
+workstream = "drama-box"
+cwd = "/root/AIVORA/drama-box/.scratch/t031-fix4"
+build_brief = "/root/AIVORA/drama-box/docs/microdrama-system/t031-benchmark/t031-fix6-build-brief.md"
+out_dir = "/root/AIVORA/drama-box/docs/microdrama-system/t031-benchmark/chains/t031-fix6"
+scope = ["^microdrama/.*"]
+safety_path = true
+size = "M"
+build_effort = "xhigh"
+fix_effort = "high"
+review_effort = "high"
+review_template = "/root/AIVORA/drama-box/docs/microdrama-system/t031-benchmark/chains/t031-fix6-review.md"
+stop_after_review = false
+check_effort = "high"
+verify_timeout_s = 10800
+verify = [
+  "head -1 /root/AIVORA/drama-box/docs/microdrama-system/t031-benchmark/t031-fix6-REPORT.md | grep -qE 'T031 FIX6: DONE'",
+  "cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH PYTEST_ADDOPTS='-p no:cacheprovider --basetemp=/tmp/claude-0/t031-fix6-check-basetemp' make check",
+  "cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH make pilot",
+]

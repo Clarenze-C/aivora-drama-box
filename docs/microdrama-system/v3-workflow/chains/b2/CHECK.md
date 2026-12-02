@@ -1,0 +1,8 @@
+VERDICT: NO-GO
+FINDINGS:
+- [BLOCKING][prod] microdrama/src/microdrama/pipeline/handlers.py:648 — The gateway still keeps results in worker-local memory. If the staging worker restarts after submitting a proposal call, the replacement worker cannot poll the result. The job enters `NEEDS_RECONCILIATION` and LOCK stays closed.
+- [BLOCKING][prod] microdrama/src/microdrama/pipeline/handlers.py:673 — The new admission fence also runs before polling an existing call. When the content revision moves during the wait, the worker cancels the job before collecting the result, leaving the provider operation `SUBMITTED` and its result unsettled.
+- [BLOCKING][prod] microdrama/src/microdrama/pipeline/mocks.py:131 — The mock reads the first episode-count phrase anywhere in the request. A valid intake idea containing `requested episode count: 20` with a selected count of 24 produces two 20-episode proposals on all three attempts. The job fails and LOCK stays closed.
+- [BLOCKING][prod] microdrama/src/microdrama/pipeline/mocks.py:134 — The two default staging proposals share the same premise, escalation, and ending. Slot numbers make their hashes differ, so LOCK opens with only one substantive option.
+- [BLOCKING][prod] microdrama/src/microdrama/story_v3/propose.py:198 — A Revise with 17 notes now completes, but the saved round drops the 17th note reference. Normalized keys such as `raise-stakes` also fail to identify the stored `Raise Stakes` note by its key.
+- [BLOCKING][prod] microdrama/src/microdrama/story_v3/propose.py:309 — A targeted Revise call already frozen before the fix re-renders with new target text under the same prompt pin and logical call ID. The request hash changes, so replay fails before polling the existing call.

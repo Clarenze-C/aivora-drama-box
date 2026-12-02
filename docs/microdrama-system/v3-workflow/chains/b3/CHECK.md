@@ -1,0 +1,5 @@
+VERDICT: NO-GO
+FINDINGS:
+- [BLOCKING][prod] microdrama/src/microdrama/pipeline/world.py:407 — The scheduler records recovered mock results as `LIVE_PROVIDER`. The same B3 call is recorded as `FAKE_SYNTHETIC` when settled by the worker, so a restart changes the persisted provenance.
+- [BLOCKING][prod] microdrama/src/microdrama/pipeline/handlers.py:131 — The scheduler treats a frozen request as proof of submission. If the worker dies after persisting the request but before calling `accept`, reconciliation records `SUBMITTED` and the replacement worker can consume a fabricated `DONE` result.
+- [BLOCKING][prod] microdrama/src/microdrama/story_v3/bible_critic.py:539 — An approved proposal can use `market-crowd` as a character key, which collides with the offline generator’s fixed extra key. The generator repeats the collision on all three attempts, so the new critic blocks the bible after a valid LOCK approval.

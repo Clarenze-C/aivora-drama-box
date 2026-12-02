@@ -1,0 +1,19 @@
+# ai-chain: T031 fix4 (masked local-input failure on the first paid screen run + R5d budget seed). Opus orchestrator 23 Nov.
+name = "dramabox-t031-fix4"
+workstream = "drama-box"
+cwd = "/root/AIVORA/drama-box/.scratch/t031-fix4"
+build_brief = "/root/AIVORA/drama-box/docs/microdrama-system/t031-benchmark/t031-fix4-build-brief.md"
+out_dir = "/root/AIVORA/drama-box/docs/microdrama-system/t031-benchmark/chains/t031-fix4"
+scope = ["^microdrama/.*"]
+safety_path = true
+size = "M"
+build_effort = "high"
+fix_effort = "high"
+review_effort = "high"
+check_effort = "high"
+verify_timeout_s = 10800
+verify = [
+  "head -3 /root/AIVORA/drama-box/docs/microdrama-system/t031-benchmark/t031-fix4-REPORT.md | grep -qE 'T031 FIX4: (DONE|NEEDS RULING)'",
+  "cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH PYTEST_ADDOPTS='-p no:cacheprovider --basetemp=/tmp/claude-0/t031-fix4-check-basetemp' make check",
+  "cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH make pilot",
+]

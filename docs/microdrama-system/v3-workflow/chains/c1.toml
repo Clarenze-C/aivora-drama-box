@@ -1,0 +1,62 @@
+# ai-chain: C1 build -> verify -> scope -> Codex review -> one GLM fix -> one Codex check
+# C1 is Phase C's first package (spec v0.5 section 13, "Critiqued first (migrations + the crossing register)"): the
+# seven migrations 0085-0091 (C-1, C-2, C-4..C-8; C-3 is dropped), the section 2.1 pick-kind mapping and the section
+# 2.2 crossing register (CD6's deferred note + CD7-CD10) as tested facts, the v3_cast contract family (the V3
+# reference-kind, lock-body and lock-view contracts, the four cast document records, ProvenanceRecordV3), the contract
+# bump, CastV3Store, the workflow-aware kind/reference/lock readers and builders (CD2, PC-2), the lock tracer's C-tail
+# rows, and the V1/V2 byte-identity oracle. Gate: C-T1. It builds on the shipped feat/b6-tabs head in its own worktree
+# (feat/c1-records). The design note and the build brief were critiqued before the build (codex-c1-brief-critique.md,
+# applied by the revise step): the builder keeps the note current; no separate critique step. The note and the report
+# live in the main checkout, outside the worktree.
+# NOTE for the orchestrator: the Codex critique of the note and the brief (codex-c1-brief-critique.md, NO-GO, 29 Nov) is
+# applied to both under the Opus standing ruling; the note is v0.2 and its edits are tagged [c1]..[c13]. Three things:
+# (1) OR-4 (the vote order key) is HELD FOR RULING: the critique's `vote_seq` is not in the DDL unless OR-4 is ruled
+#     before P2 -- note section 14 records the options and the recommendation.
+# (2) [c8] A V1 LO-1 inversion is known in the base: IdentityLocks.create_lock takes the K4 member prelock on
+#     reference_versions (identity_lock.py:171-175) BEFORE the season's later-episode rows FOR UPDATE (:260-264). Once
+#     P13 ranks reference_versions the real V1 approval goes red. The brief's Step 0 item 4 checks it BEFORE P1 and stops
+#     the build with NEEDS RULING while it is on the base: AUTHORIZE the prerequisite correction (a V1-LOCKFIX-style
+#     round -- lock the episode set in id order before the member set) and have it on feat/b6-tabs BEFORE launching, or
+#     this chain ends at Step 0 with no marker. The one other way, only by a DECISIONS.md line: C1's P0.5 carries the
+#     correction (the brief's Step 0 item 4 reads that ruling).
+# (3) [c4] C1 edits three V1 lookups (S/references/service.py, S/qa/comparison.py): one workflow check on the lock each
+#     already follows; listed in the brief's fact 28; nothing else in those modules moves.
+# The note's section 14 lists six open rulings (OR-1..OR-6). The brief builds a complete default for each, so NO package
+# stops while one is open and this chain's verify command 1 (the ALL PACKAGES DONE marker) is not held by them. Two are
+# worth ruling before the build reaches their packages: OR-1 (where v3_cast_documents' DDL lives -- the default is P1's
+# file) and OR-4. P13 registers all seven C-tail rows or stops: no partial registration (the v0.1 "leave one table
+# unranked" handling is withdrawn). A package stopped for any other NEEDS RULING (an eighth migration, a tail past
+# 0084, another V1 lock-order violation once the C tail is ranked) holds the marker as usual.
+# Verify runs every offline `make check` target, split by directory (make lint, make contracts-check, tests/unit, the
+# complete tests/integration, tests/contract), and the V1 pilot (make pilot) beside make v3-pilot -- phase-C section 13
+# requires "make check + V1 make pilot green at every gate".
+# tests/integration/persistence is in the list because C1 owns migrations 0085-0091 (the persistence directory holds
+# every migration test). The four integration directories C1 does not touch (llm_gateway, scaffold, script_maker,
+# validation) are in it too: `make check`'s test-integration runs all seven.
+# tests/integration/v3 + tests/contract is the LAST verify command so the AT-8 waiver scripts (at8-wk-*, at8v2-wk-*)
+# apply unchanged.
+name = "dramabox-c1"
+workstream = "drama-box"
+cwd = "/root/AIVORA/drama-box/.scratch/c1-records"
+build_brief = "/root/AIVORA/drama-box/docs/microdrama-system/v3-workflow/c1-build-brief.md"
+out_dir = "/root/AIVORA/drama-box/docs/microdrama-system/v3-workflow/chains/c1"
+scope = ["^microdrama/.*"]
+safety_path = true
+size = "L"
+build_effort = "xhigh"
+fix_effort = "xhigh"
+# As in every earlier package chain: full tests/unit in verify takes ~an hour under load; the pilots and
+# contracts-check add minutes, not hours.
+verify_timeout_s = 7200
+verify = [
+  "head -12 /root/AIVORA/drama-box/docs/microdrama-system/v3-workflow/c1-build-REPORT.md | grep -q 'C1: ALL PACKAGES DONE'",
+  "cd microdrama && make lint",
+  "cd microdrama && make contracts-check",
+  "cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/c1-chain-verify-unit-basetemp tests/unit",
+  "cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/c1-chain-verify-pipeline-basetemp tests/integration/pipeline",
+  "cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/c1-chain-verify-persistence-basetemp tests/integration/persistence",
+  "cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/c1-chain-verify-integration-basetemp tests/integration/llm_gateway tests/integration/scaffold tests/integration/script_maker tests/integration/validation",
+  "cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH make v3-pilot",
+  "cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH make pilot",
+  "cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/c1-chain-verify-basetemp tests/integration/v3 tests/contract",
+]

@@ -1,0 +1,50 @@
+# ai-chain: B6 build -> verify -> scope -> Codex review -> one GLM fix -> one Codex check
+# B6 is Phase B's last package (spec v0.7 section 11, "with the diff"): tabs 1-3 -- Script Maker, Bible and
+# Episodes -- built into the phase A shell (A5). It builds on the shipped feat/b5-lock head in its own worktree
+# (feat/b6-tabs). P0 writes B6-design-note.md (the note is the build's authority; no separate critique step) and
+# the builder keeps it current. P0.5 first carries over the three BLOCKING findings B4's chain check left open
+# (chains/b4/CHECK.md, cards #566-#568; DECISIONS 28 Nov 03:55Z) and any B5's check leaves open.
+# B6 adds no backend transaction, command, migration or LLM step: three pages in the shell, the tab-table rows they
+# need, and -- NR-1's default while that ruling is open -- three thin form endpoints over existing services. The
+# note and the report live in the main checkout, outside the worktree.
+# Verify is b5.toml's list and order, unchanged: every offline `make check` target, split by directory (make lint,
+# make contracts-check, tests/unit, the complete tests/integration, tests/contract), plus make v3-pilot and the V1
+# pilot (make pilot) -- phase-B section 11 requires "make check + V1 make pilot green at every gate". No command
+# was dropped for B6: b5.toml has no B5-only migration command. tests/integration/persistence is one of the seven
+# directories `make check`'s test-integration runs (b5.toml added it for that reason), so it stays.
+# tests/integration/v3 + tests/contract is the LAST verify command so the AT-8 waiver scripts (at8-wk-*, at8v2-wk-*)
+# apply unchanged.
+# Host notes: llm_gateway/test_gateway_recovery.py was a load flake under `make check` on 23 Nov (DECISIONS.md, the
+# v3-m0m4 waiver). On 29 Nov b5's verify failed twice, the same way, on two order-dependent cases of
+# tests/integration/v3/test_scheduler_recovery.py that pass solo (DECISIONS.md, 29 Nov 04:15Z). The brief's fact 25
+# makes B6's sweep run the whole of tests/integration/v3 for that reason.
+# NOTE for the orchestrator: two rulings are open at launch (b6-build-brief.md, "Open rulings"). NR-1 (B6's form
+# endpoints): the default builds while it is open; ruled "no", P6's Revise half is not built and B-T12's tab-3
+# Revise clause is reported not met. NR-2 (the production app has no story service): the default degrades visibly.
+# A package stopped at NEEDS RULING holds verify command 1 (the marker) until the ruling is recorded.
+name = "dramabox-b6"
+workstream = "drama-box"
+cwd = "/root/AIVORA/drama-box/.scratch/b6-tabs"
+build_brief = "/root/AIVORA/drama-box/docs/microdrama-system/v3-workflow/b6-build-brief.md"
+out_dir = "/root/AIVORA/drama-box/docs/microdrama-system/v3-workflow/chains/b6"
+scope = ["^microdrama/.*"]
+safety_path = true
+size = "L"
+build_effort = "xhigh"
+fix_effort = "xhigh"
+# Same as b1..b5: full tests/unit in verify takes ~an hour under load; the pilots and
+# contracts-check add minutes, not hours. 10800 instead of b5's 7200: b5's LAST command used
+# 5,975-6,082 s of its 7,200 s twice on 29 Nov, and B6 adds its UI cases to that directory.
+verify_timeout_s = 10800
+verify = [
+  "head -12 /root/AIVORA/drama-box/docs/microdrama-system/v3-workflow/b6-build-REPORT.md | grep -q 'B6: ALL PACKAGES DONE'",
+  "cd microdrama && make lint",
+  "cd microdrama && make contracts-check",
+  "cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/b6-chain-verify-unit-basetemp tests/unit",
+  "cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/b6-chain-verify-pipeline-basetemp tests/integration/pipeline",
+  "cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/b6-chain-verify-persistence-basetemp tests/integration/persistence",
+  "cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/b6-chain-verify-integration-basetemp tests/integration/llm_gateway tests/integration/scaffold tests/integration/script_maker tests/integration/validation",
+  "cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH make v3-pilot",
+  "cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH make pilot",
+  "cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/b6-chain-verify-basetemp tests/integration/v3 tests/contract",
+]

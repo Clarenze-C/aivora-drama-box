@@ -1,0 +1,6 @@
+VERDICT: NO-GO
+FINDINGS:
+- [BLOCKING][prod] microdrama/src/microdrama/story_v3/season_rules.py:363 — A wardrobe effect stays available when its change crosses a story-day boundary. If day 2 starts with A → B and its effect, then B → C with its own effect, a later C → B on day 2 still passes without a new effect.
+- [BLOCKING][prod] microdrama/src/microdrama/story_v3/demand_list.py:278 — Prop demand derivation still drops `state_key` and the prop-to-holder association. The demand lists the scenes together and loses which scene uses the sealed or opened state and who holds the prop there.
+- [BLOCKING][prod] microdrama/src/microdrama/story_v3/season_rules.py:748 — A tier-only Revise can turn a pre-existing prop continuity MAJOR into a `continuity-dependent` CRITICAL even when the pack and its continuity input are unchanged. Approve then blocks on a mismatch the Revise did not introduce.
+- [BLOCKING][prod] microdrama/src/microdrama/story_v3/bible_revision.py:279 — The new seam comparison can exhaust a section-only Revise’s attempts on a valid stored seam. One multiline constraint and two separate constraints render identically in the prompt, but returning the two-item form triggers a refusal when the stored form is multiline.

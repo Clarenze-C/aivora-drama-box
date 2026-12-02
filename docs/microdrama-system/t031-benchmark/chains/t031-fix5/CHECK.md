@@ -1,0 +1,3 @@
+VERDICT: NO-GO
+FINDINGS:
+- [BLOCKING][prod] microdrama/src/microdrama/rendering/janitor.py:213 — The scoped pass drops termination recovery for the experiment’s own terminal leases. If a late RunPod pod is attached to a RELEASED lease and termination fails, subsequent `benchmark sweep` runs replay the recorded shutdown without retrying termination, leaving storage charges accruing and cleanup unverified.

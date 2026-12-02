@@ -1,0 +1,7 @@
+VERDICT: NO-GO
+FINDINGS:
+- [BLOCKING][prod] microdrama/src/microdrama/pipeline/production.py:564 — B2 prompt registration is fixed, but the shipped production worker still has no story handlers. It never claims the proposal jobs that production intake queues.
+- [BLOCKING][prod] microdrama/src/microdrama/review/v3_progress.py:610 — The schema error no longer escapes the progress read, but Tab 3 can still omit the required error block. Once a valid Bible exists, its story read can succeed without reading the invalid intake and render STORY LOCK forms.
+- [BLOCKING][prod] microdrama/src/microdrama/story_v3/demand_list.py:293 — The derived demand still collapses sealed and opened uses into the same prop entry and loses each scene’s holder association. The fix diff leaves this derivation unchanged.
+- [BLOCKING][prod] microdrama/src/microdrama/review/v3_story_ui.py:597 — The new draft renderer dereferences `script.round` when a refused Tab 1 POST has submitted values and the proposal record cannot be read. The response becomes a 500 and loses the draft.
+- [BLOCKING][prod] microdrama/src/microdrama/review/v3_story_forms.py:217 — Replaying a successful “Revise these too” POST after regeneration clears its dependent returns 422. The new check uses the current round’s invalid dependents and rejects the original field before the decision service can replay its stored success.

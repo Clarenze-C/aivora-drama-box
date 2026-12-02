@@ -630,7 +630,7 @@ so B2's Approve can enqueue `story_v3.bible` (B3's handler) and B4's last episod
 | the proposal prompt | **B2** |
 | the bible prompt, the promoted-profile prompt and **the bible critic prompt** | **B3** |
 | the architect and translation prompts and **the episode critic prompt (when switched on)** | **B4** |
-| **the season critic prompt** | **B5** |
+| **the season critic prompt** and the scoped bible revision prompt `story_v3.bible_revision` *(erratum 25 Nov 2026, Opus ruling OR-3 A in `B5-design-note.md`)* | **B5** |
 
 Each is registered in the **B1 LLM prompt registry (PB-6): an asset-independent registry — prompt ID,
 version, canonical text, SHA-256 — with its own storage and symbolic migration `B-…`**. The V2 render

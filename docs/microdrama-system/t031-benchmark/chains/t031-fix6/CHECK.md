@@ -1,0 +1,4 @@
+VERDICT: NO-GO
+FINDINGS:
+- [BLOCKING][prod] microdrama/src/microdrama/budget/billing.py:1278 — The new finality guard accepts `REPLAYED` as proof that RunPod answered for the late hour. The janitor also records `REPLAYED` for an empty response that the billing mapper classifies as `UNKNOWN`. With the first hour invoice-verified, that response can trigger settlement and storage release. Both ingestion paths then skip the reservation when the late charge appears.
+- [BLOCKING][prod] microdrama/src/microdrama/pipeline/benchmark_service.py:2272 — F3 still leaves a gap between the guard and shutdown. If the fresh read sees `ADMITTED_WITHOUT_JOB` while the coordinator finishes booting an already-bound pod, the guard returns without claiming cleanup. The coordinator can then mark the acquisition `ACTIVE` before shutdown, and the plain sweep terminates its pod without the audited override.

@@ -1,0 +1,5 @@
+VERDICT: NO-GO
+FINDINGS:
+- [BLOCKING][prod] microdrama/src/microdrama/story_v3/plan_episode.py:409 — The critic can start new provider work after it is switched off. A connection failure leaves a frozen invocation in `NOT_FOUND`. The next dispatch sees the frozen row, calls `ensure`, and submits the critic even though the gateway never accepted it and the switch is now off.
+- [BLOCKING][prod] microdrama/src/microdrama/story_v3/episode_critic.py:367 — A whitespace-only Chinese line now triggers a full episode rewrite. The critic rejects the candidate and the repair loop discards the valid architect result, even though the brief requires a translation-only failure to retry on the same architect result.
+- [BLOCKING][prod] microdrama/src/microdrama/story_v3/propose.py:178 — Identical bodies titled `Proposal I` and `Proposal 2` now pass as distinct. Removing the Roman ordinal while retaining the Arabic ordinal gives the titles different comparison shapes. The base rejected this pair, as P0.5 requires.

@@ -1,0 +1,9 @@
+VERDICT: NO-GO
+FINDINGS:
+- [BLOCKING][prod] microdrama/src/microdrama/pipeline/handlers.py:673 — If content changes while attempt 2 is in flight, the worker replays settled attempt 1 first. The admission fence cancels the job on that replay, leaving attempt 2 `SUBMITTED` and its result unsettled.
+- [BLOCKING][prod] microdrama/src/microdrama/pipeline/mocks.py:131 — An idea containing `=== END INTAKE ===` cuts off the count parser before it reaches the selected count. With 20 selected, all three attempts produce 24-episode proposals and LOCK stays closed.
+- [BLOCKING][prod] microdrama/src/microdrama/pipeline/mocks.py:134 — The default stories are distinct, but the validator still accepts identical proposals titled `Proposal I` and `Proposal II`. Those slot labels alone can open LOCK.
+- [BLOCKING][prod] microdrama/src/microdrama/story_v3/propose.py:198 — A single Revise with two notes both keyed `Raise Stakes` passes command validation but fails the database uniqueness constraint before either ref can resolve. The test puts those exact keys in separate decisions.
+- [BLOCKING][prod] microdrama/src/microdrama/story_v3/propose.py:309 — A targeted Revise call frozen by `c93e464` already contains target text under prompt version 1. The fix removes that text on replay under the same pin and logical call ID, causing a hash conflict before polling.
+- [BLOCKING][prod] microdrama/src/microdrama/story_v3/propose.py:159 — The new normalization strips every digit from story text. Otherwise identical proposals with endings of `0 survivors` and `10 survivors` are rejected as duplicates even though their outcomes differ.
+- [BLOCKING][prod] microdrama/src/microdrama/story_v3/propose.py:218 — The new duplicate-body error changes the bytes of a repair prompt under its existing pin. If attempt 2 was frozen after attempt 1 returned identical proposals, replay rebuilds the prompt with the changed error and hits a hash conflict before polling attempt 2.

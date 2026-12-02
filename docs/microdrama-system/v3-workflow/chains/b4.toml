@@ -1,0 +1,36 @@
+# ai-chain: B4 build -> verify -> scope -> Codex review -> one GLM fix -> one Codex check
+# B4 builds the story_v3.plan_episode handler (architect + translation LlmSteps, the deterministic
+# episode critic, the LLM episode critic behind MICRODRAMA_V3_EPISODE_CRITIC), continuity state,
+# the architect/translation/episode-critic prompts (PB-6), the episode-continuation joins over the
+# D5 seam B2 shipped (CompletedInTransaction + JobService.finish_in, OB-1), and the B-T5 restricted
+# DB-role mechanism (OB-16(a)), on top of the shipped feat/b3-bible head in its own worktree
+# (feat/b4-episode). P0.5 first carries over five open B2 findings (DECISIONS 24 Nov 20:55Z). No
+# migrations (0080-0083 are B1's, 0084 is B5's). The builder writes B4-design-note.md itself in P0
+# ("with the diff", no critique step) and keeps it current; the note and the report live in the main
+# checkout, outside the worktree. Verify runs make contracts-check and the V1 pilot (make pilot)
+# beside make v3-pilot -- the spec requires the V1 pilot green at every B gate.
+# tests/integration/v3 + tests/contract is the LAST verify command so the AT-8 waiver scripts
+# (at8-wk-*, at8v2-wk-*) apply unchanged.
+name = "dramabox-b4"
+workstream = "drama-box"
+cwd = "/root/AIVORA/drama-box/.scratch/b4-episode"
+build_brief = "/root/AIVORA/drama-box/docs/microdrama-system/v3-workflow/b4-build-brief.md"
+out_dir = "/root/AIVORA/drama-box/docs/microdrama-system/v3-workflow/chains/b4"
+scope = ["^microdrama/.*"]
+safety_path = true
+size = "L"
+build_effort = "xhigh"
+fix_effort = "xhigh"
+# Same as b1/b2/b3: full tests/unit in verify takes ~an hour under load; the pilots and
+# contracts-check add minutes, not hours.
+verify_timeout_s = 7200
+verify = [
+  "head -12 /root/AIVORA/drama-box/docs/microdrama-system/v3-workflow/b4-build-REPORT.md | grep -q 'B4: ALL PACKAGES DONE'",
+  "cd microdrama && make lint",
+  "cd microdrama && make contracts-check",
+  "cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/b4-chain-verify-unit-basetemp tests/unit",
+  "cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/b4-chain-verify-pipeline-basetemp tests/integration/pipeline",
+  "cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH make v3-pilot",
+  "cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH make pilot",
+  "cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/b4-chain-verify-basetemp tests/integration/v3 tests/contract",
+]

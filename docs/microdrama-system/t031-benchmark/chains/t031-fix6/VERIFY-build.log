@@ -1,0 +1,832 @@
+
+== verify verify 2026-11-25T16:48:07Z HEAD 9f45eec7e6
+
+$ head -1 /root/AIVORA/drama-box/docs/microdrama-system/t031-benchmark/t031-fix6-REPORT.md | grep -qE 'T031 FIX6: DONE'
+[exit 0]
+
+$ cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH PYTEST_ADDOPTS='-p no:cacheprovider --basetemp=/tmp/claude-0/t031-fix6-check-basetemp' make check
+.venv/bin/python -m microdrama.contracts.build --check
+contracts 2.16.0: 104 schemas, 74 valid and 135 invalid examples; OK
+.venv/bin/python -m ruff check src tests tools
+All checks passed!
+.venv/bin/python -m ruff format --check src tests tools
+637 files already formatted
+.venv/bin/python -m pytest tests/unit
+============================= test session starts ==============================
+platform linux -- Python 3.13.11, pytest-9.1.1, pluggy-1.7.0
+rootdir: /root/AIVORA/drama-box/.scratch/t031-fix4/microdrama
+configfile: pyproject.toml
+plugins: timeout-2.4.0, anyio-4.15.1
+timeout: 300.0s
+timeout method: signal
+timeout func_only: False
+collected 3207 items
+
+tests/unit/analytics/test_analytics_cost.py ...........                  [  0%]
+tests/unit/analytics/test_analytics_definitions.py ........              [  0%]
+tests/unit/analytics/test_analytics_jobs.py .....                        [  0%]
+tests/unit/analytics/test_analytics_ledger.py ....                       [  0%]
+tests/unit/analytics/test_analytics_qualification.py ................... [  1%]
+.                                                                        [  1%]
+tests/unit/analytics/test_analytics_reports.py ......                    [  1%]
+tests/unit/analytics/test_analytics_snapshots.py .............           [  2%]
+tests/unit/api/test_app_shell.py ...........                             [  2%]
+tests/unit/api/test_composition.py ........                              [  2%]
+tests/unit/api/test_serve_entries.py ...........                         [  3%]
+tests/unit/budget/test_billing_reconciliation.py .......                 [  3%]
+tests/unit/budget/test_budget_billing_reconciliation.py .......          [  3%]
+tests/unit/budget/test_budget_clock_and_checker.py .......               [  3%]
+tests/unit/budget/test_budget_concurrency.py .......                     [  3%]
+tests/unit/budget/test_budget_expiry_audit.py .................          [  4%]
+tests/unit/budget/test_budget_gpu_transfers.py ..........                [  4%]
+tests/unit/budget/test_budget_late_billing.py ......                     [  4%]
+tests/unit/budget/test_budget_policy.py ................................ [  5%]
+.....                                                                    [  6%]
+tests/unit/budget/test_budget_price_admission.py ....                    [  6%]
+tests/unit/budget/test_budget_price_bounds.py .......................... [  7%]
+.....                                                                    [  7%]
+tests/unit/budget/test_budget_release_inflight.py ......                 [  7%]
+tests/unit/budget/test_budget_research_reports.py .........              [  7%]
+tests/unit/budget/test_budget_reserve.py ................                [  8%]
+tests/unit/budget/test_budget_settlement.py ..............               [  8%]
+tests/unit/budget/test_budget_shutdown_grant.py ......                   [  8%]
+tests/unit/budget/test_t045_allocation.py ........                       [  9%]
+tests/unit/budget/test_t045_finality.py ..................               [  9%]
+tests/unit/budget/test_t045_ingest_state.py ....                         [  9%]
+tests/unit/budget/test_t045_invoice_period.py ...............            [ 10%]
+tests/unit/budget/test_t045_reservation_link.py ......                   [ 10%]
+tests/unit/community/test_community_backpressure.py ....                 [ 10%]
+tests/unit/community/test_community_budget_flood.py .....                [ 10%]
+tests/unit/community/test_community_classification.py ...........        [ 10%]
+tests/unit/community/test_community_dm_offline.py ........               [ 11%]
+tests/unit/community/test_community_grounding_replies.py ..............  [ 11%]
+tests/unit/community/test_community_ingest.py .....                      [ 11%]
+tests/unit/community/test_community_metadata.py ..........               [ 12%]
+tests/unit/community/test_community_moderation.py ......                 [ 12%]
+tests/unit/community/test_community_reply_flow.py ......                 [ 12%]
+tests/unit/core/test_core_api.py ....................................... [ 13%]
+............................................                             [ 15%]
+tests/unit/core/test_core_approvals.py ..............                    [ 15%]
+tests/unit/core/test_core_at02_foundations.py .........                  [ 15%]
+tests/unit/core/test_core_auth.py ........................               [ 16%]
+tests/unit/core/test_core_idempotency.py ..........                      [ 16%]
+tests/unit/core/test_core_jobs.py ...................................... [ 18%]
+......................................                                   [ 19%]
+tests/unit/core/test_core_outbox.py ....................                 [ 19%]
+tests/unit/core/test_core_primitives.py .............                    [ 20%]
+tests/unit/core/test_core_provider_ops.py .............................. [ 21%]
+..................................                                       [ 22%]
+tests/unit/core/test_core_state_machine.py ............................. [ 23%]
+........................................................................ [ 25%]
+.....                                                                    [ 25%]
+tests/unit/editing/test_covers_derivation.py ......                      [ 25%]
+tests/unit/editing/test_creative_derivatives.py .........                [ 26%]
+tests/unit/editing/test_editing_captions.py .......                      [ 26%]
+tests/unit/editing/test_editing_edl.py ..........                        [ 26%]
+tests/unit/editing/test_editing_export.py ......                         [ 26%]
+tests/unit/editing/test_editing_ffmpeg_safety.py ......                  [ 26%]
+tests/unit/editing/test_editing_fonts.py .....                           [ 27%]
+tests/unit/editing/test_editing_invalidation.py ....                     [ 27%]
+tests/unit/editing/test_editing_service.py ..........                    [ 27%]
+tests/unit/editing/test_hooks_candidates.py .......                      [ 27%]
+tests/unit/editing/test_hooks_pure.py ...............                    [ 28%]
+tests/unit/editing/test_variants_export.py ........                      [ 28%]
+tests/unit/editing/test_variants_planning.py .............               [ 28%]
+tests/unit/memberships/test_dm_at11_truthfulness.py .......              [ 29%]
+tests/unit/memberships/test_dm_delivery.py ......................        [ 29%]
+tests/unit/memberships/test_membership_catalog_transitions.py .......... [ 30%]
+.........                                                                [ 30%]
+tests/unit/memberships/test_membership_entitlements.py ................. [ 30%]
+....                                                                     [ 31%]
+tests/unit/pipeline/test_benchmark_authorization.py .................... [ 31%]
+......                                                                   [ 31%]
+tests/unit/pipeline/test_benchmark_world_composition.py ...              [ 31%]
+tests/unit/pipeline/test_live_world.py .....                             [ 32%]
+tests/unit/pipeline/test_packaging_summary.py ....                       [ 32%]
+tests/unit/pipeline/test_pipeline_world.py .....                         [ 32%]
+tests/unit/pipeline/test_repair_handler.py ....                          [ 32%]
+tests/unit/pipeline/test_runner_drain_failure.py ..                      [ 32%]
+tests/unit/pipeline/test_scheduling_registry.py ....                     [ 32%]
+tests/unit/pipeline/test_t031_fix4_cli_mask.py ............              [ 33%]
+tests/unit/pipeline/test_t031_fix5_billing_finality.py ...               [ 33%]
+tests/unit/pipeline/test_t031_fix5_pre_pod_check.py ......               [ 33%]
+tests/unit/pipeline/test_t031_fix5_rehearse.py F.                        [ 33%]
+tests/unit/pipeline/test_t031_fix5b_termination_recovery.py ...........  [ 33%]
+tests/unit/pipeline/test_t031_fix5c_scoped_pass_benchmark.py ...         [ 33%]
+tests/unit/pipeline/test_t031_fix5c_scoped_pass_janitor.py ......        [ 34%]
+tests/unit/pipeline/test_t031_fix6_f1_submitted_source_gone.py ...       [ 34%]
+tests/unit/pipeline/test_t031_fix6_f2_billed_after_termination.py ...    [ 34%]
+tests/unit/pipeline/test_t031_fix6_f3_cli_sweep_guard.py .....           [ 34%]
+tests/unit/pipeline/test_t031_r5a_flag.py .......                        [ 34%]
+tests/unit/pipeline/test_t031_r5c_seal.py ....                           [ 34%]
+tests/unit/pipeline/test_t031_r5d_prepare_run.py ....................... [ 35%]
+...                                                                      [ 35%]
+tests/unit/pipeline/test_t031_r5e_results.py ...                         [ 35%]
+tests/unit/pipeline/test_t031_r5f_billing_verify.py .....                [ 35%]
+tests/unit/pipeline/test_t045_canary_db.py ...........                   [ 36%]
+tests/unit/pipeline/test_t045_canary_runner.py ......................... [ 36%]
+.....                                                                    [ 37%]
+tests/unit/pipeline/test_t045_live_world.py .......                      [ 37%]
+tests/unit/publishing/facebook/test_capability_snapshot.py ...........   [ 37%]
+tests/unit/publishing/facebook/test_facebook_adapter_matrix.py ......... [ 37%]
+.                                                                        [ 37%]
+tests/unit/publishing/facebook/test_routes_and_rules.py ................ [ 38%]
+.                                                                        [ 38%]
+tests/unit/publishing/facebook/test_service_lifecycle.py ..............  [ 38%]
+tests/unit/publishing/instagram/test_instagram_adapter_matrix.py ....... [ 39%]
+...                                                                      [ 39%]
+tests/unit/publishing/instagram/test_instagram_capabilities.py ......... [ 39%]
+.....                                                                    [ 39%]
+tests/unit/publishing/instagram/test_instagram_container_flow.py ....... [ 39%]
+..                                                                       [ 39%]
+tests/unit/publishing/instagram/test_instagram_routing_rules.py ........ [ 40%]
+.....                                                                    [ 40%]
+tests/unit/publishing/instagram/test_instagram_service.py .......        [ 40%]
+tests/unit/publishing/test_metadata_versions.py ........                 [ 40%]
+tests/unit/publishing/test_poll_verify.py ......                         [ 40%]
+tests/unit/publishing/test_qualification.py .......                      [ 41%]
+tests/unit/publishing/test_reconcile.py .....                            [ 41%]
+tests/unit/publishing/test_slots_schedule.py ............                [ 41%]
+tests/unit/publishing/test_submit_gates.py .............                 [ 42%]
+tests/unit/publishing/test_submit_results.py .......                     [ 42%]
+tests/unit/publishing/test_w09_discovery.py ..........                   [ 42%]
+tests/unit/publishing/tiktok/test_account_settings.py .....              [ 42%]
+tests/unit/publishing/tiktok/test_aigc.py .....                          [ 42%]
+tests/unit/publishing/tiktok/test_duration_ceiling.py ....               [ 43%]
+tests/unit/publishing/tiktok/test_factories_capabilities.py ..........   [ 43%]
+tests/unit/publishing/tiktok/test_inbox_route.py ...                     [ 43%]
+tests/unit/publishing/tiktok/test_service_flow.py ..........             [ 43%]
+tests/unit/publishing/tiktok/test_status_reconcile.py .......            [ 44%]
+tests/unit/publishing/tiktok/test_tiktok_adapter_matrix.py .........     [ 44%]
+tests/unit/publishing/youtube/test_youtube_adapter.py .................. [ 44%]
+.                                                                        [ 44%]
+tests/unit/publishing/youtube/test_youtube_capability.py ........        [ 45%]
+tests/unit/publishing/youtube/test_youtube_service.py ................   [ 45%]
+tests/unit/qa/test_comparison_budget.py .....                            [ 45%]
+tests/unit/qa/test_comparison_canon_anchors.py .........                 [ 46%]
+tests/unit/qa/test_comparison_script.py ............                     [ 46%]
+tests/unit/qa/test_comparison_unsampled.py ......                        [ 46%]
+tests/unit/qa/test_continuity.py ............................            [ 47%]
+tests/unit/qa/test_observation_budget.py .....                           [ 47%]
+tests/unit/qa/test_observation_freeze.py .......                         [ 47%]
+tests/unit/qa/test_observation_request_builder.py ........               [ 48%]
+tests/unit/qa/test_qa_audio.py ..........                                [ 48%]
+tests/unit/qa/test_qa_budget.py .....                                    [ 48%]
+tests/unit/qa/test_qa_captions.py .........                              [ 48%]
+tests/unit/qa/test_qa_continuity_service.py ...............              [ 49%]
+tests/unit/qa/test_qa_coverage.py .........                              [ 49%]
+tests/unit/qa/test_qa_service.py ...................                     [ 50%]
+tests/unit/qa/test_qa_technical.py ..........                            [ 50%]
+tests/unit/qa/test_qa_visual.py ....                                     [ 50%]
+tests/unit/qa/test_repairs_execute.py .....                              [ 50%]
+tests/unit/qa/test_repairs_limits.py .....                               [ 50%]
+tests/unit/qa/test_repairs_plan_feedback.py ......                       [ 51%]
+tests/unit/qa/test_repairs_plan_findings.py .....                        [ 51%]
+tests/unit/qa/test_repairs_rebuild.py ....                               [ 51%]
+tests/unit/references/test_references_budget.py .........                [ 51%]
+tests/unit/references/test_references_caching.py ......                  [ 51%]
+tests/unit/references/test_references_concurrency.py ..                  [ 51%]
+tests/unit/references/test_references_invalidation.py ......             [ 52%]
+tests/unit/references/test_references_lock_hook.py ..........            [ 52%]
+tests/unit/references/test_references_prepare.py ...........             [ 52%]
+tests/unit/references/test_references_render_gate.py .......             [ 53%]
+tests/unit/references/test_v2_binding.py ..                              [ 53%]
+tests/unit/references/test_v2_planning.py ............                   [ 53%]
+tests/unit/registry/test_at13_secrecy.py ........                        [ 53%]
+tests/unit/registry/test_capability_registry.py ........................ [ 54%]
+..........                                                               [ 54%]
+tests/unit/registry/test_credentials.py ................................ [ 55%]
+...........................                                              [ 56%]
+tests/unit/registry/test_policy_import.py .............................. [ 57%]
+............................                                             [ 58%]
+tests/unit/registry/test_preset_registry.py ..............               [ 58%]
+tests/unit/registry/test_provenance_gate.py ............................ [ 59%]
+....................................................                     [ 61%]
+tests/unit/registry/test_release_conditions.py ........................  [ 62%]
+tests/unit/registry/test_rights_registry.py ............................ [ 62%]
+.......                                                                  [ 63%]
+tests/unit/rendering/test_benchmark_experiments.py .............         [ 63%]
+tests/unit/rendering/test_canary_gateway.py ............................ [ 64%]
+.....                                                                    [ 64%]
+tests/unit/rendering/test_comfy_binding.py ........                      [ 64%]
+tests/unit/rendering/test_comfy_graph.py ..........                      [ 65%]
+tests/unit/rendering/test_comfy_recover.py .................             [ 65%]
+tests/unit/rendering/test_comfy_submit.py ...........                    [ 66%]
+tests/unit/rendering/test_comfy_transport.py .......................     [ 66%]
+tests/unit/rendering/test_diagnostics.py ..........                      [ 67%]
+tests/unit/rendering/test_lease_claim.py ...........                     [ 67%]
+tests/unit/rendering/test_lease_lifecycle.py ..............              [ 67%]
+tests/unit/rendering/test_lease_shutdown.py ............                 [ 68%]
+tests/unit/rendering/test_pika_h3_flex.py .......................        [ 68%]
+tests/unit/rendering/test_pika_image_recipe.py ...                       [ 69%]
+tests/unit/rendering/test_pods_filters.py .......................        [ 69%]
+tests/unit/rendering/test_presets_benchmark.py ........                  [ 70%]
+tests/unit/rendering/test_presets_catalog.py .........                   [ 70%]
+tests/unit/rendering/test_routing_dispatch.py .......                    [ 70%]
+tests/unit/rendering/test_routing_filter.py .......                      [ 70%]
+tests/unit/rendering/test_routing_rank.py .........                      [ 71%]
+tests/unit/rendering/test_routing_retry.py .........                     [ 71%]
+tests/unit/rendering/test_runpod_transport.py .......................... [ 72%]
+.................................                                        [ 73%]
+tests/unit/rendering/test_t031_h2b_hb13.py .                             [ 73%]
+tests/unit/rendering/test_t031_h2b_lf_luna.py .......                    [ 73%]
+tests/unit/rendering/test_t031_h2b_p1_modes.py ..........                [ 73%]
+tests/unit/rendering/test_t031_h2b_p2_gate.py ................           [ 74%]
+tests/unit/rendering/test_t031_h2b_p3_ambiguity.py ..................... [ 74%]
+........                                                                 [ 75%]
+tests/unit/rendering/test_t031_h2b_p4_resolution.py ............         [ 75%]
+tests/unit/rendering/test_t031_h2b_p5_terminal.py ...............        [ 75%]
+tests/unit/rendering/test_t031_hcf_f1_receipts.py .....                  [ 76%]
+tests/unit/rendering/test_t031_hcf_f2_locks.py .....                     [ 76%]
+tests/unit/rendering/test_t031_hcf_f3_finality.py ......                 [ 76%]
+tests/unit/rendering/test_t031_hcf_f4_r7_replay.py ......                [ 76%]
+tests/unit/rendering/test_t031_hcf_f5_cli_incidents.py ...               [ 76%]
+tests/unit/rendering/test_t031_hcf_r4_hd1_probe.py ....                  [ 76%]
+tests/unit/rendering/test_t031_r5a_start_sh.py .....                     [ 77%]
+tests/unit/rendering/test_t031_r5b_boot.py ........                      [ 77%]
+tests/unit/rendering/test_t031_r5b_staging.py ..                         [ 77%]
+tests/unit/rendering/test_t031_r5b_timings.py .....                      [ 77%]
+tests/unit/rendering/test_t031_r5c_live.py ..                            [ 77%]
+tests/unit/rendering/test_t031_r5v_boot_service.py .......               [ 77%]
+tests/unit/rendering/test_t045_billing_ingestion.py .................... [ 78%]
+.......                                                                  [ 78%]
+tests/unit/rendering/test_t045_finality_port.py .........                [ 78%]
+tests/unit/rendering/test_t045_quote_attestation.py .............        [ 79%]
+tests/unit/rendering/test_t045_storage_ownership.py .........            [ 79%]
+tests/unit/rendering/test_t045_timing.py .........                       [ 79%]
+tests/unit/rendering/test_v2_comfy_submit.py ..                          [ 79%]
+tests/unit/rendering/test_v2_keyframe_preflight.py ..................... [ 80%]
+..                                                                       [ 80%]
+tests/unit/rendering/test_v2_workflow_binding.py ...                     [ 80%]
+tests/unit/research/test_budget_binding.py ....                          [ 80%]
+tests/unit/research/test_citations_and_ledger.py ........                [ 81%]
+tests/unit/research/test_injection_resistance.py ...                     [ 81%]
+tests/unit/research/test_originality.py .......                          [ 81%]
+tests/unit/research/test_run_lifecycle.py ..........                     [ 81%]
+tests/unit/research/test_script_maker.py ......                          [ 81%]
+tests/unit/research/test_unknowns.py ..........                          [ 82%]
+tests/unit/review/test_feedback_memory.py ........                       [ 82%]
+tests/unit/review/test_gate1.py ..............                           [ 82%]
+tests/unit/review/test_gate2.py ........................................ [ 84%]
+...                                                                      [ 84%]
+tests/unit/review/test_gate2_concurrency.py ...                          [ 84%]
+tests/unit/review/test_gate2_metadata_ui.py ............................ [ 85%]
+.....                                                                    [ 85%]
+tests/unit/review/test_gate_conditions.py .............................. [ 86%]
+.............                                                            [ 86%]
+tests/unit/review/test_http.py ...................................       [ 87%]
+tests/unit/review/test_intake_ui.py .................                    [ 88%]
+tests/unit/review/test_material_change.py ...................            [ 88%]
+tests/unit/review/test_owner_scope.py ..................                 [ 89%]
+tests/unit/review/test_packages.py .............                         [ 89%]
+tests/unit/review/test_progress.py ..............                        [ 90%]
+tests/unit/review/test_ui.py .........................................   [ 91%]
+tests/unit/scaffold/test_config.py .........                             [ 91%]
+tests/unit/story/test_canon_and_complexity.py .......                    [ 92%]
+tests/unit/story/test_compile_season.py ..........                       [ 92%]
+tests/unit/story/test_concurrency_and_claims.py ...                      [ 92%]
+tests/unit/story/test_critic_and_rewrite.py ........                     [ 92%]
+tests/unit/story/test_dialogue_prop_routing.py ...                       [ 92%]
+tests/unit/story/test_prompts.py ...                                     [ 92%]
+tests/unit/story/test_staging_simplification.py ...                      [ 93%]
+tests/unit/story/test_story_budget_binding.py ....                       [ 93%]
+tests/unit/story/test_story_research_attribution.py ...                  [ 93%]
+tests/unit/story/test_v2_story_packs.py .................                [ 93%]
+tests/unit/story/test_write_episode.py ..........                        [ 94%]
+tests/unit/testing_harness/test_harness_comfy.py ...........             [ 94%]
+tests/unit/testing_harness/test_harness_common.py ...........            [ 94%]
+tests/unit/testing_harness/test_harness_community_membership.py ........ [ 95%]
+.........                                                                [ 95%]
+tests/unit/testing_harness/test_harness_generation.py ..........         [ 95%]
+tests/unit/testing_harness/test_harness_infra_replay.py ........         [ 95%]
+tests/unit/testing_harness/test_harness_media_review.py ................ [ 96%]
+.......                                                                  [ 96%]
+tests/unit/testing_harness/test_harness_network_guard.py ............... [ 97%]
+.......                                                                  [ 97%]
+tests/unit/testing_harness/test_harness_pods.py ..............           [ 97%]
+tests/unit/testing_harness/test_harness_publishing.py ..............     [ 98%]
+tests/unit/testing_harness/test_harness_sources_llm.py .............     [ 98%]
+tests/unit/workers/test_workers_at08_flood.py ....                       [ 98%]
+tests/unit/workers/test_workers_gpu_ownership.py ....                    [ 98%]
+tests/unit/workers/test_workers_janitor.py .....                         [ 98%]
+tests/unit/workers/test_workers_limiter.py ..........                    [ 99%]
+tests/unit/workers/test_workers_rate_gate.py .......                     [ 99%]
+tests/unit/workers/test_workers_runtime.py .........                     [ 99%]
+tests/unit/workers/test_workers_shared_quota.py .......                  [100%]
+
+=================================== FAILURES ===================================
+______ test_fix5_rehearsal_passes_end_to_end_on_a_register_built_paid_db _______
+
+db = <microdrama.persistence.db.Database object at 0x73e85beef4d0>
+db_dsn = 'user=microdrama dbname=md_t_63b2aa0881f1 host=127.0.0.1 port=42403'
+tmp_path = PosixPath('/tmp/claude-0/t031-fix6-check-basetemp/test_fix5_rehearsal_passes_end0')
+capsys = <_pytest.capture.CaptureFixture object at 0x73e86edd4af0>
+
+    def test_fix5_rehearsal_passes_end_to_end_on_a_register_built_paid_db(
+        db, db_dsn, tmp_path, capsys
+    ) -> None:
+        _seed_credentials(db, tmp_path)
+        _register_real_bytes(db_dsn, tmp_path, tmp_path / "out")
+        _inputs_dir(tmp_path)
+>       assert rehearse.main(_rehearse_argv(db_dsn, tmp_path)) == 0
+E       AssertionError: assert 1 == 0
+E        +  where 1 = <function main at 0x73e86d6d2020>(['--source-dsn', 'user=microdrama dbname=md_t_63b2aa0881f1 host=127.0.0.1 port=42403', '--scratch-root', '/tmp/claude-..._end0/rehearsal', '--inputs-dir', '/tmp/claude-0/t031-fix6-check-basetemp/test_fix5_rehearsal_passes_end0/inputs', ...])
+E        +    where <function main at 0x73e86d6d2020> = rehearse.main
+E        +    and   ['--source-dsn', 'user=microdrama dbname=md_t_63b2aa0881f1 host=127.0.0.1 port=42403', '--scratch-root', '/tmp/claude-..._end0/rehearsal', '--inputs-dir', '/tmp/claude-0/t031-fix6-check-basetemp/test_fix5_rehearsal_passes_end0/inputs', ...] = _rehearse_argv('user=microdrama dbname=md_t_63b2aa0881f1 host=127.0.0.1 port=42403', PosixPath('/tmp/claude-0/t031-fix6-check-basetemp/test_fix5_rehearsal_passes_end0'))
+
+tests/unit/pipeline/test_t031_fix5_rehearse.py:116: AssertionError
+----------------------------- Captured stdout call -----------------------------
+{
+  "assets": 8,
+  "bindings": 10,
+  "bindings_file": "/tmp/claude-0/t031-fix6-check-basetemp/test_fix5_rehearsal_passes_end0/out/registered-bindings.json",
+  "episode_id": "b1e8e37b-f916-58b1-9429-968674df010d",
+  "preset": "pika-flex-ref2va-480p-candidate",
+  "prior_canary_spend_micro_usd": 0,
+  "register": "created"
+}
+{"database": "t031_rehearsal_780e7f694a", "rehearsal": "20261125T171233Z", "step": "scratch-db"}
+{"outcome": "replayed", "rehearsal": "20261125T171233Z", "step": "register"}
+{"outcome": "PASS", "rehearsal": "20261125T171233Z", "step": "verify"}
+{"comfy": "fake-in-memory-transport", "network": "offline-guard-loopback-only", "rehearsal": "20261125T171233Z", "runpod": "fake-in-memory-transport", "source_db_unchanged": true, "step": "providers"}
+{"rehearsal": "20261125T171233Z", "step": "clear-terminal-finality", "terminal_experiments": 0}
+{"rehearsal": "20261125T171233Z", "samples": [["S01-R1", "SUBMITTED"], ["S03-R1", "PLANNED"], ["S07-R1", "PLANNED"]], "state": "SCREEN_RUNNING", "step": "execute-screen"}
+{"cleanup": "VERIFIED", "rehearsal": "20261125T171233Z", "samples": {"S01-R1": "SUCCEEDED", "S03-R1": "SUCCEEDED", "S07-R1": "SUCCEEDED"}, "state": "SCREEN_REVIEW", "step": "screen-review", "submitted_prompts": 3, "uploaded_inputs": 8}
+----------------------------- Captured stderr call -----------------------------
+rehearsal: FAILED at step 'billing-settle': RuntimeError in builtins
+rehearsal: billing_state=PENDING_PROVIDER_FINALITY
+RuntimeError: billing_state=PENDING_PROVIDER_FINALITY
+
+rehearsal: scratch database KEPT for diagnosis: t031_rehearsal_780e7f694a (drop it on the cluster with DROP DATABASE "t031_rehearsal_780e7f694a"; run files are under the rehearsal root)
+=============================== warnings summary ===============================
+tests/unit/budget/test_t045_invoice_period.py::test_billed_zero_matches_an_empty_query_after_the_lag
+  /root/AIVORA/drama-box/.scratch/t031-fix4/microdrama/.venv/lib/python3.13/site-packages/pydantic/main.py:520: UserWarning: Pydantic serializer warnings:
+    PydanticSerializationUnexpectedValue(Expected `enum` - serialized value may not be as expected [field_name='result_state', input_value='EMPTY', input_type=str])
+    return self.__pydantic_serializer__.to_python(
+
+tests/unit/editing/test_creative_derivatives.py::test_poster_asset_persists_lineage_replays_and_projects_into_gate2
+  /root/AIVORA/drama-box/.scratch/t031-fix4/microdrama/.venv/lib/python3.13/site-packages/pydantic/main.py:520: UserWarning: Pydantic serializer warnings:
+    PydanticSerializationUnexpectedValue(Expected `ReleaseSlotPlan` - serialized value may not be as expected [field_name='release_scope', input_value={'slot': {'series_id': UU...'capability_version': 1}, input_type=dict])
+    PydanticSerializationUnexpectedValue(Expected `QASummary` - serialized value may not be as expected [field_name='qa', input_value={'blocking_finding_ids': ...ETIC: 'FAKE_SYNTHETIC'>}, input_type=dict])
+    return self.__pydantic_serializer__.to_python(
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED tests/unit/pipeline/test_t031_fix5_rehearse.py::test_fix5_rehearsal_passes_end_to_end_on_a_register_built_paid_db
+=========== 1 failed, 3206 passed, 2 warnings in 3950.05s (1:05:50) ============
+make: *** [Makefile:45: test-unit] Error 1
+[exit 2]
+
+== verify verify 2026-11-25T20:59:06Z HEAD 384b69c747
+
+$ head -1 /root/AIVORA/drama-box/docs/microdrama-system/t031-benchmark/t031-fix6-REPORT.md | grep -qE 'T031 FIX6: DONE'
+[exit 0]
+
+$ cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH PYTEST_ADDOPTS='-p no:cacheprovider --basetemp=/tmp/claude-0/t031-fix6-check-basetemp' make check
+.venv/bin/python -m microdrama.contracts.build --check
+contracts 2.16.0: 104 schemas, 74 valid and 135 invalid examples; OK
+.venv/bin/python -m ruff check src tests tools
+All checks passed!
+.venv/bin/python -m ruff format --check src tests tools
+637 files already formatted
+.venv/bin/python -m pytest tests/unit
+============================= test session starts ==============================
+platform linux -- Python 3.13.11, pytest-9.1.1, pluggy-1.7.0
+rootdir: /root/AIVORA/drama-box/.scratch/t031-fix4/microdrama
+configfile: pyproject.toml
+plugins: timeout-2.4.0, anyio-4.15.1
+timeout: 300.0s
+timeout method: signal
+timeout func_only: False
+collected 3207 items
+
+tests/unit/analytics/test_analytics_cost.py ...........                  [  0%]
+tests/unit/analytics/test_analytics_definitions.py ........              [  0%]
+tests/unit/analytics/test_analytics_jobs.py .....                        [  0%]
+tests/unit/analytics/test_analytics_ledger.py ....                       [  0%]
+tests/unit/analytics/test_analytics_qualification.py ................... [  1%]
+.                                                                        [  1%]
+tests/unit/analytics/test_analytics_reports.py ......                    [  1%]
+tests/unit/analytics/test_analytics_snapshots.py .............           [  2%]
+tests/unit/api/test_app_shell.py ...........                             [  2%]
+tests/unit/api/test_composition.py ........                              [  2%]
+tests/unit/api/test_serve_entries.py ...........                         [  3%]
+tests/unit/budget/test_billing_reconciliation.py .......                 [  3%]
+tests/unit/budget/test_budget_billing_reconciliation.py .......          [  3%]
+tests/unit/budget/test_budget_clock_and_checker.py .......               [  3%]
+tests/unit/budget/test_budget_concurrency.py .......                     [  3%]
+tests/unit/budget/test_budget_expiry_audit.py .................          [  4%]
+tests/unit/budget/test_budget_gpu_transfers.py ..........                [  4%]
+tests/unit/budget/test_budget_late_billing.py ......                     [  4%]
+tests/unit/budget/test_budget_policy.py ................................ [  5%]
+.....                                                                    [  6%]
+tests/unit/budget/test_budget_price_admission.py ....                    [  6%]
+tests/unit/budget/test_budget_price_bounds.py .......................... [  7%]
+.....                                                                    [  7%]
+tests/unit/budget/test_budget_release_inflight.py ......                 [  7%]
+tests/unit/budget/test_budget_research_reports.py .........              [  7%]
+tests/unit/budget/test_budget_reserve.py ................                [  8%]
+tests/unit/budget/test_budget_settlement.py ..............               [  8%]
+tests/unit/budget/test_budget_shutdown_grant.py ......                   [  8%]
+tests/unit/budget/test_t045_allocation.py ........                       [  9%]
+tests/unit/budget/test_t045_finality.py ..................               [  9%]
+tests/unit/budget/test_t045_ingest_state.py ....                         [  9%]
+tests/unit/budget/test_t045_invoice_period.py ...............            [ 10%]
+tests/unit/budget/test_t045_reservation_link.py ......                   [ 10%]
+tests/unit/community/test_community_backpressure.py ....                 [ 10%]
+tests/unit/community/test_community_budget_flood.py .....                [ 10%]
+tests/unit/community/test_community_classification.py ...........        [ 10%]
+tests/unit/community/test_community_dm_offline.py ........               [ 11%]
+tests/unit/community/test_community_grounding_replies.py ..............  [ 11%]
+tests/unit/community/test_community_ingest.py .....                      [ 11%]
+tests/unit/community/test_community_metadata.py ..........               [ 12%]
+tests/unit/community/test_community_moderation.py ......                 [ 12%]
+tests/unit/community/test_community_reply_flow.py ......                 [ 12%]
+tests/unit/core/test_core_api.py ....................................... [ 13%]
+............................................                             [ 15%]
+tests/unit/core/test_core_approvals.py ..............                    [ 15%]
+tests/unit/core/test_core_at02_foundations.py .........                  [ 15%]
+tests/unit/core/test_core_auth.py ........................               [ 16%]
+tests/unit/core/test_core_idempotency.py ..........                      [ 16%]
+tests/unit/core/test_core_jobs.py ...................................... [ 18%]
+......................................                                   [ 19%]
+tests/unit/core/test_core_outbox.py ....................                 [ 19%]
+tests/unit/core/test_core_primitives.py .............                    [ 20%]
+tests/unit/core/test_core_provider_ops.py .............................. [ 21%]
+..................................                                       [ 22%]
+tests/unit/core/test_core_state_machine.py ............................. [ 23%]
+........................................................................ [ 25%]
+.....                                                                    [ 25%]
+tests/unit/editing/test_covers_derivation.py ......                      [ 25%]
+tests/unit/editing/test_creative_derivatives.py .........                [ 26%]
+tests/unit/editing/test_editing_captions.py .......                      [ 26%]
+tests/unit/editing/test_editing_edl.py ..........                        [ 26%]
+tests/unit/editing/test_editing_export.py ......                         [ 26%]
+tests/unit/editing/test_editing_ffmpeg_safety.py ......                  [ 26%]
+tests/unit/editing/test_editing_fonts.py .....                           [ 27%]
+tests/unit/editing/test_editing_invalidation.py ....                     [ 27%]
+tests/unit/editing/test_editing_service.py ..........                    [ 27%]
+tests/unit/editing/test_hooks_candidates.py .......                      [ 27%]
+tests/unit/editing/test_hooks_pure.py ...............                    [ 28%]
+tests/unit/editing/test_variants_export.py ........                      [ 28%]
+tests/unit/editing/test_variants_planning.py .............               [ 28%]
+tests/unit/memberships/test_dm_at11_truthfulness.py .......              [ 29%]
+tests/unit/memberships/test_dm_delivery.py ......................        [ 29%]
+tests/unit/memberships/test_membership_catalog_transitions.py .......... [ 30%]
+.........                                                                [ 30%]
+tests/unit/memberships/test_membership_entitlements.py ................. [ 30%]
+....                                                                     [ 31%]
+tests/unit/pipeline/test_benchmark_authorization.py .................... [ 31%]
+......                                                                   [ 31%]
+tests/unit/pipeline/test_benchmark_world_composition.py ...              [ 31%]
+tests/unit/pipeline/test_live_world.py .....                             [ 32%]
+tests/unit/pipeline/test_packaging_summary.py ....                       [ 32%]
+tests/unit/pipeline/test_pipeline_world.py .....                         [ 32%]
+tests/unit/pipeline/test_repair_handler.py ....                          [ 32%]
+tests/unit/pipeline/test_runner_drain_failure.py ..                      [ 32%]
+tests/unit/pipeline/test_scheduling_registry.py ....                     [ 32%]
+tests/unit/pipeline/test_t031_fix4_cli_mask.py ............              [ 33%]
+tests/unit/pipeline/test_t031_fix5_billing_finality.py ...               [ 33%]
+tests/unit/pipeline/test_t031_fix5_pre_pod_check.py ......               [ 33%]
+tests/unit/pipeline/test_t031_fix5_rehearse.py ..                        [ 33%]
+tests/unit/pipeline/test_t031_fix5b_termination_recovery.py ...........  [ 33%]
+tests/unit/pipeline/test_t031_fix5c_scoped_pass_benchmark.py ...         [ 33%]
+tests/unit/pipeline/test_t031_fix5c_scoped_pass_janitor.py ......        [ 34%]
+tests/unit/pipeline/test_t031_fix6_f1_submitted_source_gone.py ...       [ 34%]
+tests/unit/pipeline/test_t031_fix6_f2_billed_after_termination.py ...    [ 34%]
+tests/unit/pipeline/test_t031_fix6_f3_cli_sweep_guard.py .....           [ 34%]
+tests/unit/pipeline/test_t031_r5a_flag.py .......                        [ 34%]
+tests/unit/pipeline/test_t031_r5c_seal.py ....                           [ 34%]
+tests/unit/pipeline/test_t031_r5d_prepare_run.py ....................... [ 35%]
+...                                                                      [ 35%]
+tests/unit/pipeline/test_t031_r5e_results.py ...                         [ 35%]
+tests/unit/pipeline/test_t031_r5f_billing_verify.py .....                [ 35%]
+tests/unit/pipeline/test_t045_canary_db.py ...........                   [ 36%]
+tests/unit/pipeline/test_t045_canary_runner.py ......................... [ 36%]
+.....                                                                    [ 37%]
+tests/unit/pipeline/test_t045_live_world.py .......                      [ 37%]
+tests/unit/publishing/facebook/test_capability_snapshot.py ...........   [ 37%]
+tests/unit/publishing/facebook/test_facebook_adapter_matrix.py ......... [ 37%]
+.                                                                        [ 37%]
+tests/unit/publishing/facebook/test_routes_and_rules.py ................ [ 38%]
+.                                                                        [ 38%]
+tests/unit/publishing/facebook/test_service_lifecycle.py ..............  [ 38%]
+tests/unit/publishing/instagram/test_instagram_adapter_matrix.py ....... [ 39%]
+...                                                                      [ 39%]
+tests/unit/publishing/instagram/test_instagram_capabilities.py ......... [ 39%]
+.....                                                                    [ 39%]
+tests/unit/publishing/instagram/test_instagram_container_flow.py ....... [ 39%]
+..                                                                       [ 39%]
+tests/unit/publishing/instagram/test_instagram_routing_rules.py ........ [ 40%]
+.....                                                                    [ 40%]
+tests/unit/publishing/instagram/test_instagram_service.py .......        [ 40%]
+tests/unit/publishing/test_metadata_versions.py ........                 [ 40%]
+tests/unit/publishing/test_poll_verify.py ......                         [ 40%]
+tests/unit/publishing/test_qualification.py .......                      [ 41%]
+tests/unit/publishing/test_reconcile.py .....                            [ 41%]
+tests/unit/publishing/test_slots_schedule.py ............                [ 41%]
+tests/unit/publishing/test_submit_gates.py .............                 [ 42%]
+tests/unit/publishing/test_submit_results.py .......                     [ 42%]
+tests/unit/publishing/test_w09_discovery.py ..........                   [ 42%]
+tests/unit/publishing/tiktok/test_account_settings.py .....              [ 42%]
+tests/unit/publishing/tiktok/test_aigc.py .....                          [ 42%]
+tests/unit/publishing/tiktok/test_duration_ceiling.py ....               [ 43%]
+tests/unit/publishing/tiktok/test_factories_capabilities.py ..........   [ 43%]
+tests/unit/publishing/tiktok/test_inbox_route.py ...                     [ 43%]
+tests/unit/publishing/tiktok/test_service_flow.py ..........             [ 43%]
+tests/unit/publishing/tiktok/test_status_reconcile.py .......            [ 44%]
+tests/unit/publishing/tiktok/test_tiktok_adapter_matrix.py .........     [ 44%]
+tests/unit/publishing/youtube/test_youtube_adapter.py .................. [ 44%]
+.                                                                        [ 44%]
+tests/unit/publishing/youtube/test_youtube_capability.py ........        [ 45%]
+tests/unit/publishing/youtube/test_youtube_service.py ................   [ 45%]
+tests/unit/qa/test_comparison_budget.py .....                            [ 45%]
+tests/unit/qa/test_comparison_canon_anchors.py .........                 [ 46%]
+tests/unit/qa/test_comparison_script.py ............                     [ 46%]
+tests/unit/qa/test_comparison_unsampled.py ......                        [ 46%]
+tests/unit/qa/test_continuity.py ............................            [ 47%]
+tests/unit/qa/test_observation_budget.py .....                           [ 47%]
+tests/unit/qa/test_observation_freeze.py .......                         [ 47%]
+tests/unit/qa/test_observation_request_builder.py ........               [ 48%]
+tests/unit/qa/test_qa_audio.py ..........                                [ 48%]
+tests/unit/qa/test_qa_budget.py .....                                    [ 48%]
+tests/unit/qa/test_qa_captions.py .........                              [ 48%]
+tests/unit/qa/test_qa_continuity_service.py ...............              [ 49%]
+tests/unit/qa/test_qa_coverage.py .........                              [ 49%]
+tests/unit/qa/test_qa_service.py ...................                     [ 50%]
+tests/unit/qa/test_qa_technical.py ..........                            [ 50%]
+tests/unit/qa/test_qa_visual.py ....                                     [ 50%]
+tests/unit/qa/test_repairs_execute.py .....                              [ 50%]
+tests/unit/qa/test_repairs_limits.py .....                               [ 50%]
+tests/unit/qa/test_repairs_plan_feedback.py ......                       [ 51%]
+tests/unit/qa/test_repairs_plan_findings.py .....                        [ 51%]
+tests/unit/qa/test_repairs_rebuild.py ....                               [ 51%]
+tests/unit/references/test_references_budget.py .........                [ 51%]
+tests/unit/references/test_references_caching.py ......                  [ 51%]
+tests/unit/references/test_references_concurrency.py ..                  [ 51%]
+tests/unit/references/test_references_invalidation.py ......             [ 52%]
+tests/unit/references/test_references_lock_hook.py ..........            [ 52%]
+tests/unit/references/test_references_prepare.py ...........             [ 52%]
+tests/unit/references/test_references_render_gate.py .......             [ 53%]
+tests/unit/references/test_v2_binding.py ..                              [ 53%]
+tests/unit/references/test_v2_planning.py ............                   [ 53%]
+tests/unit/registry/test_at13_secrecy.py ........                        [ 53%]
+tests/unit/registry/test_capability_registry.py ........................ [ 54%]
+..........                                                               [ 54%]
+tests/unit/registry/test_credentials.py ................................ [ 55%]
+...........................                                              [ 56%]
+tests/unit/registry/test_policy_import.py .............................. [ 57%]
+............................                                             [ 58%]
+tests/unit/registry/test_preset_registry.py ..............               [ 58%]
+tests/unit/registry/test_provenance_gate.py ............................ [ 59%]
+....................................................                     [ 61%]
+tests/unit/registry/test_release_conditions.py ........................  [ 62%]
+tests/unit/registry/test_rights_registry.py ............................ [ 62%]
+.......                                                                  [ 63%]
+tests/unit/rendering/test_benchmark_experiments.py .............         [ 63%]
+tests/unit/rendering/test_canary_gateway.py ............................ [ 64%]
+.....                                                                    [ 64%]
+tests/unit/rendering/test_comfy_binding.py ........                      [ 64%]
+tests/unit/rendering/test_comfy_graph.py ..........                      [ 65%]
+tests/unit/rendering/test_comfy_recover.py .................             [ 65%]
+tests/unit/rendering/test_comfy_submit.py ...........                    [ 66%]
+tests/unit/rendering/test_comfy_transport.py .......................     [ 66%]
+tests/unit/rendering/test_diagnostics.py ..........                      [ 67%]
+tests/unit/rendering/test_lease_claim.py ...........                     [ 67%]
+tests/unit/rendering/test_lease_lifecycle.py ..............              [ 67%]
+tests/unit/rendering/test_lease_shutdown.py ............                 [ 68%]
+tests/unit/rendering/test_pika_h3_flex.py .......................        [ 68%]
+tests/unit/rendering/test_pika_image_recipe.py ...                       [ 69%]
+tests/unit/rendering/test_pods_filters.py .......................        [ 69%]
+tests/unit/rendering/test_presets_benchmark.py ........                  [ 70%]
+tests/unit/rendering/test_presets_catalog.py .........                   [ 70%]
+tests/unit/rendering/test_routing_dispatch.py .......                    [ 70%]
+tests/unit/rendering/test_routing_filter.py .......                      [ 70%]
+tests/unit/rendering/test_routing_rank.py .........                      [ 71%]
+tests/unit/rendering/test_routing_retry.py .........                     [ 71%]
+tests/unit/rendering/test_runpod_transport.py .......................... [ 72%]
+.................................                                        [ 73%]
+tests/unit/rendering/test_t031_h2b_hb13.py .                             [ 73%]
+tests/unit/rendering/test_t031_h2b_lf_luna.py .......                    [ 73%]
+tests/unit/rendering/test_t031_h2b_p1_modes.py ..........                [ 73%]
+tests/unit/rendering/test_t031_h2b_p2_gate.py ................           [ 74%]
+tests/unit/rendering/test_t031_h2b_p3_ambiguity.py ..................... [ 74%]
+........                                                                 [ 75%]
+tests/unit/rendering/test_t031_h2b_p4_resolution.py ............         [ 75%]
+tests/unit/rendering/test_t031_h2b_p5_terminal.py ...............        [ 75%]
+tests/unit/rendering/test_t031_hcf_f1_receipts.py .....                  [ 76%]
+tests/unit/rendering/test_t031_hcf_f2_locks.py .....                     [ 76%]
+tests/unit/rendering/test_t031_hcf_f3_finality.py ......                 [ 76%]
+tests/unit/rendering/test_t031_hcf_f4_r7_replay.py ......                [ 76%]
+tests/unit/rendering/test_t031_hcf_f5_cli_incidents.py ...               [ 76%]
+tests/unit/rendering/test_t031_hcf_r4_hd1_probe.py ....                  [ 76%]
+tests/unit/rendering/test_t031_r5a_start_sh.py .....                     [ 77%]
+tests/unit/rendering/test_t031_r5b_boot.py ........                      [ 77%]
+tests/unit/rendering/test_t031_r5b_staging.py ..                         [ 77%]
+tests/unit/rendering/test_t031_r5b_timings.py .....                      [ 77%]
+tests/unit/rendering/test_t031_r5c_live.py ..                            [ 77%]
+tests/unit/rendering/test_t031_r5v_boot_service.py .......               [ 77%]
+tests/unit/rendering/test_t045_billing_ingestion.py .................... [ 78%]
+.......                                                                  [ 78%]
+tests/unit/rendering/test_t045_finality_port.py .........                [ 78%]
+tests/unit/rendering/test_t045_quote_attestation.py .............        [ 79%]
+tests/unit/rendering/test_t045_storage_ownership.py .........            [ 79%]
+tests/unit/rendering/test_t045_timing.py .........                       [ 79%]
+tests/unit/rendering/test_v2_comfy_submit.py ..                          [ 79%]
+tests/unit/rendering/test_v2_keyframe_preflight.py ..................... [ 80%]
+..                                                                       [ 80%]
+tests/unit/rendering/test_v2_workflow_binding.py ...                     [ 80%]
+tests/unit/research/test_budget_binding.py ....                          [ 80%]
+tests/unit/research/test_citations_and_ledger.py ........                [ 81%]
+tests/unit/research/test_injection_resistance.py ...                     [ 81%]
+tests/unit/research/test_originality.py .......                          [ 81%]
+tests/unit/research/test_run_lifecycle.py ..........                     [ 81%]
+tests/unit/research/test_script_maker.py ......                          [ 81%]
+tests/unit/research/test_unknowns.py ..........                          [ 82%]
+tests/unit/review/test_feedback_memory.py ........                       [ 82%]
+tests/unit/review/test_gate1.py ..............                           [ 82%]
+tests/unit/review/test_gate2.py ........................................ [ 84%]
+...                                                                      [ 84%]
+tests/unit/review/test_gate2_concurrency.py ...                          [ 84%]
+tests/unit/review/test_gate2_metadata_ui.py ............................ [ 85%]
+.....                                                                    [ 85%]
+tests/unit/review/test_gate_conditions.py .............................. [ 86%]
+.............                                                            [ 86%]
+tests/unit/review/test_http.py ...................................       [ 87%]
+tests/unit/review/test_intake_ui.py .................                    [ 88%]
+tests/unit/review/test_material_change.py ...................            [ 88%]
+tests/unit/review/test_owner_scope.py ..................                 [ 89%]
+tests/unit/review/test_packages.py .............                         [ 89%]
+tests/unit/review/test_progress.py ..............                        [ 90%]
+tests/unit/review/test_ui.py .........................................   [ 91%]
+tests/unit/scaffold/test_config.py .........                             [ 91%]
+tests/unit/story/test_canon_and_complexity.py .......                    [ 92%]
+tests/unit/story/test_compile_season.py ..........                       [ 92%]
+tests/unit/story/test_concurrency_and_claims.py ...                      [ 92%]
+tests/unit/story/test_critic_and_rewrite.py ........                     [ 92%]
+tests/unit/story/test_dialogue_prop_routing.py ...                       [ 92%]
+tests/unit/story/test_prompts.py ...                                     [ 92%]
+tests/unit/story/test_staging_simplification.py ...                      [ 93%]
+tests/unit/story/test_story_budget_binding.py ....                       [ 93%]
+tests/unit/story/test_story_research_attribution.py ...                  [ 93%]
+tests/unit/story/test_v2_story_packs.py .................                [ 93%]
+tests/unit/story/test_write_episode.py ..........                        [ 94%]
+tests/unit/testing_harness/test_harness_comfy.py ...........             [ 94%]
+tests/unit/testing_harness/test_harness_common.py ...........            [ 94%]
+tests/unit/testing_harness/test_harness_community_membership.py ........ [ 95%]
+.........                                                                [ 95%]
+tests/unit/testing_harness/test_harness_generation.py ..........         [ 95%]
+tests/unit/testing_harness/test_harness_infra_replay.py ........         [ 95%]
+tests/unit/testing_harness/test_harness_media_review.py ................ [ 96%]
+.......                                                                  [ 96%]
+tests/unit/testing_harness/test_harness_network_guard.py ............... [ 97%]
+.......                                                                  [ 97%]
+tests/unit/testing_harness/test_harness_pods.py ..............           [ 97%]
+tests/unit/testing_harness/test_harness_publishing.py ..............     [ 98%]
+tests/unit/testing_harness/test_harness_sources_llm.py .............     [ 98%]
+tests/unit/workers/test_workers_at08_flood.py ....                       [ 98%]
+tests/unit/workers/test_workers_gpu_ownership.py ....                    [ 98%]
+tests/unit/workers/test_workers_janitor.py .....                         [ 98%]
+tests/unit/workers/test_workers_limiter.py ..........                    [ 99%]
+tests/unit/workers/test_workers_rate_gate.py .......                     [ 99%]
+tests/unit/workers/test_workers_runtime.py .........                     [ 99%]
+tests/unit/workers/test_workers_shared_quota.py .......                  [100%]
+
+=============================== warnings summary ===============================
+tests/unit/budget/test_t045_invoice_period.py::test_billed_zero_matches_an_empty_query_after_the_lag
+  /root/AIVORA/drama-box/.scratch/t031-fix4/microdrama/.venv/lib/python3.13/site-packages/pydantic/main.py:520: UserWarning: Pydantic serializer warnings:
+    PydanticSerializationUnexpectedValue(Expected `enum` - serialized value may not be as expected [field_name='result_state', input_value='EMPTY', input_type=str])
+    return self.__pydantic_serializer__.to_python(
+
+tests/unit/editing/test_creative_derivatives.py::test_poster_asset_persists_lineage_replays_and_projects_into_gate2
+  /root/AIVORA/drama-box/.scratch/t031-fix4/microdrama/.venv/lib/python3.13/site-packages/pydantic/main.py:520: UserWarning: Pydantic serializer warnings:
+    PydanticSerializationUnexpectedValue(Expected `ReleaseSlotPlan` - serialized value may not be as expected [field_name='release_scope', input_value={'slot': {'series_id': UU...'capability_version': 1}, input_type=dict])
+    PydanticSerializationUnexpectedValue(Expected `QASummary` - serialized value may not be as expected [field_name='qa', input_value={'blocking_finding_ids': ...ETIC: 'FAKE_SYNTHETIC'>}, input_type=dict])
+    return self.__pydantic_serializer__.to_python(
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+================ 3207 passed, 2 warnings in 3787.52s (1:03:07) =================
+.venv/bin/python -m pytest tests/contract
+============================= test session starts ==============================
+platform linux -- Python 3.13.11, pytest-9.1.1, pluggy-1.7.0
+rootdir: /root/AIVORA/drama-box/.scratch/t031-fix4/microdrama
+configfile: pyproject.toml
+plugins: timeout-2.4.0, anyio-4.15.1
+timeout: 300.0s
+timeout method: signal
+timeout func_only: False
+collected 462 items
+
+tests/contract/analytics/test_analytics_contract.py ............         [  2%]
+tests/contract/budget/test_budget_api_contract.py .....                  [  3%]
+tests/contract/community/test_community_contract.py .............        [  6%]
+tests/contract/contracts/test_billing_contracts.py .....                 [  7%]
+tests/contract/contracts/test_conventions.py .....................       [ 12%]
+tests/contract/contracts/test_generated_contracts.py ........            [ 13%]
+tests/contract/contracts/test_hashing.py .........                       [ 15%]
+tests/contract/contracts/test_states_routes_jobs.py .............        [ 18%]
+tests/contract/contracts/test_v2_contracts.py .......................... [ 24%]
+................                                                         [ 27%]
+tests/contract/core/test_core_boundaries.py ...............              [ 30%]
+tests/contract/core/test_core_public_surface.py ...........              [ 33%]
+tests/contract/core/test_core_routes_and_states.py ..................... [ 37%]
+..                                                                       [ 38%]
+tests/contract/editing/test_editing_contract.py .......                  [ 39%]
+tests/contract/editing/test_variants_contract.py ..........              [ 41%]
+tests/contract/fakes/test_fake_protocols.py ............................ [ 48%]
+...                                                                      [ 48%]
+tests/contract/fakes/test_fake_provenance.py ..........                  [ 50%]
+tests/contract/fakes/test_media_fixtures.py .................            [ 54%]
+tests/contract/memberships/test_membership_contract.py ..............    [ 57%]
+tests/contract/pipeline/test_scheduling_contract.py ........             [ 59%]
+tests/contract/publishing/test_facebook_contract.py .............        [ 62%]
+tests/contract/publishing/test_instagram_contract.py .................   [ 65%]
+tests/contract/publishing/test_publishing_contract.py .............      [ 68%]
+tests/contract/publishing/test_tiktok_contract.py ...........            [ 70%]
+tests/contract/publishing/test_youtube_contract.py ...............       [ 74%]
+tests/contract/qa/test_observation_contract.py .....                     [ 75%]
+tests/contract/qa/test_qa_contract.py ........                           [ 77%]
+tests/contract/qa/test_repairs_contract.py .....                         [ 78%]
+tests/contract/references/test_references_contract.py .............      [ 80%]
+tests/contract/registry/test_registry_contract.py ..........             [ 83%]
+tests/contract/rendering/test_comfy_contract.py .....                    [ 84%]
+tests/contract/rendering/test_routing_contract.py ....                   [ 85%]
+tests/contract/research/test_research_contract.py .........              [ 87%]
+tests/contract/review/test_review_contract.py .............              [ 89%]
+tests/contract/scaffold/test_package_boundaries.py ..................    [ 93%]
+tests/contract/story/test_story_contract.py ........................     [ 98%]
+tests/contract/workers/test_workers_contract.py .....                    [100%]
+
+======================= 462 passed in 254.11s (0:04:14) ========================
+.venv/bin/python -m pytest tests/integration
+============================= test session starts ==============================
+platform linux -- Python 3.13.11, pytest-9.1.1, pluggy-1.7.0
+rootdir: /root/AIVORA/drama-box/.scratch/t031-fix4/microdrama
+configfile: pyproject.toml
+plugins: timeout-2.4.0, anyio-4.15.1
+timeout: 300.0s
+timeout method: signal
+timeout func_only: False
+collected 279 items
+
+tests/integration/persistence/test_billing_repository.py .               [  0%]
+tests/integration/persistence/test_billing_schema.py .                   [  0%]
+tests/integration/persistence/test_constraints.py ...................... [  8%]
+........................................................................ [ 34%]
+.....                                                                    [ 36%]
+tests/integration/persistence/test_ephemeral_pg_guard.py ....            [ 37%]
+tests/integration/persistence/test_migrations.py .........               [ 40%]
+tests/integration/persistence/test_object_store_and_assets.py .......... [ 44%]
+.....                                                                    [ 46%]
+tests/integration/persistence/test_schema_catalog.py ....                [ 47%]
+tests/integration/persistence/test_season_owner_migration.py ....        [ 49%]
+tests/integration/persistence/test_t045_finality_migration.py ........   [ 51%]
+tests/integration/pipeline/test_full_mock_path.py .                      [ 52%]
+tests/integration/pipeline/test_repair_media_chain.py ....               [ 53%]
+tests/integration/pipeline/test_scheduler_driven_path.py ..              [ 54%]
+tests/integration/pipeline/test_t045_canary_composed.py ................ [ 60%]
+............................                                             [ 70%]
+tests/integration/pipeline/test_t045_canary_db_durable.py ..             [ 70%]
+tests/integration/scaffold/test_isolated_services.py ...                 [ 72%]
+tests/integration/script_maker/test_composed_script_maker_path.py ..     [ 72%]
+tests/integration/script_maker/test_owner_intake_path.py ......          [ 74%]
+tests/integration/validation/test_at01_budget_concurrency.py ....        [ 76%]
+tests/integration/validation/test_at02_approval_provenance.py ....       [ 77%]
+tests/integration/validation/test_at03_identity_lock.py ...              [ 78%]
+tests/integration/validation/test_at04_crash_recovery.py ....            [ 80%]
+tests/integration/validation/test_at05_at06_at07_media_qa.py ........... [ 84%]
+.                                                                        [ 84%]
+tests/integration/validation/test_at08_flood_isolation.py ...            [ 85%]
+tests/integration/validation/test_at09_publish_faults.py ......          [ 87%]
+tests/integration/validation/test_at10_at11_at12_hooks_membership_qualification.py . [ 88%]
+...                                                                      [ 89%]
+tests/integration/validation/test_at13_security_offline_wall.py ....     [ 90%]
+tests/integration/validation/test_t042b_continuity_qa.py ..............  [ 95%]
+tests/integration/validation/test_t044b_gate2_owner_metadata.py .        [ 96%]
+tests/integration/validation/test_t047_v2_composed_acceptance.py ....... [ 98%]
+....                                                                     [100%]
+
+======================= 279 passed in 1999.34s (0:33:19) =======================
+make check: all offline checks passed
+[exit 0]
+
+$ cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH make pilot
+.venv/bin/python -m microdrama.pipeline.demo
+[mock] microdrama offline pilot demo — OFFLINE_MOCK, all providers fake
+[mock] W01   research               OK       (auto)
+[mock] GATE1 season_approval        APPROVED (HUMAN)
+[mock] W02   compile_season         OK       (auto)
+[mock] W03   write_episode          OK       (auto)
+[mock] W04   prepare_references     OK       (auto)
+[mock] W05   render_shots           OK       (auto)
+[mock] W06   assemble_and_variants  OK       (auto)
+[mock] W07   qa                     GREEN_WITH_UNKNOWNS (auto)
+[mock] W08   gate2_approval         APPROVED (HUMAN)
+[mock] W09   publish                OK       (auto)
+[mock] W10   community_and_membership OK       (auto)
+[mock] W11   analytics              OK       (auto)
+[mock] W12   janitors               OK       (auto)
+[mock] media exported: 16 file(s) -> out/pilot-demo/media
+[mock] report: out/pilot-demo/run-report.json
+[mock] settled micro-usd: 303000 (fake providers; no real money)
+[exit 0]

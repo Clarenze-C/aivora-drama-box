@@ -1,0 +1,892 @@
+
+== verify verify2 2026-12-01T06:56:39Z HEAD ca296e35b2
+
+$ head -12 /root/AIVORA/drama-box/docs/microdrama-system/v3-workflow/b6-build-REPORT.md | grep -q 'B6: ALL PACKAGES DONE'
+[exit 0]
+
+$ cd microdrama && make lint
+.venv/bin/python -m ruff check src tests tools
+All checks passed!
+.venv/bin/python -m ruff format --check src tests tools
+823 files already formatted
+[exit 0]
+
+$ cd microdrama && make contracts-check
+.venv/bin/python -m microdrama.contracts.build --check
+contracts 2.19.0: 146 schemas, 118 valid and 190 invalid examples; OK
+[exit 0]
+
+$ cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/b6-chain-verify-unit-basetemp tests/unit
+........................................................................ [  2%]
+........................................................................ [  4%]
+........................................................................ [  6%]
+........................................................................ [  8%]
+........................................................................ [ 10%]
+........................................................................ [ 12%]
+........................................................................ [ 14%]
+........................................................................ [ 16%]
+........................................................................ [ 18%]
+........................................................................ [ 20%]
+........................................................................ [ 22%]
+........................................................................ [ 24%]
+........................................................................ [ 26%]
+........................................................................ [ 28%]
+........................................................................ [ 30%]
+........................................................................ [ 32%]
+........................................................................ [ 34%]
+........................................................................ [ 36%]
+........................................................................ [ 38%]
+........................................................................ [ 40%]
+........................................................................ [ 42%]
+........................................................................ [ 45%]
+........................................................................ [ 47%]
+........................................................................ [ 49%]
+........................................................................ [ 51%]
+........................................................................ [ 53%]
+........................................................................ [ 55%]
+........................................................................ [ 57%]
+........................................................................ [ 59%]
+........................................................................ [ 61%]
+........................................................................ [ 63%]
+........................................................................ [ 65%]
+........................................................................ [ 67%]
+........................................................................ [ 69%]
+........................................................................ [ 71%]
+........................................................................ [ 73%]
+........................................................................ [ 75%]
+........................................................................ [ 77%]
+........................................................................ [ 79%]
+........................................................................ [ 81%]
+........................................................................ [ 83%]
+........................................................................ [ 85%]
+........................................................................ [ 88%]
+........................................................................ [ 90%]
+........................................................................ [ 92%]
+........................................................................ [ 94%]
+........................................................................ [ 96%]
+........................................................................ [ 98%]
+.............................................................            [100%]
+=============================== warnings summary ===============================
+tests/unit/budget/test_t045_invoice_period.py::test_billed_zero_matches_an_empty_query_after_the_lag
+  /root/AIVORA/drama-box/.scratch/b6-tabs/microdrama/.venv/lib/python3.13/site-packages/pydantic/main.py:520: UserWarning: Pydantic serializer warnings:
+    PydanticSerializationUnexpectedValue(Expected `enum` - serialized value may not be as expected [field_name='result_state', input_value='EMPTY', input_type=str])
+    return self.__pydantic_serializer__.to_python(
+
+tests/unit/editing/test_creative_derivatives.py::test_poster_asset_persists_lineage_replays_and_projects_into_gate2
+  /root/AIVORA/drama-box/.scratch/b6-tabs/microdrama/.venv/lib/python3.13/site-packages/pydantic/main.py:520: UserWarning: Pydantic serializer warnings:
+    PydanticSerializationUnexpectedValue(Expected `ReleaseSlotPlan` - serialized value may not be as expected [field_name='release_scope', input_value={'slot': {'series_id': UU...'capability_version': 1}, input_type=dict])
+    PydanticSerializationUnexpectedValue(Expected `QASummary` - serialized value may not be as expected [field_name='qa', input_value={'blocking_finding_ids': ...ETIC: 'FAKE_SYNTHETIC'>}, input_type=dict])
+    return self.__pydantic_serializer__.to_python(
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+3517 passed, 2 warnings in 4349.78s (1:12:29)
+[exit 0]
+
+$ cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/b6-chain-verify-pipeline-basetemp tests/integration/pipeline
+.....................................................                    [100%]
+53 passed in 801.57s (0:13:21)
+[exit 0]
+
+$ cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/b6-chain-verify-persistence-basetemp tests/integration/persistence
+........................................................................ [ 42%]
+........................................................................ [ 85%]
+.........................                                                [100%]
+169 passed in 189.46s (0:03:09)
+[exit 0]
+
+$ cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/b6-chain-verify-integration-basetemp tests/integration/llm_gateway tests/integration/scaffold tests/integration/script_maker tests/integration/validation
+........................................................................ [ 42%]
+........................................................................ [ 85%]
+.......................F.                                                [100%]
+=================================== FAILURES ===================================
+________ test_registry_resolver_and_context_gate_rights_and_references _________
+
+route_id = 'original-fiction'
+subject_kind = <RightsSubjectKind.MODEL_OUTPUT: 'MODEL_OUTPUT'>
+subject_ref = 'original-fiction-output'
+
+    def resolve(route_id: str, subject_kind: object, subject_ref: str) -> RightsRecord | None:
+        with db.transaction(readonly=True) as tx:
+            row = tx.fetchone(
+                "SELECT * FROM rights_registry WHERE rights_route_id = %s"
+                " AND subject_kind = %s AND subject_ref = %s AND current",
+                (route_id, str(subject_kind), subject_ref),
+            )
+        if row is None:
+            return None
+        try:
+>           return RightsRecord(
+                record_id=row["id"],
+                rights_route_id=row["rights_route_id"],
+                version=int(row["version"]),
+                subject_kind=row["subject_kind"],
+                subject_ref=row["subject_ref"],
+                territories=[str(t) for t in (row["territories"] or [])],
+                commercial_use=row["commercial_use"],
+                output_release_allowed=row["output_release_allowed"],
+                required_disclosures=list(row["required_disclosures"] or []),
+                expires_at=row["expires_at"],
+                evidence=[EvidenceRef.model_validate(item) for item in (row["evidence"] or [])],
+                status=row["status"],
+                recorded_at=row["created_at"],
+            )
+E           pydantic_core._pydantic_core.ValidationError: 1 validation error for RightsRecord
+E             Value error, a record that is already expired cannot be ELIGIBLE [type=value_error, input_value={'record_id': UUID('f7033...oneInfo(key='Etc/UTC'))}, input_type=dict]
+E               For further information visit https://errors.pydantic.dev/2.14/v/value_error
+
+src/microdrama/references/v2_dispatch_context.py:104: ValidationError
+
+The above exception was the direct cause of the following exception:
+
+v2_episode = (PipelineWorld(settings=Settings(execution_mode=<ExecutionMode.OFFLINE_MOCK: 'OFFLINE_MOCK'>, paid_requests_enabled=Fa... <test_t047_v2_composed_acceptance.V2TruthSeed object at 0x71d949e8d150>, UUID('5633bf08-2907-4053-9af5-16f85e40682a'))
+
+    def test_registry_resolver_and_context_gate_rights_and_references(v2_episode) -> None:
+        world, seed, episode_id = v2_episode
+        resolver = make_registry_rights_resolver(world.db)
+        grant = v2_rights()
+        # Absent registry subject: fail closed before any dispatch, and the error
+        # names the gate that fired (DB-6 — each case asserts its own message).
+        with pytest.raises(ValueError, match="no current rights registry record"):
+            validate_current_rights_grant(grant, resolver, at=T0, territories=["TH"])
+        _seed_rights_row(world.db, grant, version=1, status="ELIGIBLE")
+        record = validate_current_rights_grant(grant, resolver, at=T0, territories=["TH"])
+        assert record.status.value == "ELIGIBLE"
+        # A non-eligible current version (the registry's revocation shapes are
+        # INELIGIBLE/UNKNOWN — no REVOKED status exists): the grant dies with it.
+        # Each case's grant carries the CURRENT row's version, so the status gate —
+        # not the subject/version gate — is the one that fires.
+        _seed_rights_row(world.db, grant, version=2, status="INELIGIBLE")
+        grant_v2 = grant.model_copy(update={"rights_version": 2})
+        with pytest.raises(ValueError, match="record is not eligible"):
+            validate_current_rights_grant(grant_v2, resolver, at=T0, territories=["TH"])
+        # An ELIGIBLE record whose expiry has since passed: expired is expired.
+        # (The contract refuses to RECORD an already-expired ELIGIBLE row, so the
+        # row expires after its recording date and validation runs later still.)
+        passed = datetime(2026, 12, 1, tzinfo=UTC)
+        _seed_rights_row(world.db, grant, version=3, status="ELIGIBLE", expires_at=passed)
+        grant_v3 = grant.model_copy(update={"rights_version": 3, "expires_at": passed})
+        with pytest.raises(ValueError, match="record has expired"):
+>           validate_current_rights_grant(
+                grant_v3, resolver, at=datetime(2027, 1, 1, tzinfo=UTC), territories=["TH"]
+            )
+
+tests/integration/validation/test_t047_v2_composed_acceptance.py:1243: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+src/microdrama/contracts/v2.py:139: in validate_current_rights_grant
+    row = resolve_current(grant.rights_route_id, grant.subject_kind, grant.subject_ref)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+route_id = 'original-fiction'
+subject_kind = <RightsSubjectKind.MODEL_OUTPUT: 'MODEL_OUTPUT'>
+subject_ref = 'original-fiction-output'
+
+    def resolve(route_id: str, subject_kind: object, subject_ref: str) -> RightsRecord | None:
+        with db.transaction(readonly=True) as tx:
+            row = tx.fetchone(
+                "SELECT * FROM rights_registry WHERE rights_route_id = %s"
+                " AND subject_kind = %s AND subject_ref = %s AND current",
+                (route_id, str(subject_kind), subject_ref),
+            )
+        if row is None:
+            return None
+        try:
+            return RightsRecord(
+                record_id=row["id"],
+                rights_route_id=row["rights_route_id"],
+                version=int(row["version"]),
+                subject_kind=row["subject_kind"],
+                subject_ref=row["subject_ref"],
+                territories=[str(t) for t in (row["territories"] or [])],
+                commercial_use=row["commercial_use"],
+                output_release_allowed=row["output_release_allowed"],
+                required_disclosures=list(row["required_disclosures"] or []),
+                expires_at=row["expires_at"],
+                evidence=[EvidenceRef.model_validate(item) for item in (row["evidence"] or [])],
+                status=row["status"],
+                recorded_at=row["created_at"],
+            )
+        except ValidationError as exc:
+            # An unreadable registry row can never authorize a dispatch.
+>           raise SchemaInvalid(
+                "current rights registry row failed validation",
+                rights_route_id=str(row["rights_route_id"]),
+            ) from exc
+E           microdrama.contracts.errors.SchemaInvalid: current rights registry row failed validation
+
+src/microdrama/references/v2_dispatch_context.py:121: SchemaInvalid
+=========================== short test summary info ============================
+FAILED tests/integration/validation/test_t047_v2_composed_acceptance.py::test_registry_resolver_and_context_gate_rights_and_references
+1 failed, 168 passed in 1217.55s (0:20:17)
+[exit 1]
+
+== verify verify2 2026-12-01T16:12:31Z HEAD f61ed42717
+
+$ head -12 /root/AIVORA/drama-box/docs/microdrama-system/v3-workflow/b6-build-REPORT.md | grep -q 'B6: ALL PACKAGES DONE'
+[exit 0]
+
+$ cd microdrama && make lint
+.venv/bin/python -m ruff check src tests tools
+All checks passed!
+.venv/bin/python -m ruff format --check src tests tools
+823 files already formatted
+[exit 0]
+
+$ cd microdrama && make contracts-check
+.venv/bin/python -m microdrama.contracts.build --check
+contracts 2.19.0: 146 schemas, 118 valid and 190 invalid examples; OK
+[exit 0]
+
+$ cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/b6-chain-verify-unit-basetemp tests/unit
+........................................................................ [  2%]
+........................................................................ [  4%]
+........................................................................ [  6%]
+........................................................................ [  8%]
+........................................................................ [ 10%]
+........................................................................ [ 12%]
+........................................................................ [ 14%]
+........................................................................ [ 16%]
+........................................................................ [ 18%]
+........................................................................ [ 20%]
+........................................................................ [ 22%]
+........................................................................ [ 24%]
+........................................................................ [ 26%]
+........................................................................ [ 28%]
+........................................................................ [ 30%]
+........................................................................ [ 32%]
+........................................................................ [ 34%]
+........................................................................ [ 36%]
+........................................................................ [ 38%]
+........................................................................ [ 40%]
+........................................................................ [ 42%]
+........................................................................ [ 45%]
+........................................................................ [ 47%]
+........................................................................ [ 49%]
+........................................................................ [ 51%]
+........................................................................ [ 53%]
+........................................................................ [ 55%]
+........................................................................ [ 57%]
+........................................................................ [ 59%]
+........................................................................ [ 61%]
+........................................................................ [ 63%]
+........................................................................ [ 65%]
+........................................................................ [ 67%]
+........................................................................ [ 69%]
+........................................................................ [ 71%]
+........................................................................ [ 73%]
+........................................................................ [ 75%]
+........................................................................ [ 77%]
+........................................................................ [ 79%]
+........................................................................ [ 81%]
+........................................................................ [ 83%]
+........................................................................ [ 85%]
+........................................................................ [ 88%]
+........................................................................ [ 90%]
+........................................................................ [ 92%]
+........................................................................ [ 94%]
+........................................................................ [ 96%]
+........................................................................ [ 98%]
+.............................................................            [100%]
+=============================== warnings summary ===============================
+tests/unit/budget/test_t045_invoice_period.py::test_billed_zero_matches_an_empty_query_after_the_lag
+  /root/AIVORA/drama-box/.scratch/b6-tabs/microdrama/.venv/lib/python3.13/site-packages/pydantic/main.py:520: UserWarning: Pydantic serializer warnings:
+    PydanticSerializationUnexpectedValue(Expected `enum` - serialized value may not be as expected [field_name='result_state', input_value='EMPTY', input_type=str])
+    return self.__pydantic_serializer__.to_python(
+
+tests/unit/editing/test_creative_derivatives.py::test_poster_asset_persists_lineage_replays_and_projects_into_gate2
+  /root/AIVORA/drama-box/.scratch/b6-tabs/microdrama/.venv/lib/python3.13/site-packages/pydantic/main.py:520: UserWarning: Pydantic serializer warnings:
+    PydanticSerializationUnexpectedValue(Expected `ReleaseSlotPlan` - serialized value may not be as expected [field_name='release_scope', input_value={'slot': {'series_id': UU...'capability_version': 1}, input_type=dict])
+    PydanticSerializationUnexpectedValue(Expected `QASummary` - serialized value may not be as expected [field_name='qa', input_value={'blocking_finding_ids': ...ETIC: 'FAKE_SYNTHETIC'>}, input_type=dict])
+    return self.__pydantic_serializer__.to_python(
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+3517 passed, 2 warnings in 4196.56s (1:09:56)
+[exit 0]
+
+$ cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/b6-chain-verify-pipeline-basetemp tests/integration/pipeline
+.....................................................                    [100%]
+53 passed in 843.05s (0:14:03)
+[exit 0]
+
+$ cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/b6-chain-verify-persistence-basetemp tests/integration/persistence
+........................................................................ [ 42%]
+........................................................................ [ 85%]
+.........................                                                [100%]
+169 passed in 199.84s (0:03:19)
+[exit 0]
+
+$ cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/b6-chain-verify-integration-basetemp tests/integration/llm_gateway tests/integration/scaffold tests/integration/script_maker tests/integration/validation
+........................................................................ [ 42%]
+..................................+++++++++++++++++++++++++++++++++++ Timeout ++++++++++++++++++++++++++++++++++++
+~~~~~~~~~~~~~~~~~ Stack of pool-15-worker-2 (136514090727104) ~~~~~~~~~~~~~~~~~~
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 1015, in _bootstrap
+    self._bootstrap_inner()
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 1044, in _bootstrap_inner
+    self.run()
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 995, in run
+    self._target(*self._args, **self._kwargs)
+  File "/root/AIVORA/drama-box/.scratch/b6-tabs/microdrama/.venv/lib/python3.13/site-packages/psycopg_pool/pool.py", line 602, in worker
+    if isinstance((task := q.get()), StopWorker):
+  File "/root/AIVORA/drama-box/.scratch/b6-tabs/microdrama/.venv/lib/python3.13/site-packages/psycopg_pool/_acompat.py", line 63, in get
+    return super().get(True, self._WAIT_INTERVAL)
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/queue.py", line 210, in get
+    self.not_empty.wait(remaining)
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 363, in wait
+    gotit = waiter.acquire(True, timeout)
+~~~~~~~~~~~~~~~~~ Stack of pool-15-worker-1 (136514082334400) ~~~~~~~~~~~~~~~~~~
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 1015, in _bootstrap
+    self._bootstrap_inner()
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 1044, in _bootstrap_inner
+    self.run()
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 995, in run
+    self._target(*self._args, **self._kwargs)
+  File "/root/AIVORA/drama-box/.scratch/b6-tabs/microdrama/.venv/lib/python3.13/site-packages/psycopg_pool/pool.py", line 602, in worker
+    if isinstance((task := q.get()), StopWorker):
+  File "/root/AIVORA/drama-box/.scratch/b6-tabs/microdrama/.venv/lib/python3.13/site-packages/psycopg_pool/_acompat.py", line 63, in get
+    return super().get(True, self._WAIT_INTERVAL)
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/queue.py", line 210, in get
+    self.not_empty.wait(remaining)
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 363, in wait
+    gotit = waiter.acquire(True, timeout)
+~~~~~~~~~~~~~~~~~ Stack of pool-15-worker-0 (136514073941696) ~~~~~~~~~~~~~~~~~~
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 1015, in _bootstrap
+    self._bootstrap_inner()
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 1044, in _bootstrap_inner
+    self.run()
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 995, in run
+    self._target(*self._args, **self._kwargs)
+  File "/root/AIVORA/drama-box/.scratch/b6-tabs/microdrama/.venv/lib/python3.13/site-packages/psycopg_pool/pool.py", line 602, in worker
+    if isinstance((task := q.get()), StopWorker):
+  File "/root/AIVORA/drama-box/.scratch/b6-tabs/microdrama/.venv/lib/python3.13/site-packages/psycopg_pool/_acompat.py", line 63, in get
+    return super().get(True, self._WAIT_INTERVAL)
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/queue.py", line 210, in get
+    self.not_empty.wait(remaining)
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 363, in wait
+    gotit = waiter.acquire(True, timeout)
+~~~~~~~~~~~~~~~~~ Stack of pool-15-scheduler (136513723561664) ~~~~~~~~~~~~~~~~~
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 1015, in _bootstrap
+    self._bootstrap_inner()
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 1044, in _bootstrap_inner
+    self.run()
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 995, in run
+    self._target(*self._args, **self._kwargs)
+  File "/root/AIVORA/drama-box/.scratch/b6-tabs/microdrama/.venv/lib/python3.13/site-packages/psycopg_pool/sched.py", line 96, in run
+    self._event.wait(delay)
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 660, in wait
+    signaled = self._cond.wait(timeout)
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 363, in wait
+    gotit = waiter.acquire(True, timeout)
++++++++++++++++++++++++++++++++++++ Timeout ++++++++++++++++++++++++++++++++++++
+F.............................................................~~~~~~~~~~~~~~~~~ Stack of pool-15-scheduler (136513723561664) ~~~~~~~~~~~~~~~~~
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 1015, in _bootstrap
+    self._bootstrap_inner()
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 1044, in _bootstrap_inner
+    self.run()
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 995, in run
+    self._target(*self._args, **self._kwargs)
+  File "/root/AIVORA/drama-box/.scratch/b6-tabs/microdrama/.venv/lib/python3.13/site-packages/psycopg_pool/sched.py", line 96, in run
+    self._event.wait(delay)
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 660, in wait
+    signaled = self._cond.wait(timeout)
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 363, in wait
+    gotit = waiter.acquire(True, timeout)
++++++++++++++++++++++++++++++++++++ Timeout ++++++++++++++++++++++++++++++++++++
+F                                                                        [100%]
+=================================== FAILURES ===================================
+____________ test_gate2_replays_never_re_release_or_requeue_publish ____________
+
+pilot = (PipelineWorld(settings=Settings(execution_mode=<ExecutionMode.OFFLINE_MOCK: 'OFFLINE_MOCK'>, paid_requests_enabled=Fa...285ba1aec3d')], master_asset_id=UUID('7dd03943-1d6a-59d2-8267-5e6cc4e5c46d'), burned_asset_id=None, human_decisions=2))
+
+    def test_gate2_replays_never_re_release_or_requeue_publish(pilot) -> None:
+        """Against the finished pilot episode: whether a replayed Gate 2 command is
+        answered as an idempotent replay or as a typed refusal, it creates no second
+        approval event, moves no state, and enqueues no new publish job."""
+        world, report = pilot
+        episode_id = report.episode_id
+        episode = _row(world, "SELECT revision, state FROM episodes WHERE id = %s", (episode_id,))
+        assert episode["state"] in ("RELEASE_APPROVED", "PUBLISHED", "PUBLISHED_VERIFIED", "MANAGED")
+        package = _row(
+            world,
+            "SELECT package_hash, media_hashes, management_policy_hash, release_scope_hash "
+            "FROM release_packages WHERE episode_id = %s AND status = 'APPROVED' "
+            "ORDER BY version DESC LIMIT 1",
+            (episode_id,),
+        )
+    
+        def replay_command(*, key: str, package_hash: str | None = None) -> ApprovalCommand:
+            return ApprovalCommand(
+                gate=GateType.EPISODE_FINAL,
+                action=ApprovalAction.APPROVE,
+                entity_id=episode_id,
+                expected_revision=episode["revision"],
+                package_hash=package_hash or package["package_hash"],
+                media_hashes=package["media_hashes"],
+                management_policy_hash=package["management_policy_hash"],
+                release_scope_hash=package["release_scope_hash"],
+                idempotency_key=key,
+            )
+    
+        # The replay comes from the owner whose season it is (T044a: a foreign owner
+        # would be refused before the replay semantics even apply).
+        human = world.auth.authenticate_session(
+            world.auth.login("pilot-owner", "pilot-not-a-real-password").session_token
+        )
+        publish_jobs_before = _count(
+            world, "SELECT count(*) FROM jobs WHERE job_type LIKE 'publish.%%'", ()
+        )
+        approval_events_before = _count(
+            world, "SELECT count(*) FROM approval_events WHERE entity_id = %s", (episode_id,)
+        )
+    
+        # Exact key replay (idempotent answer or typed refusal — either is safe)...
+        for command in (
+            replay_command(key=f"gate2:{episode_id}"),  # the pilot's own key
+            replay_command(key="t030-fresh-replay"),  # a fresh key over decided state
+            replay_command(key="t030-forged-hash", package_hash="e" * 64),  # forged media
+        ):
+            try:
+>               world.review.decide_episode(human, episode_id, command)
+
+tests/integration/validation/test_at02_approval_provenance.py:174: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+src/microdrama/review/service.py:1097: in decide_episode
+    return self._idempotency.execute(
+src/microdrama/core/idempotency.py:61: in execute
+    return self._first_execution(
+src/microdrama/core/idempotency.py:106: in _first_execution
+    status_code, body = action(tx)
+                        ^^^^^^^^^^
+src/microdrama/review/service.py:1102: in <lambda>
+    action=lambda tx: self._gate2_action(tx, principal, episode_id, command),
+                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src/microdrama/review/service.py:1218: in _gate2_action
+    blockers = gate2_blockers(
+src/microdrama/review/gate_conditions.py:174: in gate2_blockers
+    if not verify_persisted(tx, store, asset_id, now=clock.now()):
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src/microdrama/persistence/assets.py:126: in verify_persisted
+    ok = store.verify(row["object_key"], row["sha256"])
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src/microdrama/persistence/object_store.py:95: in verify
+    return _file_sha256(path) == sha256
+           ^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+path = PosixPath('/tmp/claude-0/b6-chain-verify-integration-basetemp/t030-pilot0/objects/edits/4d01f131-046b-49e3-9fe0-4a7f51e0783c/hooks/309421a1b47c8470a05b856bb2964448.mp4')
+
+    def _file_sha256(path: Path) -> str:
+        digest = hashlib.sha256()
+        with path.open("rb") as fh:
+            while chunk := fh.read(1 << 20):
+>               digest.update(chunk)
+E               Failed: Timeout (>300.0s) from pytest-timeout.
+
+src/microdrama/persistence/object_store.py:136: Failed
+_____ test_intake_born_season_reaches_gate2_manifest_and_scheduled_release _____
+
+validation_world = PipelineWorld(settings=Settings(execution_mode=<ExecutionMode.OFFLINE_MOCK: 'OFFLINE_MOCK'>, paid_requests_enabled=Fal...mentService object at 0x7c28aa984dd0>, story_v3=<microdrama.story_v3.commands.StoryV3Service object at 0x7c28aab0c550>)
+
+    def test_intake_born_season_reaches_gate2_manifest_and_scheduled_release(
+        validation_world,
+    ) -> None:
+        from microdrama.review.intake import (
+            INTAKE_GENERATION_KEY,
+            IntakeAnswers,
+            intake_record_id,
+        )
+    
+        world = validation_world
+        runner = MockPipelineRunner(
+            world, owner_username="t047-owner", owner_password="t047-not-a-real-password"
+        )
+        ack = world.intake.submit(
+            runner.human,
+            answers=IntakeAnswers(
+                story_idea="ร้านข้าวต้มของยายที่ลูกสาวต้องสู้รักษาไว้",
+                genre_tags=("family-drama",),
+                tone="อบอุ่นแต่ตึงเครียด",
+                episode_count=5,
+            ),
+            key="t047-intake-key-1",
+        )
+        assert ack.status_code == 202
+        season_id = uuid.UUID(ack.body["season_id"])
+        # Token-script the generation (role-scripting would hijack the story
+        # writer, which shares RuntimeRole.STORY_ARCHITECT with the Script Maker).
+        world.fakes.llm.script_token(
+            f"script-maker:{season_id}:{intake_record_id(season_id)}:{INTAKE_GENERATION_KEY}:t1",
+            _candidate_payload(),
+        )
+    
+        def _drain_intake() -> None:
+            from microdrama.review.intake import INTAKE_JOB_TYPE
+    
+            while True:
+                job = world.jobs.claim("production", worker_id="t047-worker", lease_ms=60_000)
+                if job is None:
+                    break
+                assert job.job_type == INTAKE_JOB_TYPE
+                context = world.jobs.context(job, "t047-worker")
+                outcome = world.intake.handle_research_job(context)
+                assert outcome is not None
+                world.jobs.finish(job.id, worker_id="t047-worker", outcome=outcome)
+    
+        _drain_intake()
+        view = world.intake.status(runner.human, season_id)
+        assert view.phase == "CANDIDATES_READY" and view.candidates
+        chosen = view.candidates[0]
+        if not chosen.is_current_proposal:
+            world.intake.select(
+                runner.human, season_id, chosen.record_id, intake_sha256=view.intake_sha256
+            )
+            _drain_intake()
+        # The season was born through the intake: creator-linked at creation.
+        owner_row = runner._row("SELECT source FROM season_owners WHERE season_id = %s", (season_id,))
+        assert owner_row["source"] == "CREATOR_AT_CREATION"
+    
+        runner.gate1(season_id)
+        runner.w02_compile(season_id)
+        episode_id = runner.create_episode(season_id, number=1)
+    
+        runner.w03_write(episode_id)
+        runner.w04_references(episode_id)
+        runner.w05_render(episode_id)
+        runner.w06_edit(episode_id)
+>       runner.w07_qa(episode_id)
+
+tests/integration/validation/test_t047_v2_composed_acceptance.py:1432: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+src/microdrama/pipeline/runner.py:530: in w07_qa
+    self._drain(advance_ms=5_000)
+src/microdrama/pipeline/runner.py:141: in _drain
+    cycle = self.runtime.run_cycle()
+            ^^^^^^^^^^^^^^^^^^^^^^^^
+src/microdrama/workers/runtime.py:260: in run_cycle
+    reports.append(self._execute(job, now=instant))
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src/microdrama/workers/runtime.py:350: in _execute
+    outcome = handler(context)
+              ^^^^^^^^^^^^^^^^
+src/microdrama/pipeline/handlers.py:430: in qa_technical
+    run = world.qa_technical.run_episode_qa(
+src/microdrama/qa/service.py:290: in run_episode_qa
+    silence = detect_silence_windows(workdir, staged, self._config)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src/microdrama/qa/technical.py:165: in detect_silence_windows
+    text = _analyze(
+src/microdrama/qa/technical.py:97: in _analyze
+    proc = subprocess.run(  # noqa: S603 - explicit argv list, no shell
+/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/subprocess.py:556: in run
+    stdout, stderr = process.communicate(input, timeout=timeout)
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/subprocess.py:1222: in communicate
+    stdout, stderr = self._communicate(input, endtime, timeout)
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/subprocess.py:2154: in _communicate
+    ready = selector.select(timeout)
+            ^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <selectors.PollSelector object at 0x7c28aa96b2f0>, timeout = 59774
+
+    def select(self, timeout=None):
+        # This is shared between poll() and epoll().
+        # epoll() has a different signature and handling of timeout parameter.
+        if timeout is None:
+            timeout = None
+        elif timeout <= 0:
+            timeout = 0
+        else:
+            # poll() has a resolution of 1 millisecond, round away from
+            # zero to wait *at least* timeout seconds.
+            timeout = math.ceil(timeout * 1e3)
+        ready = []
+        try:
+>           fd_event_list = self._selector.poll(timeout)
+                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E           Failed: Timeout (>300.0s) from pytest-timeout.
+
+/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/selectors.py:398: Failed
+----------------------------- Captured stdout call -----------------------------
++++++++++++++++++++++++++++++++++++ Timeout ++++++++++++++++++++++++++++++++++++
+~~~~~~~~~~~~~~~~~ Stack of pool-65-worker-2 (136513698383552) ~~~~~~~~~~~~~~~~~~
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 1015, in _bootstrap
+    self._bootstrap_inner()
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 1044, in _bootstrap_inner
+    self.run()
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 995, in run
+    self._target(*self._args, **self._kwargs)
+  File "/root/AIVORA/drama-box/.scratch/b6-tabs/microdrama/.venv/lib/python3.13/site-packages/psycopg_pool/pool.py", line 602, in worker
+    if isinstance((task := q.get()), StopWorker):
+  File "/root/AIVORA/drama-box/.scratch/b6-tabs/microdrama/.venv/lib/python3.13/site-packages/psycopg_pool/_acompat.py", line 63, in get
+    return super().get(True, self._WAIT_INTERVAL)
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/queue.py", line 210, in get
+    self.not_empty.wait(remaining)
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 363, in wait
+    gotit = waiter.acquire(True, timeout)
+~~~~~~~~~~~~~~~~~ Stack of pool-65-worker-1 (136513706776256) ~~~~~~~~~~~~~~~~~~
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 1015, in _bootstrap
+    self._bootstrap_inner()
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 1044, in _bootstrap_inner
+    self.run()
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 995, in run
+    self._target(*self._args, **self._kwargs)
+  File "/root/AIVORA/drama-box/.scratch/b6-tabs/microdrama/.venv/lib/python3.13/site-packages/psycopg_pool/pool.py", line 602, in worker
+    if isinstance((task := q.get()), StopWorker):
+  File "/root/AIVORA/drama-box/.scratch/b6-tabs/microdrama/.venv/lib/python3.13/site-packages/psycopg_pool/_acompat.py", line 63, in get
+    return super().get(True, self._WAIT_INTERVAL)
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/queue.py", line 210, in get
+    self.not_empty.wait(remaining)
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 363, in wait
+    gotit = waiter.acquire(True, timeout)
+~~~~~~~~~~~~~~~~~ Stack of pool-65-worker-0 (136513715168960) ~~~~~~~~~~~~~~~~~~
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 1015, in _bootstrap
+    self._bootstrap_inner()
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 1044, in _bootstrap_inner
+    self.run()
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 995, in run
+    self._target(*self._args, **self._kwargs)
+  File "/root/AIVORA/drama-box/.scratch/b6-tabs/microdrama/.venv/lib/python3.13/site-packages/psycopg_pool/pool.py", line 602, in worker
+    if isinstance((task := q.get()), StopWorker):
+  File "/root/AIVORA/drama-box/.scratch/b6-tabs/microdrama/.venv/lib/python3.13/site-packages/psycopg_pool/_acompat.py", line 63, in get
+    return super().get(True, self._WAIT_INTERVAL)
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/queue.py", line 210, in get
+    self.not_empty.wait(remaining)
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 363, in wait
+    gotit = waiter.acquire(True, timeout)
+~~~~~~~~~~~~~~~~~ Stack of pool-65-scheduler (136514100172480) ~~~~~~~~~~~~~~~~~
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 1015, in _bootstrap
+    self._bootstrap_inner()
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 1044, in _bootstrap_inner
+    self.run()
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 995, in run
+    self._target(*self._args, **self._kwargs)
+  File "/root/AIVORA/drama-box/.scratch/b6-tabs/microdrama/.venv/lib/python3.13/site-packages/psycopg_pool/sched.py", line 96, in run
+    self._event.wait(delay)
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 660, in wait
+    signaled = self._cond.wait(timeout)
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 363, in wait
+    gotit = waiter.acquire(True, timeout)
+~~~~~~~~~~~~~~~~~ Stack of pool-15-worker-2 (136514090727104) ~~~~~~~~~~~~~~~~~~
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 1015, in _bootstrap
+    self._bootstrap_inner()
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 1044, in _bootstrap_inner
+    self.run()
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 995, in run
+    self._target(*self._args, **self._kwargs)
+  File "/root/AIVORA/drama-box/.scratch/b6-tabs/microdrama/.venv/lib/python3.13/site-packages/psycopg_pool/pool.py", line 602, in worker
+    if isinstance((task := q.get()), StopWorker):
+  File "/root/AIVORA/drama-box/.scratch/b6-tabs/microdrama/.venv/lib/python3.13/site-packages/psycopg_pool/_acompat.py", line 63, in get
+    return super().get(True, self._WAIT_INTERVAL)
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/queue.py", line 210, in get
+    self.not_empty.wait(remaining)
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 363, in wait
+    gotit = waiter.acquire(True, timeout)
+~~~~~~~~~~~~~~~~~ Stack of pool-15-worker-1 (136514082334400) ~~~~~~~~~~~~~~~~~~
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 1015, in _bootstrap
+    self._bootstrap_inner()
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 1044, in _bootstrap_inner
+    self.run()
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 995, in run
+    self._target(*self._args, **self._kwargs)
+  File "/root/AIVORA/drama-box/.scratch/b6-tabs/microdrama/.venv/lib/python3.13/site-packages/psycopg_pool/pool.py", line 602, in worker
+    if isinstance((task := q.get()), StopWorker):
+  File "/root/AIVORA/drama-box/.scratch/b6-tabs/microdrama/.venv/lib/python3.13/site-packages/psycopg_pool/_acompat.py", line 63, in get
+    return super().get(True, self._WAIT_INTERVAL)
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/queue.py", line 210, in get
+    self.not_empty.wait(remaining)
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 363, in wait
+    gotit = waiter.acquire(True, timeout)
+~~~~~~~~~~~~~~~~~ Stack of pool-15-worker-0 (136514073941696) ~~~~~~~~~~~~~~~~~~
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 1015, in _bootstrap
+    self._bootstrap_inner()
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 1044, in _bootstrap_inner
+    self.run()
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 995, in run
+    self._target(*self._args, **self._kwargs)
+  File "/root/AIVORA/drama-box/.scratch/b6-tabs/microdrama/.venv/lib/python3.13/site-packages/psycopg_pool/pool.py", line 602, in worker
+    if isinstance((task := q.get()), StopWorker):
+  File "/root/AIVORA/drama-box/.scratch/b6-tabs/microdrama/.venv/lib/python3.13/site-packages/psycopg_pool/_acompat.py", line 63, in get
+    return super().get(True, self._WAIT_INTERVAL)
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/queue.py", line 210, in get
+    self.not_empty.wait(remaining)
+  File "/root/.local/share/uv/python/cpython-3.13.11-linux-x86_64-gnu/lib/python3.13/threading.py", line 363, in wait
+    gotit = waiter.acquire(True, timeout)
+=========================== short test summary info ============================
+FAILED tests/integration/validation/test_at02_approval_provenance.py::test_gate2_replays_never_re_release_or_requeue_publish
+FAILED tests/integration/validation/test_t047_v2_composed_acceptance.py::test_intake_born_season_reaches_gate2_manifest_and_scheduled_release
+2 failed, 167 passed in 1321.68s (0:22:01)
+[exit 1]
+
+== verify verify2 2026-12-02T01:58:25Z HEAD f61ed42717
+
+$ head -12 /root/AIVORA/drama-box/docs/microdrama-system/v3-workflow/b6-build-REPORT.md | grep -q 'B6: ALL PACKAGES DONE'
+[exit 0]
+
+$ cd microdrama && make lint
+.venv/bin/python -m ruff check src tests tools
+All checks passed!
+.venv/bin/python -m ruff format --check src tests tools
+823 files already formatted
+[exit 0]
+
+$ cd microdrama && make contracts-check
+.venv/bin/python -m microdrama.contracts.build --check
+contracts 2.19.0: 146 schemas, 118 valid and 190 invalid examples; OK
+[exit 0]
+
+$ cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/b6-chain-verify-unit-basetemp tests/unit
+........................................................................ [  2%]
+........................................................................ [  4%]
+........................................................................ [  6%]
+........................................................................ [  8%]
+........................................................................ [ 10%]
+........................................................................ [ 12%]
+........................................................................ [ 14%]
+........................................................................ [ 16%]
+........................................................................ [ 18%]
+........................................................................ [ 20%]
+........................................................................ [ 22%]
+........................................................................ [ 24%]
+........................................................................ [ 26%]
+........................................................................ [ 28%]
+........................................................................ [ 30%]
+........................................................................ [ 32%]
+........................................................................ [ 34%]
+........................................................................ [ 36%]
+........................................................................ [ 38%]
+........................................................................ [ 40%]
+........................................................................ [ 42%]
+........................................................................ [ 45%]
+........................................................................ [ 47%]
+........................................................................ [ 49%]
+........................................................................ [ 51%]
+........................................................................ [ 53%]
+........................................................................ [ 55%]
+........................................................................ [ 57%]
+........................................................................ [ 59%]
+........................................................................ [ 61%]
+........................................................................ [ 63%]
+........................................................................ [ 65%]
+........................................................................ [ 67%]
+........................................................................ [ 69%]
+........................................................................ [ 71%]
+........................................................................ [ 73%]
+........................................................................ [ 75%]
+........................................................................ [ 77%]
+........................................................................ [ 79%]
+........................................................................ [ 81%]
+........................................................................ [ 83%]
+........................................................................ [ 85%]
+........................................................................ [ 88%]
+........................................................................ [ 90%]
+........................................................................ [ 92%]
+........................................................................ [ 94%]
+........................................................................ [ 96%]
+........................................................................ [ 98%]
+.............................................................            [100%]
+=============================== warnings summary ===============================
+tests/unit/budget/test_t045_invoice_period.py::test_billed_zero_matches_an_empty_query_after_the_lag
+  /root/AIVORA/drama-box/.scratch/b6-tabs/microdrama/.venv/lib/python3.13/site-packages/pydantic/main.py:520: UserWarning: Pydantic serializer warnings:
+    PydanticSerializationUnexpectedValue(Expected `enum` - serialized value may not be as expected [field_name='result_state', input_value='EMPTY', input_type=str])
+    return self.__pydantic_serializer__.to_python(
+
+tests/unit/editing/test_creative_derivatives.py::test_poster_asset_persists_lineage_replays_and_projects_into_gate2
+  /root/AIVORA/drama-box/.scratch/b6-tabs/microdrama/.venv/lib/python3.13/site-packages/pydantic/main.py:520: UserWarning: Pydantic serializer warnings:
+    PydanticSerializationUnexpectedValue(Expected `ReleaseSlotPlan` - serialized value may not be as expected [field_name='release_scope', input_value={'slot': {'series_id': UU...'capability_version': 1}, input_type=dict])
+    PydanticSerializationUnexpectedValue(Expected `QASummary` - serialized value may not be as expected [field_name='qa', input_value={'blocking_finding_ids': ...ETIC: 'FAKE_SYNTHETIC'>}, input_type=dict])
+    return self.__pydantic_serializer__.to_python(
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+3517 passed, 2 warnings in 4278.65s (1:11:18)
+[exit 0]
+
+$ cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/b6-chain-verify-pipeline-basetemp tests/integration/pipeline
+.....................................................                    [100%]
+53 passed in 817.59s (0:13:37)
+[exit 0]
+
+$ cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/b6-chain-verify-persistence-basetemp tests/integration/persistence
+........................................................................ [ 42%]
+........................................................................ [ 85%]
+.........................                                                [100%]
+169 passed in 184.82s (0:03:04)
+[exit 0]
+
+$ cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/b6-chain-verify-integration-basetemp tests/integration/llm_gateway tests/integration/scaffold tests/integration/script_maker tests/integration/validation
+........................................................................ [ 42%]
+........................................................................ [ 85%]
+.........................                                                [100%]
+169 passed in 1241.30s (0:20:41)
+[exit 0]
+
+$ cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH make v3-pilot
+.venv/bin/python -m microdrama.pipeline.v3_pilot
+[v3-pilot] microdrama V3 shell pilot — OFFLINE_MOCK, test handlers
+[v3-pilot] season       {"ok": true, "season_id": "d3e4e4f8-8e93-5db3-b52a-3679dd833b10"} (HUMAN)
+[v3-pilot] story_lock   {"ok": true, "action": "APPROVE", "episodes_created": 4} (HUMAN)
+[v3-pilot] enqueue      {"ok": true, "jobs": 4} (auto)
+[v3-pilot] workers      {"ok": true} (auto)
+[v3-pilot] jobs         {"ok": true, "succeeded": 4, "failed": 0, "other": 0} (auto)
+[v3-pilot] scheduler    {"ok": true} (auto)
+[v3-pilot] outbox       {"ok": true, "dispatched": 24, "intents": 1, "delivered": 1} (auto)
+/root/AIVORA/drama-box/.scratch/b6-tabs/microdrama/.venv/lib/python3.13/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+  from starlette.testclient import TestClient as TestClient  # noqa
+[v3-pilot] shell        {"ok": true, "home_status": 200, "progress_status": 200} (auto)
+[v3-pilot] done: 8 stages, 0 failed
+[exit 0]
+
+$ cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH make pilot
+.venv/bin/python -m microdrama.pipeline.demo
+[mock] microdrama offline pilot demo — OFFLINE_MOCK, all providers fake
+[mock] W01   research               OK       (auto)
+[mock] GATE1 season_approval        APPROVED (HUMAN)
+[mock] W02   compile_season         OK       (auto)
+[mock] W03   write_episode          OK       (auto)
+[mock] W04   prepare_references     OK       (auto)
+[mock] W05   render_shots           OK       (auto)
+[mock] W06   assemble_and_variants  OK       (auto)
+[mock] W07   qa                     GREEN_WITH_UNKNOWNS (auto)
+[mock] W08   gate2_approval         APPROVED (HUMAN)
+[mock] W09   publish                OK       (auto)
+[mock] W10   community_and_membership OK       (auto)
+[mock] W11   analytics              OK       (auto)
+[mock] W12   janitors               OK       (auto)
+[mock] media exported: 16 file(s) -> out/pilot-demo/media
+[mock] report: out/pilot-demo/run-report.json
+[mock] settled micro-usd: 303000 (fake providers; no real money)
+[exit 0]
+
+$ cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/b6-chain-verify-basetemp tests/integration/v3 tests/contract
+........................................................................ [  3%]
+........................................................................ [  6%]
+........................................................................ [ 10%]
+........................................................................ [ 13%]
+........................................................................ [ 16%]
+........................................................................ [ 20%]
+........................................................................ [ 23%]
+........................................................................ [ 27%]
+........................................................................ [ 30%]
+........................................................................ [ 33%]
+........................................................................ [ 37%]
+........................................................................ [ 40%]
+........................................................................ [ 43%]
+........................................................................ [ 47%]
+........................................................................ [ 50%]
+........................................................................ [ 54%]
+........................................................................ [ 57%]
+........................................................................ [ 60%]
+........................................................................ [ 64%]
+........................................................................ [ 67%]
+........................................................................ [ 70%]
+........................................................................ [ 74%]
+........................................................................ [ 77%]
+........................................................................ [ 81%]
+........................................................................ [ 84%]
+........................................................................ [ 87%]
+........................................................................ [ 91%]
+........................................................................ [ 94%]
+........................................................................ [ 97%]
+............................................                             [100%]
+2132 passed in 8580.93s (2:23:00)
+[exit 0]

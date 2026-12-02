@@ -1,0 +1,6 @@
+VERDICT: NO-GO
+FINDINGS:
+- [BLOCKING][prod] microdrama/src/microdrama/story_v3/lock_gate.py:212 — The production app serves LOCK Approve through this callback without registering the B3 prompts. With a valid persisted proposal and an unseeded registry, Approve raises `NotFound` and rolls back.
+- [BLOCKING][prod] microdrama/src/microdrama/pipeline/handlers.py:681 — The worker can reconstruct accepted B3 calls from frozen requests, but the scheduler’s reconciler uses an empty fake gateway. If the worker dies after recording `SUBMITTED` and before parking the job, recovery marks the call `UNKNOWN` and leaves the job blocked.
+- [BLOCKING][prod] microdrama/src/microdrama/story_v3/tiers.py:222 — A bible can pass the deterministic critic with duplicate extras keys or a key shared by an extra and a principal. The plan emits duplicate entries for the same role, and the promoted profile can overwrite the principal’s tier in the effective table.
+- [BLOCKING][prod] microdrama/src/microdrama/story_v3/bible.py:799 — The advance checks the track state alone. A round-two completion on a `LOCKED` track advances it to `BIBLE`, although the brief requires later rounds to leave planning unchanged.
