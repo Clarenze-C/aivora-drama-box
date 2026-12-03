@@ -47,7 +47,10 @@ build_effort = "xhigh"
 fix_effort = "xhigh"
 # As in every earlier package chain: full tests/unit in verify takes ~an hour under load; the pilots and
 # contracts-check add minutes, not hours.
-verify_timeout_s = 7200
+# Opus 3 Dec 16:30Z: 7200 -> 14400. The v3+contract command outgrew 2 h: B6 took 2:18 and 2:23 (b6.toml had 10800),
+# and C1's first verify was cut at 7200 s at 77% with 1806 passed and 0 failed. Projection is ~2:40 at C1's ~2,345
+# tests, so 3 h leaves no margin under load. Per-test hangs stay bounded by pytest-timeout.
+verify_timeout_s = 14400
 verify = [
   "head -12 /root/AIVORA/drama-box/docs/microdrama-system/v3-workflow/c1-build-REPORT.md | grep -q 'C1: ALL PACKAGES DONE'",
   "cd microdrama && make lint",

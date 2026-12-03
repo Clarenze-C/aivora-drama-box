@@ -881,3 +881,16 @@ marked `load_waived` in the chain state. The post-fix AT-8 waiver is re-armed. C
   P0.5 (`71cc7e3`). Opus read at 23:50Z: the closest to data loss is `v3_story_ui.py:597`, and what it loses is the
   operator's unsubmitted form values on a 500, not stored rows. So the ruling stands, with no extra round. `production.py:564` stays phase G per the 1 Dec 07:55Z ruling. No MC cards
   (operator rule 30 Nov); follow-ups live in `b6-build-REPORT.md` and C1's report.
+
+## 3 Dec 2026 16:30Z — C1 verify stopped on its own timeout, not on a red; re-run with 14400 s (Opus)
+
+- The C1 build finished 05:09Z: P0.5 plus P1–P14, 16 commits on `feat/c1-records` (head `877457f`) after 4 quota
+  retries, with `C1: ALL PACKAGES DONE`.
+- Chain verify stopped at 08:53Z (exit 4). Command 10 (`tests/integration/v3 tests/contract`) hit
+  `verify_timeout_s = 7200` at 77%, with 1806 passed and 0 failed, skipped or errored. Every other command was green:
+  lint, contracts-check, unit (3523 passed), pipeline (53), persistence (214), integration (169), v3-pilot and pilot.
+- Cause: the cap. `c1.toml` kept 7200 while `b6.toml` had 10800, and B6's same command took 2:18 and 2:23. At C1's
+  ~2,345 tests the projection is ~2:40.
+- Ruling: raise `c1.toml` to 14400 and re-run verify unchanged, with no test edits and no waiver
+  (`c1-rerun-pipe.sh` → `pkg-next.sh b6 c1`, unit `c1-pipe`). A red on the re-run is a real red.
+- For C2 onward: copy 14400 into every package chain. The suite grows with each package.

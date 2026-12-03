@@ -25,6 +25,9 @@ open.
   0085–0091, contracts, store, references, locks, records, lock tracer) are committed. P14, the crossing register,
   is the last package; at 23:40Z it was running.
 - The build hit the z.ai window 4 times on 2 Dec (07:11, 09:04, 14:50, 20:56Z) and resumed after each reset.
+- **3 Dec:** the build finished 05:09Z (head `877457f`). Verify stopped 08:53Z on its own 2 h cap (v3+contract at
+  77%, 1806 passed, 0 failed; everything else green). `c1.toml` raised to 14400; verify re-running since 16:32Z
+  (unit `c1-pipe`, `c1-rerun-pipe.sh`; DECISIONS 3 Dec 16:30Z). Expect ~4–5 h of verify, then Codex review.
 - Then: verify → Codex review → one fix → one check (round budget). Report: `v3-workflow/c1-build-REPORT.md`.
 
 **Next.**
