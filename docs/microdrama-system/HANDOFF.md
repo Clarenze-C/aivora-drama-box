@@ -42,9 +42,8 @@ committed P0.5 and P1 (2 of 7 steps).
    C3's P0.5 reads `chains/c2/CHECK.md` itself.
 2. If `c3-pipe` exits 4 ("orchestrator decides": a draft not DONE, a critique with no VERDICT, or the revise under
    NEEDS RULING), rule, then relaunch.
-3. C1 report item (b): three LOCK-ORDER documentation proposals (a §3 row for `v3_cast_documents`, the stale K4 text in
-   §5, the `voices`/`characters` UPDATE note for rank 4). Apply them in a doc round. Items (a) and (c) asked for MC
-   cards; none filed (operator rule 30 Nov). They stay recorded in `phase-c-v05-REPORT.md` and B6's `FIX1_FINAL.md`.
+3. Done 19:50Z: C1 report item (b) applied as LOCK-ORDER v1.4.2 (documentation only; DECISIONS 4 Dec 19:50Z).
+   Items (a) and (c) asked for MC cards; none filed (operator rule 30 Nov).
 4. Host: disk 88% (24 GB free) on 4 Dec. systemd logs "Failed to add … inotify watch descriptor … No space left on
    device" for transient units (1,424 in 24 h): an inotify limit, not the disk. The units still ran.
 

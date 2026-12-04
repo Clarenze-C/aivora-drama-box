@@ -961,3 +961,16 @@ marked `load_waived` in the chain state. The post-fix AT-8 waiver is re-armed. C
   - **OR-C2-8 (A):** expression keys are the slot names `neutral` / `signature` / `extreme`. C3's castkit decides
     what each slot depicts.
 - The "defaults under a spec delegation" list in §15 also stands as written.
+
+## 4 Dec 2026 19:50Z — LOCK-ORDER v1.4.2: C1's three documentation proposals applied (Opus)
+
+- Source: `c1-build-REPORT.md` "LOCK-ORDER proposals". C1 note §9.2 named all three, and the note was critiqued with
+  C1. Every anchor was re-checked at `59c60c7`.
+- What changed:
+  - **§3** gains the guard row for `v3_cast_documents`: the owning season's L27, FOR UPDATE for writers. It is the
+    twin of the (v1.4, B) row and is proved by test, not by the tracer.
+  - **§5 and §7:** K4 is marked FIXED (`aeea612`) as an erratum, so C1 added no K4 registry entry.
+  - **Rank 4** gets a note: V1 `create_lock`'s `voices` / `characters` UPDATEs are C-tail rows, traced and clean
+    since C1's P13.
+- No rank row changes, so every v1.4.1 rank citation in the C2 and C3 notes stays valid. No test parses the file
+  (`git grep`: comments only).

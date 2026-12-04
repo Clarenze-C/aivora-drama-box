@@ -1,8 +1,9 @@
-# Drama Box v3 — global lock order (normative) — v1.4.1
+# Drama Box v3 — global lock order (normative) — v1.4.2
 
 Owner: Opus orchestrator. **v1.4, ACCEPTED 22 Nov 2026** by the Opus orchestrator. **v1.4.1 (22 Nov):
 Phase B v0.7 adds one §3 guard row (OB-2, `opus-review-phase-B.md`; operator rulings in `DECISIONS.md`
-§"Phase B").** It is v1.3 (17 Nov)
+§"Phase B").** **v1.4.2 (4 Dec): the C1 build's three documentation proposals (`c1-build-REPORT.md`
+"LOCK-ORDER proposals"): one §3 guard row, the K4 erratum (§5, §7), and a rank-4 note. No rank changes (§8).** It is v1.3 (17 Nov)
 plus the lock rows proposed since by the phase E/F/G specs and the A4/A6a/A6b builds (GLM merge, 21 Nov).
 Codex critique: `codex-lock-order-v14-critique.md` (NO-GO, 4 findings, all applied 21 Nov; rulings in
 `lock-order-v14-critique-rulings.md`). Codex check of the fixes: `codex-lock-order-v14-check.md` (GO, 4/4 closed,
@@ -86,6 +87,12 @@ parent, so phase-C §10.1(b)/(c)'s insert-then-lock order is a forbidden upgrade
 new membership row, not its parent). This file wins over the spec (Authority above); the C-tail
 order above is already reordered accordingly (`reference_versions` before `identity_lock_assets`).
 The V1 `create_lock` member loop carries the same insert-then-update shape — recorded with K4 (§5).
+**(v1.4.2)** As built at C1 (`59c60c7`), the V1 `create_lock` `LOCKED` UPDATEs of `voices` and `characters`
+(`references/identity_lock.py:258`, `:265`) are C-tail rows (tracer sub-ranks 4.9 and 4.8). The tracer has
+recorded them since C1's P13. They are clean: each comes after 2a, the episode set (4.1) and the member
+prelock (4.6), an ascending acquisition
+(`tests/integration/v3/test_cast_v3_lock_order.py::test_the_real_v1_approval_is_clean_under_the_ranked_c_tail`).
+LO-8 for these two UPDATEs is no longer "code review only, untraced".
 **(v1.4)** The A4 amendment-apply chain inside this rank: `seasons` KEY SHARE → `episodes` KEY SHARE (id) → `approval_events` KEY SHARE (id) → `platform_posts` FOR UPDATE (`p.id`) (`core/v3_amendments.py:765–783`; A4 note §7, a4-build-REPORT inventory). **(v1.4)** A4 evidence inserts `amendments` → `approval_supersessions` sit at the tail — **inserts only (LO-6; never locked FOR UPDATE by any path)**; their FK takes are same-identity re-entries of the KEY SHAREs above (A4 note §7 row 1) | phase-A #4. `platform_posts` after its episode (LO-C5). C tail and A4 chain as above; C not yet built, A4 built (`d62705e`) |
 | **5** | `jobs` (L26) | `id` ascending | phase-A #5. Claims use `SKIP LOCKED` (LO-4) |
 | **6a** | Provider-op advisories, tag 0: `md-job:{job_id}` (L5) → `md-reservation:{reservation_id}` (L6) | job, then reservation | phase-A #6 |
@@ -121,6 +128,7 @@ acquisitions after a leaf), but it is the shape the tracer must expect. Verified
 | **(v1.4)** F's tables: `v3_release_documents`, `release_slot_identities`, `metadata_drafts` / `metadata_draft_versions`, `publication_admissions`; `corrective_posts` joins with the deferred corrective package (OF-15) | the L27 row of the **owning** season — FOR UPDATE for writers, FOR SHARE for the before-begin barrier | phase-F §7.6 (OF-2): every F transaction takes the season's L27 first; F's tables are written or locked only while that row is held. Source: phase-F-spec §7.6; phase-f-v05-REPORT cross-phase #5 (record "before the F1 note is accepted"). **Not yet built** — no code cite until F1. |
 | **(v1.4)** E's V3 CURRENT rows: the `caption_tracks` / `v3_edit_documents` rows whose retirement an E writer UPDATEs (the per-episode serialiser's subjects) | the rank-4 `episodes` row of the **owning** episode | phase-E §10.1(1): every V3 writer of an episode's `caption_tracks` / `v3_edit_documents` CURRENT rows holds that `episodes` lock first — the retire-UPDATE is LO-8-protected by it. Source: phase-E-spec §10.1 (OE-1); phase-e-v05-REPORT cross-phase #7 (record "before the E1 note is accepted"). **Not yet built** — no code cite until E1. |
 | **(v1.4, B)** `v3_story_documents`, `v3_episode_story_bindings`, the B-2 generation-round rows | the L27 row of the **owning** season (FOR UPDATE for writers) | phase-B §2, B1 §2.2/§8: every B writer holds the season's L27 first. `v3_llm_prompts` is a standalone short transaction (B1 §8 row 4) and needs no guard. |
+| **(v1.4.2, C)** `v3_cast_documents` | the L27 row of the **owning** season (FOR UPDATE for writers) | C1 note §9.2; the twin of the (v1.4, B) row. The store emits no tracer event, and `v3_cast_documents` is not in `L27_GUARDED_TABLES` (B5's fact-24 rule), so the discipline is proved by test, not by the tracer (`tests/integration/v3/test_cast_v3_store.py::test_the_store_takes_no_lock_under_the_tracer`, at `59c60c7`). |
 
 A guarded row may be locked after rank-7 work: for example, ingestion's per-bucket row lock after the
 previous bucket's budget chain. Its 6b advisory is still mandatory up front under LO-2.
@@ -197,7 +205,9 @@ leaves **open**:
   call site). Fixed with K1's order.
 - **K3**: `PublishingService._rearm_absent → resubmit_allowed → _lock_linked` took 6a after 6c.
   Fixed: plan-first — the 6a advisories before any 6c row (`5473171`).
-- **K4** (v1.4 Codex critique finding 1; **open**, no waiver): the V1 `reference_versions` writers
+- **K4** (v1.4 Codex critique finding 1; **FIXED** — v1.4.2 erratum: K4-LOCKFIX `aeea612` added the id-ordered
+  FOR UPDATE prelocks, `references/identity_lock.py:184-188` and `references/service.py:1545-1549` at C1's `59c60c7`;
+  the text below is the historical record): the V1 `reference_versions` writers
   invert inside rank 4. `IdentityLocks.create_lock` freezes member rows in `(ref_kind, ref_key,
   version)` order — FACE before a WARDROBE derived from it (`references/identity_lock.py:152-157`
   read, `:222-229` update) — while `ReferencesService._execute_change` supersedes dependents
@@ -211,7 +221,8 @@ leaves **open**:
   the same transaction (strongest mode first), then insert membership rows and apply the state
   updates — the same shape §2 now requires of the C decide. K4 joins the tracer registry with the
   C tail at the C1 build (until then this row is the citation home); the fix vehicle (a
-  V1-LOCKFIX-style round or the C1 build) is ruled at accept.
+  V1-LOCKFIX-style round or the C1 build) is ruled at accept. **(v1.4.2)** Superseded: K4 was fixed before
+  C1 (`aeea612`), so C1 added no K4 registry entry.
 
 Existing inversions the A2 build **fixes** (not waived): C1 / C2 ingestion and invoice verification
 (LO-2 plan), C3 `settle_billed_lease` and `resolve_billing_recovery` (7a + 7b hierarchy before the
@@ -267,7 +278,8 @@ waived. Record the run in the A2 build report.
 **(v1.4) Registry growth.** The A6a notification leaf rows are already in the tracer
 (`tests/lock_tracer.py:151-153`). The C tail, E and F guard rows, the G leaf family and the K4
 registry entry join the registry at their respective builds (K4 with the C tail, C1/E1/F1/G1
-notes); until then the markdown rows above are the citation home. C §10.1(d)'s condition — C9 must not call V1 `IdentityLocks.create_lock` or
+notes); until then the markdown rows above are the citation home. **(v1.4.2)** The C tail joined at C1's
+P13 (`tests/lock_tracer.py`); K4 needs no entry, because it is fixed (`aeea612`). C §10.1(d)'s condition — C9 must not call V1 `IdentityLocks.create_lock` or
 `ReferencesService._claim` until V1-LOCKFIX has landed — is **satisfied** (V1-LOCKFIX is in `d62705e`).
 
 ## 8. Change log
@@ -280,6 +292,7 @@ notes); until then the markdown rows above are the citation home. C §10.1(d)'s 
 | 1.3 | 17 Nov 2026 | Codex A2 review: 7b steps → envelope order made normative, with `ORDER BY` required and per-season blocks for multi-season transactions (A2R-6); B-4 corrected to same-identity re-entrancy only (A2R-13) |
 | 1.4 | 22 Nov 2026 | ACCEPTED (Opus, 22 Nov; Codex check GO). Drafted by GLM 21 Nov, Codex critique applied: merges E §10.1, F §7.6, G leaf rows, A4/A6a/A6b proposals; critique round records K4 (open), corrects the CAST LOCK decide to member-locks-first (LO-5), adds `aggregate_sequences` to L2, and fixes the A6a/A6b transaction descriptions (rulings: `lock-order-v14-critique-rulings.md`) |
 | 1.4.1 | 22 Nov 2026 | Phase B v0.7: OB-1/OB-2 rows — the §3 guard row for `v3_story_documents`, `v3_episode_story_bindings` and the B-2 generation-round rows (guard: the owning season's L27; `v3_llm_prompts` unguarded, standalone). OB-1's pinned completion chain uses existing §2 ranks only (#2a/#2b → #4 → #5, L2 leaf last), so no rank row changes. |
+| 1.4.2 | 4 Dec 2026 | Opus (operator full autonomy), documentation only, from `c1-build-REPORT.md` "LOCK-ORDER proposals" (C1 note §9.2, critiqued with C1): the §3 guard row for `v3_cast_documents` (the owning season's L27, FOR UPDATE for writers); the K4 erratum (fixed in `aeea612`, §5 and §7); the rank-4 note that V1 `create_lock`'s `voices` / `characters` UPDATEs are traced and clean. No rank row changes, so every v1.4.1 rank citation stays valid. |
 
 ## 9. Critique rulings (one round, closed)
 
