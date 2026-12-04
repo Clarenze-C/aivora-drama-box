@@ -894,3 +894,19 @@ marked `load_waived` in the chain state. The post-fix AT-8 waiver is re-armed. C
 - Ruling: raise `c1.toml` to 14400 and re-run verify unchanged, with no test edits and no waiver
   (`c1-rerun-pipe.sh` → `pkg-next.sh b6 c1`, unit `c1-pipe`). A red on the re-run is a real red.
 - For C2 onward: copy 14400 into every package chain. The suite grows with each package.
+
+## 4 Dec 2026 02:40Z — C1 verify's one red is a pre-existing test race: waived once, oracle fixed (operator)
+
+- The 14400 s re-run ended 3 Dec 20:22Z. Command 10 took 2:05:54: 2311 passed, 1 failed. Every other command was green.
+- The red: `tests/integration/v3/test_budget_concurrency.py::test_reserve_races_amendment_raise_between_two_reserves`.
+  Run alone it failed 1/10 on the B6 base `f61ed42` and 1/6 on the C1 head `877457f`. C1 changes no budget code and
+  did not touch the test. Cause: when the season-cap amendment wins the race, R2 admits on episode 0 (9.5M → 9.7M),
+  and R3's second 200k there meets that episode's own 10M cap. That refusal is correct (the season raise does not
+  touch episode caps); the test assumed R3 always admits.
+- Opus first tried to add this test to the AT-8 waiver scripts; the auto-mode classifier refused (waiving a red is
+  the operator's call), and nothing changed.
+- Operator ruling (4 Dec, option 1): waive this one red once and fix the oracle. `d68a61f` on `feat/c1-records` moves
+  R3 to episode 1 (15/15 alone, the file 20/20, ruff clean). Verify is marked done with
+  `waived: operator 4 Dec …` and `heads.after_build` = `d68a61f`, so scope and review include the fix
+  (`c1-waive-pipe.sh` → `pkg-next.sh b6 c1`, unit `c1-pipe`, 02:49Z). The AT-8 waiver scripts are unchanged. verify2
+  runs the fixed test with no waiver.

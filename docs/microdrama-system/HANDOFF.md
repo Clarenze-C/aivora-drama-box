@@ -28,6 +28,9 @@ open.
 - **3 Dec:** the build finished 05:09Z (head `877457f`). Verify stopped 08:53Z on its own 2 h cap (v3+contract at
   77%, 1806 passed, 0 failed; everything else green). `c1.toml` raised to 14400; verify re-running since 16:32Z
   (unit `c1-pipe`, `c1-rerun-pipe.sh`; DECISIONS 3 Dec 16:30Z). Expect ~4–5 h of verify, then Codex review.
+- **4 Dec:** the re-run ended 3 Dec 20:22Z: 2311 passed, 1 failed, a test race that predates C1
+  (`test_reserve_races_amendment_raise_between_two_reserves`, 1/10 on the B6 base). Operator ruling: waive it once and fix
+  the oracle (`d68a61f`; DECISIONS 4 Dec 02:40Z). The chain resumed 02:49Z and is in the Codex review (unit `c1-pipe`).
 - Then: verify → Codex review → one fix → one check (round budget). Report: `v3-workflow/c1-build-REPORT.md`.
 
 **Next.**
