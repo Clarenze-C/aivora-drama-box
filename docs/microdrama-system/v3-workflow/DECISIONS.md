@@ -910,3 +910,30 @@ marked `load_waived` in the chain state. The post-fix AT-8 waiver is re-armed. C
   `waived: operator 4 Dec …` and `heads.after_build` = `d68a61f`, so scope and review include the fix
   (`c1-waive-pipe.sh` → `pkg-next.sh b6 c1`, unit `c1-pipe`, 02:49Z). The AT-8 waiver scripts are unchanged. verify2
   runs the fixed test with no waiver.
+
+## 4 Dec 2026 16:45Z — C1 ships under ship-and-card at `59c60c7`; C2 drafts and builds (Opus, operator full autonomy)
+
+- The operator is away until ~06:00Z 5 Dec with full autonomy ("make sure nothing gets stopped").
+- `dramabox-c1` ended 08:44Z with exit 3. Review 02:54Z: NO-GO, 7 BLOCKING:
+  - the store's exact-version lookup matched the current row;
+  - the lock reader checked the body before the workflow;
+  - the scope resolver needed a track row before the workflow check;
+  - a promoted role's prop holder kept the old demand id;
+  - the duplicate-reference check skipped voices;
+  - an audition could stand without a casting sheet;
+  - an `other:` audition could skip its reason.
+- One GLM fix (`308eaaa`, `0c810ca`, `59c60c7`) closed all seven, each with a test. verify2 was green with no
+  waiver: v3+contract 2322 passed in 2:12:14, unit 3523, every other command green.
+- Check 08:43Z: NO-GO with 1 BLOCKING, which the fix introduced. In `cast_v3/store.py:116` the ownership check now
+  runs before the track-existence check, so reading a trackless V3 season's initial scope with another `season_id`
+  raises `Conflict` where C1 rule 3 requires `NotFound`.
+- Opus read: the wrong error class on a read of a scope that does not exist. No write, no money and no stored data
+  are at stake. Ruling: ship-and-card. C2's P0.5 carries it.
+- Accept read of `c1-build-REPORT.md`: ALL PACKAGES DONE, no ruling open. Its orchestrator items (a) and (c) ask for
+  MC cards; none were filed (operator rule 30 Nov). Item (b) is three LOCK-ORDER documentation proposals, left for a
+  doc round (HANDOFF Next 2).
+- C2: §13 says "With the diff". Opus adds one Codex critique of the note and brief before the build, because C2
+  computes the step-4 budget proposal and calls `approve_setup_budget` / `amend_account_cap`.
+  - Pipeline: `c2-pipe.sh`, GLM draft (`c2-brief-draft-brief.md`) → `codex-c2-brief-critique.md` → GLM revise
+    under the standing ruling → `pkg-next.sh c1 c2` (now knows `[c2]=c2-items`).
+  - C2 builds from `59c60c7` in `.scratch/c2-items`, with `verify_timeout_s = 14400`.

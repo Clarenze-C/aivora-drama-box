@@ -1,17 +1,24 @@
-# C1 BUILD: IN PROGRESS — P0.5 and P1–P13 done; P14 next
+# C1 BUILD: DONE — P0.5 and P1–P14 on `feat/c1-records` (`877457f`); the end-of-build sweep and the clean-checkout regeneration are green
 
-**Status (2 Dec 2026, session 5; sessions 1–4 ended on the z.ai limit): Step 0 done; P0.5's two commits and P1–P13 are in; nothing is stopped.**
+**C1: ALL PACKAGES DONE**
+
+**Status (3 Dec 2026, 05:10Z; five sessions — sessions 1–4 ended on the z.ai limit, session 5 finished): Step 0 done; P0.5's two commits and P1–P14 are in; nothing is stopped and no ruling is open. On the final commit `877457f`: `make lint`, `make contracts-check`, the clean-checkout regeneration (an empty diff) and the end-of-build sweep (59 batch runs, 58 green — 6,271 passed, 0 failed; the fifty-ninth ran no test: a slip in my own batch file, re-run green) are green. Not pushed, not merged.**
 
 **Base SHAs.** `C1_BASE = f61ed42717f60e43541de1c9e6011d4468bb4c56`; `C1_SOURCE_BASE = 7d007c0a7ca78dfcbae6ac6f711f674bc502aae0` — (`C1_BASE` = the shipped `feat/b6-tabs` head, the launcher's base; `C1_SOURCE_BASE` = P0.5 commit (2), the V1 lock-order correction — P0.5 commit (1) is `71cc7e3`. Worktree `/root/AIVORA/drama-box/.scratch/c1-records`, branch `feat/c1-records`.)
 
+## Summary for the accept read
+
+- **What landed — 16 commits on `feat/c1-records`, from `f61ed42` (B6's shipped head) to `877457f`.** P0.5 (1) the B6 carry-over and `prop_states`; P0.5 (2) the V1 LO-1 correction (`7d007c0` = `C1_SOURCE_BASE`); P1–P7 the seven migrations 0085–0091; P8 the `v3_cast` contract family (153 / 125 / 207); P9 `CastV3Store`; P10 the workflow-aware kinds and the typed reference builder/reader; P11 the lock builder, the lock readers, the version-tagged reader and the three V1 lookups [c4]; P12 the row records; P13 the tracer's C tail (all seven rows); P14 the crossing register, the consolidated upgrade, the source pins and a structural-guards pin. No job type, route, handler, prompt or composition edit; `CAST_LOCK` stays handlerless.
+- **What proves it.** C-T1 a–h each name their files and cases (the map below). 144 test functions were added and none removed. Every package has a red line and a green line with node ids, and a mutation check on a detached scratch worktree: P14's 20 and P6/P7's 15 at the commit, 0085–0089's 141 guards (138 caught; three survivors are `NOT NULL`s the primary key keeps enforcing), P13's 10, P9–P12's 46, and P8's four byte-appends.
+- **Three things differ from the brief's script, each recorded under deviations.** (1) **P14 carries a third file the brief does not list** — `test_c1_ddl_guards.py`. The per-guard mutation sweep of L27, run for the first time at the close, reverted every guard of 0085–0091 alone and found guards no case asserted: 45 of the new tables' 53 `NOT NULL` columns, one foreign key, each table's primary key as a key, eight CHECK predicates. The file closes each from lists read from the DDL. (2) P13's commit also corrects one dead assertion in P9's store test (the tracer names a caller by its short module name, so a filter on `cast_v3` never matched). (3) The sweep's first pass counted four mutations as caught that had only broken their own SQL; the runner now refuses to count those, and the passes were redone.
+- **For the orchestrator — three things, each under five minutes, none blocking.** (a) The two post-pilot Mission Control cards of `phase-c-v05-REPORT.md` cross-phase #7 do not exist (a read-only query of `mission_control.tasks` at 23:25Z on 2 Dec: the newest `drama-box` task is #573 of 29 Nov) — the brief makes them yours at accept. (b) Three LOCK-ORDER proposals, all documentation: a §3 row for `v3_cast_documents`, the stale K4 text in §5, and the `voices` / `characters` UPDATE note for rank 4 (now traced). (c) The production worker's story lane (B6's fifth finding, ruled phase G) has no card either; it is recorded here and in B6's `FIX1_FINAL.md`.
+- **Left to the chain's verify, by the brief:** `make check` as one command, V1 `make pilot` and `make v3-pilot` were not run by this build; every offline `make check` target's content ran as the sweep. The branch was not pushed and not merged.
+
 ## Resume here
 
-- **Done:** Step 0; P0.5 (`71cc7e3`, `7d007c0`); P1 (`98b17f0`); P2 (`918ea11`); P3 (`2728217`); P4 (`2628720`); P5 (`79d6551`); P6 (`66e1ba6`); P7 (`691ec42`); P8 (`eb144dd`); P9 (`b7a10e2`); P10 (`5cc61f8`); P11 (`f888a80`); P12 (`341f333`); P13 (`8e76a3b` — tree `97e601e` = `wip/c1-p13` `33590f3`).
-- **Next — P14 (the crossing register, the consolidated upgrade, the source pins; tests only):** session 4's draft is at `/tmp/claude-0/c1-stage/p14/` — `tests/integration/v3/test_c1_crossing_register.py` (31 KB, 15 cases; assembled from `register_a/b/c.py`; dry-run 15 passed at 20:45Z) and `tests/integration/persistence/test_c1_upgrade.py` (dry-run 1 passed at 20:48Z). **It has not been read against the brief and the note, nor run after P13's ranked tail.** Steps: read every case against the brief's P14 list and note §4.1; apply to the tree; `make lint`; red on a fresh export of HEAD (`export_head.sh p14` + the two files) and the four `git diff` pins' mutation checks in a DETACHED scratch worktree (`git worktree add --detach <scratch> HEAD`; `wt-p14dry` is registered at `341f333` — remove it with `git worktree remove`, never `rm`); re-run `tests/integration/persistence` and the WHOLE `tests/contract`; the fragment `report/pkgs/p14-register.md`; the note's build-log entry; one commit. Then the end-of-build sweep on the final tree (`/tmp/claude-0/c1-sweep/`: `sweep_plan.py` → `spec/spec-*.txt`, `sweep.sh <spec files>` in chains ≤ 42 min, logs `logs/SUMMARY.txt`; est ≈ 291 min; one `c1-*` unit at a time — never while another batch runs), `make lint` + `make contracts-check`, the clean-checkout regeneration, the `final/` sections, the marker.
-- **The scratch worktree `wt-p13`** (`/tmp/claude-0/c1-basetemp/wt-p13`, detached at `33590f3`) is removed with `git worktree remove` once the report's mutation table is written; `wip/c1-p*` branches are never merged.
-- **This report is ASSEMBLED** by `/tmp/claude-0/c1-tools/sync_report.py` from `/tmp/claude-0/c1-stage/report/` (`state.json`, `p05.md`, `step0.md`, `pkgs/pNN-*.md`, `lessons.md`, `final/*.md`): edit a fragment and re-run it — never the assembled file. Still owed in `final/`: the C-T1 map, the lock-audit table, the mutation-check table (one pointer per package), the migration tail re-audit, Design-note edits, hand-off seam points, LOCK-ORDER proposals, Shared-registry edits, anchor drift, the sweep's result, deviations, pending rulings.
-- **Tools:** `run.sh <label> <pytest args…>`; `chain2.sh <name> <batches-file>` (`label|timeout|paths`, stops at the first red); `run_export.sh <label> <export>/microdrama <args…>`; `export_head.sh <name>`; `bash /tmp/claude-0/c1-tools/wip_red.sh wip/<branch> <msg> <paths…>`; `python3 -I /tmp/claude-0/c1-scripts/pkg_mut2.py <scratch worktree> <sha> <spec>` (multi-pair blocks, a baseline pass first; a collection error is BROKEN, not a red). Logs and summaries: `/tmp/claude-0/c1-logs/`. A background batch is awaited with `tail --pid` (a headless session cannot end its turn).
-- **Measured on this host:** the whole `tests/integration/persistence` ≈ 4 min; `test_b_t5_planning_role.py` ≈ 1 min; the references lane ≈ 2.3 min; `tests/integration/pipeline` ≈ 11–14 min; `tests/contract` ≈ 6 min; the sweep plan (B6's junit costs) ≈ 291 min: unit 76, pipeline 13, v3 168, persistence 3, contract 8.5, validation 20, the rest 3.
+- **Nothing to resume.** Every package is committed on `feat/c1-records` (`877457f` is HEAD; the working tree clean); the report is complete; the marker is on line 3.
+- **Where things are.** The build worktree `/root/AIVORA/drama-box/.scratch/c1-records` (not pushed, not merged). The scratch branches `wip/c1-p0.5-red` … `wip/c1-p14b` hold the red-line and mutation trees and are never merged. The scratch worktrees `wt-p13`, `wt-p14` and `wt-p14dry` were removed with `git worktree remove`. Logs: `/tmp/claude-0/c1-logs/` (packages, mutation passes) and `/tmp/claude-0/c1-sweep/logs/SUMMARY.txt` (the sweep). Tools worth keeping for the next build: `/tmp/claude-0/c1-sweep/{sweep_plan.py,swrun.sh,sweep.sh}` and `/tmp/claude-0/c1-scripts/{pkg_mut2.py,ddl_mut_gen.py}`.
+- **The report is ASSEMBLED** by `/tmp/claude-0/c1-tools/sync_report.py` from `/tmp/claude-0/c1-stage/report/` (`state.json`, `p05.md`, `step0.md`, `pkgs/pNN-*.md`, `lessons.md`, `final/*.md`): edit a fragment and re-run it — never the assembled file.
 
 ## Status table
 
@@ -32,8 +39,8 @@
 | P11 locks + the three V1 lookups | `f888a80` | done |
 | P12 row records + the DDL agreement | `341f333` | done |
 | P13 the tracer's C tail | `8e76a3b` | done |
-| P14 the register + the consolidated upgrade + the source pins | — | pending |
-| the end-of-build sweep + the clean-checkout regeneration | — | pending |
+| P14 the register + the consolidated upgrade + the source pins | `877457f` | done |
+| the end-of-build sweep + the clean-checkout regeneration | — (on `877457f`) | done |
 ## P0.5
 
 ### Commit (1) — the B6 carry-over and `prop_states`
@@ -1160,10 +1167,169 @@ in P9's test (below). **No C-T1 clause** — the base the lock-order tests of C4
   parents; `v3_cast_documents` stays out of `L27_GUARDED_TABLES` (proposal 1). **No V1 violation under the ranked
   tail** in any re-run list: the one known inversion was corrected before P1 by P0.5 commit (2).
 
-## The lessons table — L35+ (from B5's and B6's review, fix round and check)
+## P14 — the crossing register, the consolidated upgrade and the C1 source pins
 
-L1–L34 are the brief's own list; each is proved by the test the brief names there (filled in per package below).
-The new rows:
+Commit: `877457f` (tree `017e9db`). **Tests only** — three new files and nothing else. This package's own twenty
+mutations and the fifteen of 0090/0091 ran on a detached scratch worktree **at this commit** (`p14-mut-pass3.out`);
+the 141-block sweep of 0085–0089 ran on `wip/c1-p14b` `86a0b10` — this commit minus the guards file's docstring and
+two comments (`git diff --stat 86a0b10 877457f`: one file, no code; a scratch branch never merged). Note §4, §8, §10; C-T1 a,
+d, **f** (the V1 modules pin) and **h** (the report's half — the closing section).
+
+- **`X/integration/v3/test_c1_crossing_register.py`** (new, 15 cases) — **one case per CD row of note §4.1**, each
+  pinning the **enforced vocabulary as it stands** after C1, read from the server or the source — so the package that
+  changes it flips a pin deliberately (a change is a new register row, never a silent edit):
+
+  | row | case | what it pins |
+  |---|---|---|
+  | CD1 | `test_cd1_the_queue_lanes` | `jobs_queue_check` and `reservations_queue_check` (the only two `queue` CHECKs) print six lanes from `pg_get_constraintdef`; the Python `QueueName` is still **three** and the budget policy's `_OWNED_CATEGORIES` is keyed by exactly those three — C3's flip |
+  | CD2 | `test_cd2_the_relaxation_and_the_typed_contracts` | the three C-7 guards exist and are enabled (`tgenabled 'O'`, the function `md_<name>`, a `BEFORE INSERT OR UPDATE` row trigger); the nine-kind CHECK on `reference_versions.ref_kind` and on `identity_lock_assets.asset_kind` equals `CastRefKindV3`; V1's `IdentityAssetKind` is five; the V1 `IdentityLock` still refuses a missing `source_episode_id` or `release_package_hash`; the V3 lock contracts are registered in `ALL_MODELS`; the workflow-aware readers and builders of §7 exist beside the V1 entries |
+  | CD3 | `test_cd3_the_revision_target_kind_has_no_pick` | `RevisionTargetKind` is eleven values, no `pick` (OR-2 A — C9 adds it) |
+  | CD4 | `test_cd4_the_defer_reason_has_no_provider_lock_busy` | the `DeferReason` enum, `jobs_defer_reason_check` and the `track_waits` view's CASE and IN filter each list the same eight reasons; `PROVIDER_LOCK_BUSY` is in none (OR-2 A — C3 adds it) |
+  | CD5 | `test_cd5_the_visual_lock_is_still_text` | `CharacterProfileFields.visual_lock` is `str`; no `sheet_views` in the model or in the published `CharacterProfile.schema.json` |
+  | CD6 [c5] | `test_cd6_no_cast_job_type_exists_at_c1` | 0031's two work-scope CHECKs (`jobs_check1`, `jobs_check2`) print as written; **no `cast_v3.*` job type** in `JOB_SPECS_BY_TYPE` (`cast_v3.botnoi_refresh` absent); and a tracked job with no work id is refused by the server (`23514`, naming `jobs_check1`) |
+  | CD7 [c5] | `test_cd7_unregistered_the_approve_enqueues_nothing` | with phase C's type registered nowhere, a lockable scope's STORY LOCK Approve answers 202 and enqueues **no `cast_v3.*` job at all** |
+  | CD7 [c5] | `test_cd7_the_callback_as_shipped` | with B5's offline stub registered (`b5_support.register_casting_stub`): **exactly one** job of the type, `production` / `planning` / `QUEUED`; `logical_work_id = enter-casting:<season_id>` (the shipped callback's **initial season scope**); the payload's `expected_content_revision` equals the post-Approve fence (the activation's revision + 1 = the track's `content_revision` after the decision; the semantic key carries the same value); `causation_id` is the approval event; and the enqueue stands **after the bindings write and the provenance row** (`APPROVE_FAULTS` and the handler's own source order) |
+  | CD8 [c5] | `test_cd8_the_three_extension_points_are_plain_checks` | the three extension points — `pick_kind`, the `selection_mode`↔`pick_kind` tie, `candidate_kind` — are plain named CHECKs (no trigger on either table pins a vocabulary; the trigger set is pinned), with `THUMBNAIL` and `ASSET` absent; `CAST_PICK_KINDS` is twelve and equals the DDL; an **AST scan of `S/cast_v3/` finds no pick-kind or candidate-kind string literal** outside docstrings; the two mappings are keyed by exactly `CAST_PICK_KINDS` |
+  | CD9 [c5] | `test_cd9_the_amendment_seam_names_no_adoption_helper` | `V3AmendmentService._apply` names no adoption helper and no lock call; the public V1 wrapper `ReferencesService.attach_identity_lock` is present, its own transaction, V1-guarded — and refuses a `v3` season's episode by name (`WorkflowMismatch`, the episode's pointer not moved); `TrackService.create_extension` answers `NotAvailable` (B7's seam) |
+  | CD10 [c5] | `test_cd10_an_unpriced_reservation_is_refused_before_the_ledger` | an unpriced reservation request through `BudgetService.reserve` raises `UnknownPrice` and nothing reaches `reservations` or `charges` (the shape of `test_budget_hierarchy.py`'s case); the docstring records **C3's exception** — the pilot season's initial batch only, bounded by `SEASON_SETUP`, expired by the first fairness batch's measured receipts |
+  | the standing rule | `test_the_ddl_slugs_equal_the_store_registry` | `v3_cast_documents_contract_type_check`'s four slugs = `CAST_V3_SLUGS` = the store's `CAST_V3_RECORD_MODELS`, in order |
+  | §8.1 row 5 [c4] | `test_c1_v1_reference_modules_differ_from_the_base_only_in_the_listed_lookups` | against `C1_SOURCE_BASE`: `S/pipeline/runner.py` and every module under `S/references/` but `service.py` byte-identical (`git diff --exit-code`); against `C1_BASE`: `S/references/service.py`'s three hunks start at base `:353`, `:463`, `:466` and `S/qa/comparison.py`'s two at `:612`, `:613` — each inside fact 28's ranges (`:331-363`, `:453-466`; `:610-616`); and `identity_lock.py`'s four, at `:115`, `:117`, `:170`, `:259`, all inside `create_lock` (base `:102-273`) — the P0.5 (2) correction the ruling authorized |
+  | fact 24 [c12] | `test_c1_the_source_diff_is_exactly_the_listed_files` | against `C1_SOURCE_BASE` the whole diff under `src/` is **exactly** C1's list — five modified (`contracts/build.py`, `examples.py`, `registry.py`, `references/service.py`, `qa/comparison.py`) and seven added (`contracts/v3_cast.py`, the six files of `cast_v3/`), nothing deleted, no rename or type change |
+  | §8.1 row 6 (N1) | `test_c1_applied_migrations_are_byte_identical` | against `C1_BASE` the `migrations` diff lists **only additions** — the seven C1 files by name |
+
+- **`X/integration/persistence/test_c1_upgrade.py`** (new, one case) — `test_c1_populated_v1_v2_upgrade_through_c1`
+  [c1]: **one populated 0084 database** with V1 lock, member and reference rows **through the real V1 path** (the
+  references lane's `World` over its own `Database` on the DSN — fact 7's idiom; the real Gate 2 approval on a
+  two-episode season), a V1 job and a reservation on `production`, and the three V2 documents; **`migrate(dsn) ==
+  ["0085", …, "0091"]`** in one call; **the full-head assertions live here** — all `APPLIED`, the complete
+  `EXPECTED_TABLES`; every pre-existing row byte-identical over the pre-existing columns (`SELECT *` compared over the
+  pre-existing column list); the two columns 0090 adds NULL on every pre-existing `reference_versions` row; the
+  0001–0084 checksums unchanged; `ReferencesService.current_lock(season)` the **same `LockView`** before and after;
+  the `QueueName`-named V1 jobs and each reservation where they were; the V2 documents re-validated.
+- **`X/integration/persistence/test_c1_ddl_guards.py`** (new, 24 cases — the six new tables × four). **Not in the
+  brief's list; the closing per-guard mutation sweep (L27) asked for it.** With every guard of 0085–0089 reverted
+  alone on a scratch copy, each unique key, trigger and index turned a case red — and four kinds of guard did
+  not, because no case asserted them on their own: the tables' **`NOT NULL` columns**
+  (45 of the 53 survived; eight columns had a refusal case), `cast_pick_items.season_id`'s **foreign key** (the cases
+  name the other seven), each table's **primary key as a primary key** (the cases pin uniqueness, which a `UNIQUE`
+  constraint gives as well), and eight **CHECK predicates** no refusal exercises on its own
+  (`jsonb_typeof(raw) = 'object'`, two `revision >= 0`, `jsonb_typeof(checks) = 'object'`,
+  `jsonb_typeof(attestations) = 'object'`; and three redundant beside a neighbour — `cast_pick_votes.candidate_kind`
+  beside the `candidate_id` CHECK, the inline `pick_kind` and `selection_mode` CHECKs beside the class tie). The
+  file pins them from lists read from the DDL and
+  written out in the test, never from the catalog: `test_every_not_null_column_is_pinned` (the catalog's NOT NULL
+  set equals the DDL's — 58 columns over the six tables — and a NULL in each is refused with SQLSTATE 23502, the
+  error naming the column); `test_the_primary_key_is_pinned` (`pg_constraint`'s primary key equals the DDL's; the
+  key twice is 23505); `test_every_foreign_key_is_pinned` (the eight foreign keys as `(column, parent table)`; a
+  missing parent in each is 23503); `test_every_check_definition_is_pinned` (all **39** CHECKs of the six tables
+  as `pg_get_constraintdef` prints them — captured once from a freshly migrated database and read against each
+  file's text — so a predicate that changes while its name stays is noticed; P12's case keeps the name set).
+  Every attempted row is otherwise valid and distinct in its unique keys, so no other guard fires first.
+- **Red — there is none to take on the base, and the report says so plainly.** P14 adds tests only: there is no
+  implementation to precede, and against `C1_BASE` the file cannot even import (`microdrama.cast_v3` and
+  `microdrama.contracts.v3_cast` do not exist there — a collection error, not a red line). On a pristine copy of HEAD
+  `8e76a3b` plus the first two files the sixteen cases **pass by construction**: they pin what P1–P13 built. **Each pin's red
+  line is therefore its mutation** (below). The three source pins read the repository through `git -C <microdrama>`,
+  so their pristine run is the **detached scratch worktree's baseline** (`git worktree add --detach` — a repository
+  with the real objects), never a `git archive` export, where `git` has no repository to read.
+- **Green and re-run** (`chain2.sh p14`, stop-on-failure, on the final tree): the two files → `16 passed in 79.22s`;
+  **the whole `tests/integration/persistence`** → `190 passed in 237.98s (0:03:57)`; **the whole `tests/contract`** →
+  `567 passed in 341.73s (0:05:41)` (fact 12); `summary-p14.txt` ends `CHAIN DONE` — **both before the guards file
+  existed**; with it: the guards file alone → `24 passed in 55.89s` (`p14-guards3`), and the whole persistence lane
+  again in the end-of-build sweep (its own section). `make lint` → `All checks passed!` / `844 files already
+  formatted`.
+- **Mutation checks (L27)** — the detached scratch worktree `/tmp/claude-0/c1-basetemp/wt-p14` at the commit
+  `877457f` (`git worktree add --detach`); **the baseline passed there first** (`16 passed in 74.68s`); then each guard reverted alone and committed (`pkg_mut2.py`; a collection error is BROKEN,
+  never a red; the runner prints each red's first exception line, so a red for the wrong reason — a broken migration —
+  is seen, not counted) — **all twenty caught**, every one an assertion or a wrong outcome (`p14-mut-pass3.out`):
+
+  | pin | the mutation (alone) | the case that went red | its line |
+  |---|---|---|---|
+  | CD1 | 0091: the `jobs` CHECK re-admitted without `voice_intake` | `test_cd1_the_queue_lanes` | `('jobs', "CHECK ((queue = ANY (ARRAY['production'::text, 'publication'::text, 'community'::text, 'image'::text, 'media'::text)))")` — no `voice_intake` |
+  | CD2 | 0090: the `identity_locks` shape guard is not created | `test_cd2_the_relaxation_and_the_typed_contracts` | `AssertionError: ('identity_locks_v1_shape_guard', None)` |
+  | CD3 | `RevisionTargetKind` gains `PICK` | `test_cd3_…` | `assert (12 == 11)` |
+  | CD4 | `DeferReason` gains `PROVIDER_LOCK_BUSY` | `test_cd4_…` | `assert 'PROVIDER_LOCK_BUSY' not in {…}` |
+  | CD5 | `CharacterProfileFields` gains `sheet_views` | `test_cd5_…` | `assert 'sheet_views' not in {… CharacterProfileFields.model_fields …}` |
+  | CD6 | 0031's first work-scope CHECK absent (a scratch-only mutation of an applied file — never on the branch) | `test_cd6_…` | `assert 'CHECK (((replaces_job_id IS NULL) OR (track IS NOT NULL))))' == 'CHECK (((track IS NULL) = (logical_work_id IS NULL)))'` — the names shifted |
+  | CD7 | the callback's `logical_work_id` drifts | `test_cd7_the_callback_as_shipped` | `assert 'enter-casting:<season>:mutated' == 'enter-casting:<season>'` |
+  | CD7 (the control) | the callback enqueues on a guessed spec while the type is unregistered | `test_cd7_unregistered_the_approve_enqueues_nothing` | the Approve raised `ValidationError: 2 validation errors for SeasonStepInput` instead of answering 202 with nothing enqueued |
+  | CD8 | 0086: `candidate_kind` admits `ASSET` | `test_cd8_…` | `assert ('REFERENCE_VERSION', 'CATALOG_ENTRY', 'ASSET') == ('REFERENCE_VERSION', 'CATALOG_ENTRY')` |
+  | CD9 | `_apply` names an adoption helper | `test_cd9_…` | `assert 'adopt' not in ' def _apply(…)'` |
+  | CD10 | the budget policy admits an unknown price | `test_cd10_…` | `Failed: DID NOT RAISE UnknownPrice` |
+  | the standing rule | the store's registry in another order | `test_the_ddl_slugs_equal_the_store_registry` | `assert ('forecast', …, 'cast-lock') == ('wardrobe', …, 'cast-lock')` |
+  | the consolidated upgrade | 0091 rewrites a pre-existing reservation row | `test_c1_populated_v1_v2_upgrade_through_c1` | `AssertionError: reservations changed across the 0091 upgrade` |
+  | row 5, group 1 | one byte appended to `S/references/anchors.py` | `test_c1_v1_reference_modules_differ_…` | `AssertionError: diff --git a/microdrama/src/microdrama/references/anchors.py …` — the diff names the path |
+  | row 5, group 1 | one byte appended to `S/pipeline/runner.py` | the same case | the same diff, naming `pipeline/runner.py` |
+  | row 5, group 2 | one byte appended to `S/references/service.py`, outside the two lookups | the same case | `('src/microdrama/references/service.py', [353, 463, 466, 1661], ((331, 363), (453, 466)))` — `assert not [1661]` |
+  | row 5, group 3 | one byte appended to `S/qa/comparison.py`, outside `_intent`'s lookup | the same case | `('src/microdrama/qa/comparison.py', [612, 613, 1102], ((610, 616), (626, 626)))` — `assert not [1102]` |
+  | row 5, group 4 | one byte appended to `S/references/identity_lock.py`, outside `create_lock` | the same case | the same diff, naming `references/identity_lock.py` |
+  | the source allowlist | one byte appended to `S/core/workflow.py` | `test_c1_the_source_diff_is_exactly_the_listed_files` | `{'M': {'src/microdrama/core/workflow.py'}, 'A': set(), 'D': set()}` |
+  | the applied migrations | one byte appended to `migrations/0002_story_and_approvals.sql` | `test_c1_applied_migrations_are_byte_identical` | `[('M', 'migrations/0002_story_and_approvals.sql'), ('A', 'migrations/0085_…'), …]` — a status that is not `A` |
+
+- **The scratch worktree** `/tmp/claude-0/c1-basetemp/wt-p14` was removed with `git worktree remove` after the third
+  pass; `wip/c1-p14` and `wip/c1-p14b` are never merged. The earlier dry-run scratch (`wt-p14dry`, session 4) was removed the same way.
+- **First-run corrections to the draft** (session 4's dry run in a scratch worktree): the consolidated case first
+  asserted exactly one reservation on `production`; the populated seed carries nineteen, all on `production` — it now
+  compares the lanes as sets and each reservation's queue before and after; CD2's trigger lookup reads the catalog map
+  through `.get`, so a missing or reshaped guard is a failing assertion and not a `KeyError` (session 5).
+- **The closing sweep took three passes, and the first two are why the runner is strict.** Pass 1
+  (`p14-mut-pass1.out`, kept as the record of what was unpinned) counted four trigger mutations as caught that
+  had merely broken their migration — the replacement had left a dangling `FOR EACH ROW` line, so the case
+  errored at setup — and reported 61 survivors among 0085–0089's guards. The anchors were rewritten over whole
+  statements; the generator's table-constraint replacement became a block comment (a line comment had swallowed
+  the comma before the next constraint); the key mutation became `PRIMARY KEY` → `UNIQUE` (a removed key left
+  later foreign keys without a target); the runner now reports an error at fixture setup as BROKEN and prints
+  each red's first exception line. **Pass 2** (`p14-mut-pass2.out`): 138 of 141 caught; the three survivors are
+  redundant guards rather than gaps — `v3_cast_documents.contract_type`, `.record_id` and `.version` keep their
+  `NOT NULL` through the primary key when the explicit one is removed, so the NULL is still refused. **Pass 3**,
+  at the commit: this package's twenty and the fifteen of 0090/0091 — all caught, every red read.
+
+## The lessons table — L1–L60 (the brief's list, B5's and B6's review files, and this build's own)
+
+Each row of the brief's list (L1–L28 from the B2–B4 reviews, L29–L34 B5's as-built table, N1–N7 the brief's own and the
+Codex critique's), with the test that proves it **on C1's own surfaces** or its reason for not applying; then the rows
+L35+ from B5's and B6's review files, read at Step 0.
+
+| # | C1's requirement (the brief's wording, compressed) | Proof on C1's surfaces → package |
+|---|---|---|
+| L1 | a route dropped composed services | does not apply by construction — C1 adds no route and no service; N4 → P14 |
+| L2 | calls never settled | does not apply — no LLM call, no handler |
+| L3 | every write path idempotent where it has an identity | `test_cast_v3_store.py::test_save_bundle_refuses_a_replayed_bundle_and_writes_nothing`; `test_cast_v3_references.py::test_a_replayed_insert_is_a_duplicate_not_a_second_row`; `test_cast_v3_locks.py::test_a_replayed_lock_insert_is_a_duplicate` → P9, P10, P11 |
+| L4, L5, L10, L12, L18, L24, L26 | job attempts, finish paths, crash boundaries, in-flight fences, LLM steps, scheduler recovery, planning advances | do not apply — C1 has no job type, no handler, no call and no fence; it advances no planning state |
+| L6 | a late stale result started another attempt | the analogue: the typed builders refuse the wrong workflow before any write — `test_cast_v3_references.py::test_a_v1_season_is_refused_before_any_write`; `test_cast_v3_locks.py::test_a_v1_season_is_refused_before_any_write` → P10, P11 |
+| L7, L9, L11 | prompt versions, render markers, manual JSON coercion | do not apply — no prompt, no render, no route |
+| L8 | every critic input is the real record | every `v3_cast` example is a real sealed record built through the real derivations — `test_v3_cast_contracts.py::test_every_v3_cast_example_is_sealed_and_self_consistent` → P8 |
+| L13 | a mock read the operator's free text | its form for the catalogue: the CSV cells are stored as strings and nothing is inferred — `test_migrations.py::test_c1_0087_botnoi_voice_catalog_ddl_guards` → P3 |
+| L14 | validation compares substance | recomputed values, never trusted ones — `test_cast_v3_store.py::test_an_id_minted_for_one_scope_cannot_be_stored_under_another`; `test_cast_v3_locks.py::test_a_member_that_disagrees_with_its_reference_row_is_refused` → P9, P11 |
+| L15 | an operator note dropped silently | `save_bundle` never drops or skips a record — `test_cast_v3_store.py::test_a_bundle_rolls_back_whole` → P9 |
+| L16 | one pin and one call id render the same bytes | `test_generated_contracts.py::test_generation_is_deterministic_across_hash_seeds` (unedited, over the larger set); `::test_c1_clean_checkout_regeneration_is_byte_identical` → P8 |
+| L17 | a pin resolved against a registry the production app never seeded | nothing C1 defines needs a composition step — `test_c1_crossing_register.py::test_the_ddl_slugs_equal_the_store_registry` → P14 |
+| L19, L25 | duplicate keys, resolved by position | a colliding identity is a named refusal before any write — `test_cast_v3_store.py::test_save_bundle_refuses_gap_versions_and_duplicates`; `test_v3_cast_contracts.py::test_a_lock_body_with_a_duplicate_member_is_refused`, `::test_cast_ref_key_refuses_a_wrong_arity`; the DDL's `UNIQUE (season_id, demand_id, pick_kind, item_key)` — `test_migrations.py::test_c1_0085_cast_pick_items_ddl_guards` → P1, P8, P9 |
+| L20 | a decision keyed on the track state alone | every workflow-aware path keys on the season's `workflow_version` — `test_cast_v3_references.py::test_the_kind_vocabulary_follows_the_seasons_workflow_version`; `test_cast_v3_locks.py::test_the_version_tagged_reader_dispatches_on_workflow_version` → P10, P11 |
+| L21 | random job order under the fake clock | the store writes in `(slug, record_id, version)` order and the lock builder in `reference_version_id` order — `test_cast_v3_store.py::test_save_bundle_writes_in_a_deterministic_order` → P9. (C1 builds no selection rule; OR-4's `vote_seq` is 0086's column, ruled (B)) → P2 |
+| L22, L23 | B3's fix round | N4 → P14 |
+| L27 | the mutation-check discipline | the closing mutation section: every guard reverted alone, each pinned path group in its detached scratch worktree → all packages |
+| L28 | a case builds its rows itself; a writing case owns its scope | throughout; the test support module `X/integration/v3/c1_support.py` → P9 onward |
+| L29, L31, L32, L33, L34 | B4's and B3's check items on B5's calls | none touches a C1 surface (no LLM call, no switch, no scheduler recovery) |
+| L30 / L34's form | a blank or whitespace-only identity part | refused by name, never trimmed into validity — `test_v3_cast_contracts.py::test_cast_ref_key_refuses_an_empty_part` → P8 |
+| N1 | applied migration bytes are never edited | `test_c1_crossing_register.py::test_c1_applied_migrations_are_byte_identical`; every populated-upgrade case's checksum comparison → P1–P7, P14 |
+| N2 | every new reader is workflow-aware; no V1 entry edited but the three lookups | L6's and L20's cases; `test_cast_v3_store.py::test_a_v1_seasons_scope_is_refused_by_name_before_any_write`; `test_cast_v3_locks.py::test_the_v1_arm_of_the_workflow_aware_reader_equals_the_v1_reader`; `test_c1_crossing_register.py::test_c1_v1_reference_modules_differ_from_the_base_only_in_the_listed_lookups` → P8–P11, P14 |
+| N3 | every write path holds the LOCK-ORDER rows it needs, in order | `test_cast_v3_store.py::test_the_store_takes_no_lock_under_the_tracer`; `test_cast_v3_lock_order.py::test_the_c_tail_writes_are_clean_under_the_documented_sequence`, `::test_the_documented_sequence_matches_the_actual_fk_definitions`, `::test_the_real_v1_approval_is_clean_under_the_ranked_c_tail` → P9, P13 |
+| N4 | prompts, routes and handlers registered wherever the production app serves them | C1 registers none, and the source pin proves it — `test_c1_crossing_register.py::test_c1_the_source_diff_is_exactly_the_listed_files` → P14 |
+| N5 | a workflow guard on the episode does not guard a lock named by ID | `test_v1_lock_lookups_references.py` (three cases), `test_v1_lock_lookups_comparison.py::test_the_comparison_refuses_a_v3_lock_by_name`, `test_migrations.py::test_c1_0090_a_mixed_workflow_membership_is_refused` → P6, P11 |
+| N6 | a refusal a caller can catch must not leave partial work | `test_cast_v3_store.py::test_a_refused_third_record_leaves_no_bundle_row_when_the_caller_catches_and_commits` → P9 |
+| N7 | a migration case never runs a bare `migrate` once a later file can exist | the seven `test_migrations.py::test_c1_00NN_populated_v1_v2_upgrade`; `test_c1_upgrade.py::test_c1_populated_v1_v2_upgrade_through_c1` → P1–P7, P14 |
+
+**Lessons this build added (session 5):**
+
+| # | Source — what was found | C1's requirement | Proof → package |
+|---|---|---|---|
+| L57 | P13's mutation evidence — `test_cast_v3_store.py:862` and this package's own filter | **A filter on a package name never matches a tracer caller.** The tracer names a statement's caller by its SHORT module name (`locks.insert_cast_lock <- …`, `store.CastV3Store._save_one <- …`): a helper's own event is matched on its qualname | P13's rows 8–10 → P13 |
+| L58 | the closing sweep, pass 1 — four "catches" that were a `SyntaxError` | **A mutation that breaks its own SQL is not a red line.** A red's first exception line is read; a failed migration or an error at fixture setup is a broken mutation and is redone | the closing mutation section → P1–P7 |
+| L59 | the closing sweep, pass 1 — 61 survivors | **A DDL case list names one refusal per kind of guard, not one per guard.** Every `NOT NULL`, key, foreign key and CHECK of a new table is pinned from a list read from the DDL | `test_c1_ddl_guards.py` (24 cases) → P14 |
+| L60 | P13's red run — `KeyError: 'identity_locks'` on the base | **A missing oracle reads through `.get`.** A red line is a failing assertion, never a `KeyError` or an `AttributeError` for something the base lacks | `test_cast_v3_lock_order.py` (three registration assertions); `test_c1_crossing_register.py::test_cd2_…` → P13, P14 |
+
+### L35–L56 — B5's and B6's review files, mirrored on C1's surfaces
 
 | # | Source — what was found | C1's requirement | Proof → package |
 |---|---|---|---|
@@ -1189,4 +1355,673 @@ The new rows:
 | L54 | B6 check `v3_story_forms.py:217` — a NEW guard broke the replay of a recorded success | The three new V1 lookup guards change no existing V1 result: success and the typed missing-lock results are unchanged | `test_v1_lock_lookups_references.py::test_a_v1_lock_still_renders_and_claims` and its missing-lock case; the unedited `X/unit/qa/test_comparison_canon_anchors.py:84`, `:97` → P11 |
 | L55 | B6 review [SHOULD-FIX] `test_b6_end_to_end.py:1044` — a scope pin against an old base fails on later authorized work | C1's own scope pins take two base constants and **name every authorized non-C1 change** (P0.5's files), so authorized work never reads as drift — and B6's scope test must stay green through P0.5 | `test_c1_crossing_register.py::test_c1_the_source_diff_is_exactly_the_listed_files`; B6's `test_b6_end_to_end.py::test_the_b6_diff_touches_only_its_listed_files` (read at P0.5) → P14, P0.5 |
 | L56 | B5's verify red (`DECISIONS.md` 29 Nov) — a child on the wall clock against the parent's test clock; B6's date bomb (`f61ed42`) | One clock per test; no wall-clock comparison | does not apply by construction to C1 (no child process, no scheduler); the one subprocess C1 runs (`make contracts` in the export) is clock-free → P8 |
+
+## The C-T1 clause → test map
+
+The letters are the note's labels (§10; the spec writes the row as one cell). Every case named here exists at the
+final commit; `M` = `X/integration/persistence/test_migrations.py`.
+
+| clause | file :: cases | package |
+|---|---|---|
+| **a.** `C-1..C-8` (minus the dropped `C-3`) apply on a populated V1+V2 database | `M::test_c1_0085_populated_v1_v2_upgrade`, `::test_c1_0086_populated_v1_v2_upgrade`, `::test_c1_0087_populated_v1_v2_upgrade`, `::test_c1_0088_populated_v1_v2_upgrade`, `::test_c1_0089_populated_v1_v2_upgrade`, `::test_c1_0090_populated_v1_v2_upgrade`, `::test_c1_0091_populated_v1_v2_upgrade` — each target-pinned at its own number [c1]; the DDL ↔ contract half: `X/integration/v3/test_cast_v3_records.py::test_every_ddl_check_vocabulary_equals_its_constant`; one populated **0084** database straight to 0091 with the full-head assertions: `X/integration/persistence/test_c1_upgrade.py::test_c1_populated_v1_v2_upgrade_through_c1` | P1–P7, P12, P14 |
+| **b.** V1 `identity_locks` rows still require `source_episode_id` + `release_package_hash` (the version-aware trigger keyed on `seasons.workflow_version = 'v1'`) | `M::test_c1_0090_v1_lock_shape_is_still_required` (raw psycopg, SQLSTATE 23514); `X/integration/v3/test_cast_v3_locks.py::test_a_v1_lock_still_carries_both_fields_through_the_v1_path` | P6, P11 |
+| **c.** V1 `ref_kind` / `asset_kind` still admit only the five kinds | `M::test_c1_0090_v1_kinds_are_still_five`, `::test_c1_0090_the_nine_kinds_are_admitted_on_a_v3_season` (`STYLE` included [c11]), `::test_c1_0090_a_mixed_workflow_membership_is_refused` [c4]; `X/integration/v3/test_cast_v3_references.py::test_the_v1_vocabulary_refuses_each_new_kind`, `::test_the_kind_vocabulary_follows_the_seasons_workflow_version`, `::test_each_of_the_twelve_pick_kinds_roundtrips_through_the_typed_builder_and_reader`; `test_cast_v3_locks.py::test_every_pick_kind_roundtrips_through_the_lock_view` | P6, P10, P11 |
+| **d.** no row deleted or rewritten | each `M::test_c1_00NN_populated_v1_v2_upgrade` (its row and checksum comparison, seven); `test_c1_upgrade.py::test_c1_populated_v1_v2_upgrade_through_c1`; `X/integration/v3/test_c1_crossing_register.py::test_c1_applied_migrations_are_byte_identical` (0001–0084: only additions against `C1_BASE`) | P1–P7, P14 |
+| **e.** every new §2.1 kind and a V3 lock with NULL source/package fields roundtrip through the actual typed readers/builders — lock-body and lock-view contracts, workflow-aware reference kinds (CD2, PC-2) | `test_cast_v3_references.py::test_each_of_the_twelve_pick_kinds_roundtrips_through_the_typed_builder_and_reader` (twelve parametrized cases, each with its exact key [c13]), `::test_face_sheet_view_and_expression_of_one_character_stay_in_separate_candidate_sets`; `test_cast_v3_locks.py::test_a_v3_lock_with_null_source_and_package_roundtrips_through_the_typed_builder_and_reader`, `::test_every_pick_kind_roundtrips_through_the_lock_view`, `::test_memberships_come_from_the_body_only` [c7], `::test_two_scopes_of_one_season_resolve_independently` | P10, P11 |
+| **f.** V1/V2 schemas and validation unchanged | `X/contract/contracts/test_generated_contracts.py::test_c1_regenerated_v1_v2_artifacts_are_byte_identical_across_the_c1_diff`, `::test_c1_v1_v2_and_ab_v3_contract_modules_are_byte_identical_across_the_c1_diff` (B1's five tests beside them, unedited); `X/contract/contracts/test_v3_cast_contracts.py::test_v1_v2_validation_unchanged`; `test_cast_v3_locks.py::test_the_v1_arm_of_the_workflow_aware_reader_equals_the_v1_reader`; **the three V1 lookups [c4]:** `X/unit/references/test_v1_lock_lookups_references.py::test_the_render_gate_refuses_a_v3_lock_by_name`, `::test_the_reference_claim_refuses_a_v3_lock_by_name`, `::test_a_v1_lock_still_renders_and_claims`, and `X/unit/qa/test_v1_lock_lookups_comparison.py::test_the_comparison_refuses_a_v3_lock_by_name`; `test_c1_crossing_register.py::test_c1_v1_reference_modules_differ_from_the_base_only_in_the_listed_lookups`; the V1 `LockView` across the upgrade: `M::test_c1_0090_populated_v1_v2_upgrade` and `test_c1_upgrade.py::test_c1_populated_v1_v2_upgrade_through_c1` | P8, P11, P14 |
+| **g.** scope-owned cast documents (PC5-6) | `X/integration/v3/test_cast_v3_store.py` — 22 cases; the brief's named ones, with the savepoint [c6] (`::test_a_refused_third_record_leaves_no_bundle_row_when_the_caller_catches_and_commits`, `::test_a_database_error_inside_the_bundle_rolls_back_to_the_savepoint`), the wrong-row-version refusal (`::test_a_sealed_payload_stored_under_the_wrong_row_version_is_a_conflict`) and `::test_the_store_takes_no_lock_under_the_tracer` | P9 |
+| **h.** generated contracts show no drift — the baseline is committed generated code: regenerate in a clean checkout and diff (V1/V2 families byte-identical; any diff fails) | `test_generated_contracts.py::test_c1_clean_checkout_regeneration_is_byte_identical`, `::test_c1_the_v3_and_v3_story_families_are_untouched`, `::test_c1_no_v3_cast_model_or_example_under_v1_or_v2`, `::test_c1_v3_cast_examples_validate_under_their_own_manifest`; **the report's half:** the clean-checkout command and its empty diff, and the `make contracts-check` line, in "The end-of-build sweep and the clean-checkout regeneration" | P8, P14 |
+
+## The lock audit (note §9.2 restated with `file:line`; LOCK-ORDER v1.4.1 — cited, never edited)
+
+Ranks are LOCK-ORDER's: 2a the scope's `season_tracks` row, 2b an extension's `season_extensions` row, 4 the
+season-owned rows (`episodes` 4.1 … `platform_posts` 4.4, then the C tail 4.5–4.11), 5 the job row, 6/7 reservation
+and GPU rows. `S/` = `microdrama/src/microdrama/`. **No C1 path takes a rank 5, 6 or 7 lock** — C1 enqueues nothing
+and reserves nothing.
+
+| Path | Locks it takes | Where | Proof |
+|---|---|---|---|
+| `CastV3Store.save_bundle(tx, records, *, season_id=None)` | **none.** Precondition: the caller holds 2a of the scope's owning season (and 2b for an extension scope when it writes). Its writes: one `UPDATE … SET current = false` per prior current row (LO-8, a row the guard protects — scoped by the bundle's own `planning_scope_id`) and INSERTs (LO-6), the whole bundle inside one savepoint [c6] | `S/cast_v3/store.py:194` | `test_cast_v3_store.py::test_the_store_takes_no_lock_under_the_tracer` (one event, the caller's `season_tracks`; P13's mutation row 10); the savepoint cases `::test_a_refused_third_record_leaves_no_bundle_row_when_the_caller_catches_and_commits`, `::test_a_database_error_inside_the_bundle_rolls_back_to_the_savepoint` |
+| `CastV3Store.read`, `resolve_cast_scope`, the typed readers of §7 | plain reads | `S/cast_v3/store.py:243`, `:88`; `S/cast_v3/references.py:168`; `S/cast_v3/locks.py:402`, `:412`, `:438`; `S/cast_v3/kinds.py:24`, `:46` | — |
+| `insert_cast_reference(tx, *, season_id, pick_kind, key_parts, asset_id, …)` | **none taken by the helper.** Precondition — the documented caller sequence [c9]: the owning **season** row before the **job** row (rank 4 before rank 5), and the **asset** reused or created in the caller's transaction (an own row, LO-6 — not a `KEY SHARE` on someone else's). `reference_versions`' two FKs (`seasons`, `assets`) are the sequence's two steps | `S/cast_v3/references.py:101`; `CALLER_SEQUENCE` `:51-64`; `FK_PARENTS` `:67-71` | `X/integration/v3/test_cast_v3_lock_order.py::test_the_c_tail_writes_are_clean_under_the_documented_sequence` (no violation, no event from the helper; P13 mutation rows 8–9), `::test_a_reference_versions_lock_after_a_jobs_lock_is_an_lo1_breach` (the breach the sequence exists for), `::test_the_documented_sequence_matches_the_actual_fk_definitions` (rows 4–6) |
+| `insert_cast_lock(tx, *, body)` | **none taken by the helper.** It is not `IdentityLocks.create_lock` and calls nothing of it. Precondition [c9]: the scope's track (2a), the **season** row and the **approval** row held before the sorted member prelocks (rank 4's own order: `seasons → … → approvals → C tail`); `FOR UPDATE` **first** on the members to be frozen, in id order, so the membership FK's `KEY SHARE` re-enters a lock the caller already holds (LO-5, strongest mode first); the lock row and the memberships are own INSERTs (LO-6). `source_episode_id` is NULL on a V3 row, so `episodes` is never taken | `S/cast_v3/locks.py:269`; `CALLER_SEQUENCE` `:64-95` (five steps: `identity_locks.season_id → seasons`, `identity_locks.approval_event_id → approval_events`, `identity_locks.source_episode_id → episodes`, `identity_lock_assets.reference_version_id → reference_versions`, `identity_lock_assets.lock_id → identity_locks`); `FK_PARENTS` `:97-100` | the same three cases of `test_cast_v3_lock_order.py`; `X/integration/v3/test_cast_v3_locks.py::test_a_lock_whose_approval_was_superseded_is_not_the_current_lock` and the member-agreement cases |
+| the row-record helpers (`insert_pick_item` … `insert_voice_upload`) | plain INSERTs into append-only tables [c1] — `cast_pick_items` (rank 4.11, never locked), `cast_pick_votes`, `botnoi_voice_catalog`, `provenance_records`, `voice_uploads` (4.10, an own INSERT) | `S/cast_v3/records.py:90-131` | `X/integration/v3/test_cast_v3_records.py::test_each_row_record_roundtrips_once` |
+| the catalogue upsert — **C6's**, listed because C1 creates the table | its own short transaction; `INSERT … ON CONFLICT DO UPDATE` on a global, unseasoned table; no ranked lock — B1's prompt-registration row (B1 §8 row 4) | — | no C1 path; no row needed |
+
+**The tracer's C tail (P13)** — `X/lock_tracer.py:82-88`, all seven rows [c8], in LOCK-ORDER's order:
+`identity_locks` (4, 5), `reference_versions` (4, 6), `identity_lock_assets` (4, 7), `characters` (4, 8), `voices`
+(4, 9), `voice_uploads` (4, 10), `cast_pick_items` (4, 11). Deliberately unranked: `v3_cast_documents`,
+`cast_pick_votes`, `botnoi_voice_catalog`, `provenance_records` (no writer locks them). None is in
+`L27_GUARDED_TABLES` or `KEY_ORDERED_TABLES`; there is no K4 entry.
+
+**The V1 paths under the ranked tail — the result.** Ranking the seven tables put every explicit lock on them under
+enforce mode for the first time. **One inversion was known and is not in this base [c8]:** the Step-0 check found it
+verbatim on the shipped base (`IdentityLocks.create_lock` took the K4 member prelock, rank 4.6, and after it the
+season's later `episodes` rows, rank 4.1 — "Lock audit" → the Step 0 section quotes the tracer's verdict); the
+recorded ruling made it P0.5 commit (2) (`7d007c0`), which locks the season's episode set in one id-ordered statement
+**before** the member prelock (`S/references/identity_lock.py:123-128`, then `:184-188`). At the final commit:
+
+| V1 statement on a C-tail table | its rank | verdict under enforce mode |
+|---|---|---|
+| `create_lock`'s episode set, `S/references/identity_lock.py:123-128` | 4.1 | clean — taken after the season row (2a) and before every C-tail row |
+| `create_lock`'s K4 member prelock, `:184-188` | 4.6 | clean — `test_cast_v3_lock_order.py::test_the_real_v1_approval_is_clean_under_the_ranked_c_tail` (two-episode season), `::test_the_two_v1_prelocks_are_clean_under_the_tracer` |
+| `_execute_change`'s K4 prelock, `S/references/service.py:1545-1549` | 4.6 | clean — the same two-prelocks case |
+| an explicit `reference_versions` lock **after** a job row | 4.6 under 5 | **LO-1** — the negative control `::test_a_reference_versions_lock_after_a_jobs_lock_is_an_lo1_breach` (the reason C3's collector holds the season row before its job row) |
+
+**No other LO-1 or LO-5 violation appeared in any V1 path**: the whole `X/integration/v3/test_lock_order.py` (52),
+the whole `X/unit/references/` (73), `tests/integration/pipeline` (53) and the planning-role pin (15) are green
+under the ranked tail (P13's re-run), and the end-of-build sweep is in its own section. Nothing was waived and no
+table was left unranked. **With the P0.5 correction reverted alone on a scratch copy**, the real two-episode approval
+fails as the tracer's own verdict — quoted in P13's mutation table (row 7).
+
+**The V1 three lookups [c4]** take no lock: one `require_workflow(tx, season_id=<the lock's season>, expected="v1")`
+each — the render gate `S/references/service.py:358`, the claim `:476`, the comparison's `_intent`
+`S/qa/comparison.py:621` — before any member or version is used.
+
+**LOCK-ORDER proposals** — the three note §9.2 names, and no others:
+
+1. **§3 gains a row:** `v3_cast_documents` \| the L27 row of the **owning** season (FOR UPDATE for writers) — the
+   twin of its (v1.4, B) row for B1's tables (`LOCK-ORDER.md:123`). Until it lands the store's discipline is proved
+   by test, not by the tracer (the store emits no tracer event; `v3_cast_documents` is not in `L27_GUARDED_TABLES` —
+   B5's fact-24 rule).
+2. **§5's K4 text is stale (a doc erratum, not a ruling):** K4 is fixed (K4-LOCKFIX `aeea612`;
+   `S/references/identity_lock.py:184-188`, `S/references/service.py:1545-1549` at the final commit), so "K4 joins the
+   tracer registry with the C tail at the C1 build" (`LOCK-ORDER.md:268-269`; the §5 text at `:200-212`) no longer
+   applies — no K4 entry was added.
+3. **A note for §2 rank 4, not a row:** the V1 `create_lock` UPDATEs `voices` and `characters` rows without a prior
+   explicit lock — `S/references/identity_lock.py:258` and `:265`, the `LOCKED` updates after the member loop. The
+   note wrote "LO-8 is 'code review checks it', untraced"; **as built that is no longer so:** both tables are C-tail
+   rows (4.9 and 4.8), so since P13 the tracer records those UPDATEs, and they are clean — each comes after the
+   season row (2a), the episode set (4.1) and the member prelock (4.6), an ascending acquisition
+   (`test_cast_v3_lock_order.py::test_the_real_v1_approval_is_clean_under_the_ranked_c_tail`,
+   `::test_the_two_v1_prelocks_are_clean_under_the_tracer`). Recorded; V1 code, not C1's. The note's §9.2 text is
+   updated to say so (listed under "Design-note edits").
+
+**No rank row is proposed:** every C1 path is expressed in v1.4.1's ranks and guards above.
+
+## Shared-registry edits (every file + row)
+
+Every edit below is **strictly additive** — a new file, a new row, a new case beside existing ones — except the
+three V1 lookups (one guard each) and P0.5's two authorized commits. `S/` = `microdrama/src/microdrama/`,
+`X/` = `microdrama/tests/`, `M/` = `microdrama/migrations/`. The whole diff against `C1_BASE`, by commit:
+
+| Commit | File | The row / edit |
+|---|---|---|
+| **P0.5 (1)** `71cc7e3` — authorized outside C1's list (`DECISIONS.md`, 1 Dec) | `S/contracts/v3_story.py` | `LogicalDemandV3.prop_states` (one optional field, default empty, left out of every dump while empty) |
+| | `S/story_v3/demand_list.py` | a prop's states and holders per scene |
+| | `S/review/v3_story_ui.py`, `S/review/v3_story_views.py`, `S/story_v3/story_lock_view.py` | B6's check carry-over — three of `chains/b6/CHECK.md`'s BLOCKING findings, fixed as B6's own code |
+| | `contracts/schemas/v3_story/SeasonDemandListV3.schema.json` | regenerated (+71 lines); no other generated byte moved |
+| | `X/integration/v3/test_b6_end_to_end.py` | B6's scope pin reads B6's shipped diff from the repository's objects (no assertion weakened) |
+| | `X/integration/v3/test_c1_carry_over.py` (new), `X/integration/v3/test_v3_demand_list.py` | the carry-over's red-then-green tests; B5's own `prop_states` red test |
+| **P0.5 (2)** `7d007c0` (= `C1_SOURCE_BASE`) — the ruled LO-1 prerequisite | `S/references/identity_lock.py` | `create_lock` locks the season's episode set in one id-ordered statement before the K4 member prelock (three hunks inside base `:102-273`) |
+| | `X/unit/references/test_v1_create_lock_order.py` (new) | its red-then-green cases |
+| **P1–P7** `98b17f0` … `691ec42` | `M/0085_v3_cast_documents_and_pick_items.sql`, `0086_v3_cast_pick_votes.sql`, `0087_v3_botnoi_voice_catalog.sql`, `0088_v3_provenance_records.sql`, `0089_v3_voice_uploads.sql`, `0090_v3_cast_lock_relaxation.sql`, `0091_v3_cast_queue_lanes.sql` (new) | the seven migrations — no file of 0001–0084 touched (`test_c1_applied_migrations_are_byte_identical`) |
+| | `X/integration/persistence/test_migrations.py` | `EXPECTED_TABLES` +6; every applied-head site +7 numbers (the ten applied-version lists, the two head asserts, the two checksum filters, B1's populated-upgrade list); B5's upgrade case target-pinned at 0084 [c1]; seven `# --- C1 (00NN)` sections |
+| | `X/integration/persistence/test_season_owner_migration.py`, `X/integration/persistence/test_t045_finality_migration.py` | their applied-head lists (+7 each) |
+| | `X/integration/v3/test_b_t5_planning_role.py` | the tail pin widened to twelve file names |
+| **P8** `eb144dd` | `S/contracts/v3_cast.py` (new) | all of C1's contracts (note §3.3, §5) |
+| | `S/contracts/build.py` | the `v3_cast` arm of `_schema_generation`, the valid-builder merge, the manifest loop, `validate()`'s manifest list; **`_V1_ENUM_PINS` not touched** (C3 extends it) |
+| | `S/contracts/registry.py` | `V3_CAST_CORE_PAYLOADS` and its update, beside B1's block |
+| | `S/contracts/examples.py` | `V3_CAST_VALID_BUILDERS`, the `_v3_cast_record` helper, the invalid cases |
+| | `contracts/schemas/v3_cast/*.schema.json` (7), `contracts/examples/v3_cast/valid/*.json` (7), `…/invalid/*.json` (17), `…/manifest.json` (new) | new files only; **no other generated family changed by a byte** |
+| | `X/contract/contracts/test_generated_contracts.py` | `C1_BASE` (`:39`), `C1_SOURCE_BASE` (`:40`); the `94 → 101` pin and its set equality; the six C1 byte-identity tests. **B1's five tests unedited** |
+| | `X/contract/contracts/test_v3_cast_contracts.py` (new) | the mapping against an independent table [c13], the validators, `test_v1_v2_validation_unchanged` |
+| **P9** `b7a10e2` | `S/cast_v3/__init__.py`, `S/cast_v3/store.py` (new) | `CastV3Store` |
+| | `X/integration/v3/c1_support.py`, `X/integration/v3/test_cast_v3_store.py` (new) | the test support module and the store's cases |
+| **P10** `5cc61f8` | `S/cast_v3/kinds.py`, `S/cast_v3/references.py` (new) | the workflow-aware kinds; the typed reference builder/reader |
+| | `X/integration/v3/test_cast_v3_references.py` (new) | its cases |
+| **P11** `f888a80` | `S/cast_v3/locks.py` (new) | the lock builder, the lock readers, the version-tagged reader |
+| | **`S/references/service.py`** [c4] | **the render gate and the claim — one `require_workflow(tx, season_id=<the lock's season>, expected="v1")` each**; three hunks, each starting on its base side inside fact 28's ranges (`:331-363`, `:453-466`); nothing else |
+| | **`S/qa/comparison.py`** [c4] | **`_intent`'s lock lookup — one guard**; two hunks, inside `:610-616`; the missing-lock `NotFound` branch byte-identical |
+| | `X/integration/v3/c1_support.py`, `X/integration/v3/test_cast_v3_locks.py`, `X/unit/references/test_v1_lock_lookups_references.py`, `X/unit/qa/test_v1_lock_lookups_comparison.py` | the lock cases and the three lookups' cases |
+| **P12** `341f333` | `S/cast_v3/records.py` (new); `X/integration/v3/test_cast_v3_records.py` (new) | the row records' typed helpers and the DDL-agreement tests |
+| **P13** `8e76a3b` | `X/lock_tracer.py` | **the seven `_TABLES_4` rows and nothing else** (twelve added lines; not `L27_GUARDED_TABLES`, not `KEY_ORDERED_TABLES`, no K4 entry) |
+| | `X/integration/v3/test_cast_v3_lock_order.py` (new); `X/integration/v3/test_cast_v3_store.py` | the lock-order cases; one dead assertion corrected in P9's store test (P13's section) |
+| **P14** `877457f` | `X/integration/v3/test_c1_crossing_register.py`, `X/integration/persistence/test_c1_upgrade.py`, `X/integration/persistence/test_c1_ddl_guards.py` (new) | tests only — the register, the consolidated upgrade, the source pins, the six new tables' structural guards |
+
+**Byte-identical across the C1 diff** (each a test, not a claim): `S/core/**`, `S/story_v3/**` but P0.5 (1)'s two
+files, `S/story/**`, `S/pipeline/**`, `S/api/**`, `S/review/**` but P0.5 (1)'s two files, `S/workers/**`,
+`S/budget/**`, `S/llm/**`, `S/contracts/{__init__,season,v2,primitives,enums,jobs,v3,v3_story}.py` but P0.5 (1)'s
+`v3_story.py`, `S/qa/**` but `comparison.py`'s two hunks, `S/references/**` but `service.py`'s three hunks and P0.5
+(2)'s `identity_lock.py`, `LOCK-ORDER.md`, the generated `v1`, `v2`, `v3` and `v3_story` families but the one
+regenerated `v3_story` schema of P0.5 (1), `contracts/VERSION`, `contracts/COMPATIBILITY.md`. Pinned by
+`test_generated_contracts.py::test_c1_*` (against `C1_BASE`) and
+`test_c1_crossing_register.py::test_c1_the_source_diff_is_exactly_the_listed_files`,
+`::test_c1_v1_reference_modules_differ_from_the_base_only_in_the_listed_lookups`,
+`::test_c1_applied_migrations_are_byte_identical`.
+
+**No job type, handler, route, prompt or composition step** (N4): `JOB_SPECS_BY_TYPE` gains no type
+(`cast_v3.botnoi_refresh` and `cast_v3.enter_casting` absent — `test_cd6_…`, `test_cd7_unregistered_…`); the route
+set is unchanged (`X/unit/api/test_serve_entries.py` and `X/unit/pipeline/test_pipeline_world.py` unedited — green in
+the end-of-build sweep, batches `unit1-1` and `unit1-6`); no `register_*` call site gains a C1 argument (the source pin above: nothing under `S/api/`, `S/workers/`
+or `S/pipeline/` moved). `CAST_LOCK` stays handlerless and answers `NOT_AVAILABLE` exactly as before (B5's
+absence pins `X/integration/v3/test_v3_story_lock_decisions.py` — `:408`, `:1012`, `:1263` — green unedited).
+
+## Design-note edits
+
+The note (`C1-design-note.md` v0.2 + critique, uncommitted, in the main checkout's `v3-workflow/`) was updated
+**before every commit**; each edit is a bullet of its header "Build log (the C1 builder, 2 Dec 2026)". No design was
+changed: every entry is something the build **pinned** that the note left open, a ruling-dependent default as ruled,
+or an anchor fix.
+
+| Package (note line) | What the build pinned, or the ruling as built |
+|---|---|
+| P0.5 (1) (`:16-23`) | the B6 carry-over's four findings as fixed; `prop_states` as `list[PropStateUsageV3]` (`state_key`; `usage: list[PropStateSceneV3]`), default empty and left out of every dump while empty; the two-base consequence for §8 [c12] |
+| P0.5 (2) (`:24-32`) | the episode set locked in one id-ordered statement right after the season row, before the K4 member prelock; §8.1 row 5's pin against `C1_SOURCE_BASE`; **the brief's anchors in `identity_lock.py` move by ten lines** (the K4 prelock `:183-188`, the lock insert `:216-229`, `current_lock_row :307`, …) |
+| P1 (`:33-38`) | OR-1 A: `v3_cast_documents` in the 0085 file; the two CD8 CHECK names (`cast_pick_items_pick_kind_check`, `cast_pick_items_selection_mode_pick_kind_check`); `v3_cast_documents_one_current` a partial unique index |
+| P2 (`:39-42`) | **OR-4 B (not the brief's default):** `vote_seq bigint NOT NULL`, `CHECK (vote_seq >= 1)`, `UNIQUE (pick_id, vote_seq)`; the CHECK names `cast_pick_votes_candidate_id_check`, `cast_pick_votes_candidate_kind_check` |
+| P3 (`:43-45`) | `botnoi_voice_catalog` is the one C1 table whose UPDATE is legal — its DDL does not require `update_with_revision` (the writers' convention is C6's) |
+| P4 (`:46`) | OR-5 A with (i): the `basis` CHECK carries nine values |
+| P5 (`:47-48`) | `audition_vote_id NOT NULL` (the note's own default); the ten frozen columns as listed |
+| P6 (`:49-52`) | the three guards' names (`reference_versions_v1_kind_guard`, `identity_locks_v1_shape_guard`, `identity_lock_assets_v1_kind_guard`) over `md_<name>` functions; the shape guard's V3 arm reads `body->'cast_lock'` for three present, non-null members (it does not read the document) |
+| P7 (`:53-54`) | the two queue CHECKs keep PostgreSQL's default names; `QueueName` stays three (C3's flip, pinned) |
+| P8 (`:56-75`) | (1) `CastPickRefRule.asset_kind` a data field; the `VOICE_NEUTRAL` key closed by the literal suffix `neutral`; (2) `IdentityLockView` — the runtime alias lives in `S/cast_v3/locks.py`, `v3_cast.py` carries it for type checkers only; (3) `cast_reference_id` and `cast_lock_id` derivations; (4) the jsonb cells typed `Mapping[str, str | int]`; `CastStateEventV3` without V2's "must change state" rule; (5) **seven valid examples and seventeen invalid cases** — 146 / 118 / 190 → **153 / 125 / 207** |
+| P9 (`:76-97`) | (1) `save_bundle(…, *, season_id=None)` and `read(…, season_id=None)`; (2) `resolve_cast_scope` public; (3) a stale declared seal named as the seal it is; (4) the four-way comparison on read [c6]; (5) a record id minted for one scope, the predecessor read scoped by the bundle's `planning_scope_id`; (6) the test support module `X/integration/v3/c1_support.py` |
+| P10 (`:98-111`) | (1) `CastReferenceV3`, one field per column; (2) `cast_reference_id` defined once in the contract module; (3) an unknown `state` refused by name, the next version taken by the builder; (4) `CALLER_SEQUENCE` / `FK_PARENTS` as data [c9]; (5) the typed-builder cases read §2.1's independent table from P8's test module [c13] |
+| P11 (`:112-143`) | (1) a lock's id derived — `cast_lock_id(planning_scope_id, version)` — and the version allocated season-wide by the builder; (2) a lock body's members are exactly the document's [c7]; (3) one lock row per approval event; (4) a member of another season or workflow refused by name; (5) the checks re-run on read; (6) `current_cast_lock` selects through `body->>'planning_scope_id'`; (7) `IdentityLockView` defined in `locks.py`; (8) **the three V1 edits** — five hunks, each inside fact 28's ranges; (9) the lock-building helpers in `c1_support.py`; the tracer's LO-3 guard on a foreign scope |
+| P12 (`:144-156`) | (1) one thin pair per table over `ROW_TABLES` (five); (2) the pick item's class tie and target pair as model validators; (3) the DDL-agreement test also pins the NAME set of every CHECK on the six new tables |
+| P13 (`:157-183`) | (1) **the seven rows at `X/lock_tracer.py:82-88`; every anchor of the note and the brief below `:76` in that file moves by twelve lines** (`L27_GUARDED_TABLES :100-108`, `TABLE_RANKS :166-199`, `KEY_ORDERED_TABLES :205`, `_check_lo1 :617`, its unranked return `:620`, `:962 → :974`); (2) `CALLER_SEQUENCE` / `FK_PARENTS` beside each typed builder — a new FK fails the pin until the sequence names it [c9]; (3) the two V1 prelocks traced at rank (4, 6), the real two-episode approval clean, and the reverted-correction verdict; (4) no other violation; (5) the tracer's caller naming by short module — the dead `cast_v3` filter corrected in two tests |
+| P14 `:187-216` | (1) one case per CD row of §4.1, each reading the ENFORCED vocabulary (the two queue CHECKs and 0031's work-scope CHECKs from `pg_get_constraintdef`; the C-7 guards and the extension points' trigger sets from the catalog; the `track_waits` view's definition; CD8's "no literal of its own" by an AST scan); (2) CD7 as two cases — the control and the callback as shipped; (3) §8.1 row 5's pin two-sided [c12]; (4) the consolidated upgrade case carries the full-head assertions; (5) red by mutation on a detached scratch worktree; (6) **the per-guard sweep of L27** and the structural-guards pin it asked for (`test_c1_ddl_guards.py`) |
+
+**Anchor fixes in the note (not the build log):**
+
+- Step 0 — three symbol anchors B5's fix round and B6 had moved; fixed in the note's own drift table (`:241-243`):
+  `S/story_v3/finalization.py:642` → `:690` (`resolve_approved_story_lock`); `X/integration/v3/b5_support.py:1241`
+  → `:1367` (`register_casting_stub`); `b5_support.py:1234` (`CD7`) → `:1105` (`approve_setup`, the helper the CD7
+  case drives).
+- P13 — the twelve-line shift in `X/lock_tracer.py` (above), which moves the note's §9.1 anchors
+  (`TABLE_RANKS :154-187` → `:166-199`, `L27_GUARDED_TABLES :88-96` → `:100-108`, `KEY_ORDERED_TABLES :193` → `:205`,
+  `_check_lo1 :605-608` → `:617-620`, `:962` → `:974`) and the brief's `:67-77` → `:67-89`. The note's §9.1 text keeps
+  its base line numbers as written for `644c96f`; the build log's P13 entry records the shift.
+- §9.2 proposal 3 — an as-built note added: the V1 `voices` / `characters` UPDATEs are C-tail rows, so since P13 the
+  tracer records them and the real approval is clean under them (the note said "untraced").
+- §14 — the Opus rulings of 29 Nov (OR-1..OR-6 and the LO-1 prerequisite: all ruled) and the 1 Dec rulings on B6's
+  two open findings are recorded in the note and in `DECISIONS.md` before this build; the build changed neither.
+
+## Hand-off seam points for C2 — and for C3–C9
+
+Line numbers are at the final commit. `S/` = `microdrama/src/microdrama/`, `X/` = `microdrama/tests/`, `M/` =
+`microdrama/migrations/`. This is note §11's two tables restated; the note's names are the built names (no rename).
+
+### What C2 builds on (without touching C1's code)
+
+| C2 needs | What C1 hands it | Where |
+|---|---|---|
+| a table and a record for pick items | `cast_pick_items` — append-only, `UNIQUE (season_id, demand_id, pick_kind, item_key)`, `parent_pick_id` its only closure edge; the row record `CastPickItemV3` | `M/0085_v3_cast_documents_and_pick_items.sql`; `S/contracts/v3_cast.py:375`; the typed pair `S/cast_v3/records.py:90`, `:95` |
+| the kinds, the classes, the key namespaces | `CastPickKind`, `CAST_PICK_KINDS` (twelve), `CastPickSelectionMode`, `CAST_PICK_SELECTION_MODES`, `CAST_PICK_SELECTION_MODE`, `CastPickRefRule`, `CAST_PICK_REF_MAPPING`, `CAST_TARGET_REF_KINDS`, `cast_ref_key` — the derivation's **only** source of `target_ref_kind` and `target_ref_key` | `S/contracts/v3_cast.py:144`, `:163`, `:166`, `:175`, `:179`, `:216`, `:250`, `:274`, `:291` |
+| the twelve-kind allowlist | `CAST_PICK_KINDS` — every C2 reader selects by it, never "all rows of the scope" (CD8) | `S/contracts/v3_cast.py:163`; pinned by `X/integration/v3/test_c1_crossing_register.py::test_cd8_the_three_extension_points_are_plain_checks` |
+| a home for the forecast | `CastForecastV3` (slug `forecast`) and `CastV3Store.save_bundle` / `.read`, under the scope's track lock; **[c10] no `step04` and no `cost` while `price.status = BLOCKED_PRICE_UNVERIFIED`** — both present exactly when it is `READY` | `S/contracts/v3_cast.py:607` (the validator `:623-645`; nested lines `:562-597`); `S/cast_v3/store.py:194`, `:243`; the registry `CAST_V3_RECORD_MODELS` `:59` |
+| the dependency closure for A4 | a **function over** `(parent_pick_id, pick_kind)` — no edge table; C1 registers nothing with A4's `DependencyProvider` (C-3 is dropped) | the columns: `M/0085…sql` (`parent_pick_id`); the record `S/contracts/v3_cast.py:375` |
+| a demand id for the library items | **[c10] the library identity:** `MUSIC_LIB` / `SFX_LIB` items carry a deterministic synthetic `demand_id` per `(season_id, pick_kind, recipe)` in the cast namespace (`CAST_V3_NS`, `S/contracts/v3_cast.py:119`). **C2 pins the exact derivation** — the build's test uses `uuid5(CAST_V3_NS, f"demand:{season}:{pick_kind}:{recipe}")` as its example, and C2 applies the current-demand-list removal rule to B-derived items only | `X/integration/v3/test_cast_v3_records.py:500` (the example, inside `::test_a_library_item_whose_demand_is_in_no_demand_list_roundtrips`) |
+| `characters` rows for the voices FK | the existing table (`M/0002_story_and_approvals.sql:118`), written today only by the V1 story service; `voices.character_id` requires it (`:138`). The upsert keyed by the character demand id is C2's | — |
+| what C2 does **not** get | any job type, route, handler, or the `STORY_LOCKED → CASTING` transition — C4's | — |
+
+### What C3–C9 consume
+
+| package | consumes from C1 (where) | adds itself |
+|---|---|---|
+| **C3** | `insert_cast_reference` (`S/cast_v3/references.py:101`) and its documented caller sequence (`CALLER_SEQUENCE` `:51-64`); the two per-candidate columns (`M/0090…sql`); the `image`, `voice_intake`, `media` lanes in the two queue CHECKs (`M/0091…sql`) | `QueueName`, `_OWNED_CATEGORIES`, the worker set, A1's N1R-2 pin (CD1); CD4's migration (OR-2); the serialization of version allocation per `(season_id, ref_kind, ref_key)` (three candidates of one root are generated concurrently) |
+| **C4** | `cast_pick_votes` (`M/0086…sql`; `candidate_id` text in three forms, OR-4 (B) `vote_seq`), `CastPickVoteV3` (`S/contracts/v3_cast.py:407`); CD7's contract as B5 built it, on the **initial season scope** (`S/story_v3/story_lock.py:578-628`) | the `cast_v3.enter_casting` registration (which flips B5's absence pins); the vote order rule (OR-4) |
+| **C5** | `CastWardrobePlanV3` (`S/contracts/v3_cast.py:720`; nested `:651-711`, `:537-547`), the store (`S/cast_v3/store.py:183`) | the §6 rules, the resolver, the StateEvent shape |
+| **C6** | `botnoi_voice_catalog` (`M/0087…sql`), `BotnoiVoiceCatalogEntryV3` (`:449`), `CastCatalogueSource` (`:436`), `CastVoiceKind` (`:472`); `VoiceCastingV3` (`:789`) — its shortlist entry stores the ranked payload and its hash (`VoiceShortlistEntryV3` `:750`) [c11] | the one-time CSV load (OC-C4), the shortlist formula, the rights checks, the catalogue's `update_with_revision` convention |
+| **C7** | `voice_uploads` (`M/0089…sql`), `VoiceUploadV3` (`:508`), `CastUploadSlot` (`:484`), `CastUploadState` (`:494`) | intake, normalisation, registration |
+| **C8** | `provenance_records` (`M/0088…sql`) — its `SFX_ROUTE` and `MUSIC_JOB` subjects (`ProvenanceSubjectKind` `:989`); `ProvenanceRecordV3` (`:1036`) | the library job |
+| **C9** | `CastLockV3` (`:868`; nested `:830-858`), `CastLockBodyV3` (`:923`), `CastLockViewV3` (`:959`), `CastLockMemberV3` (`:909`); `build_cast_lock_body`, `next_lock_version`, `insert_cast_lock`, `read_cast_lock`, `current_cast_lock`, `read_identity_lock` (`S/cast_v3/locks.py:116`, `:103`, `:269`, `:402`, `:412`, `:438`) and its caller sequence (`CALLER_SEQUENCE` `:64-95`); the workflow-aware kinds (`S/cast_v3/kinds.py:24`, `:46`); `cast_lock_id` (`S/contracts/v3_cast.py:355`); B5's `resolve_approved_story_lock` for the story binding (`S/story_v3/finalization.py:690`) | the lock transaction, the hash preimage, `cast_binding`, the adoption helper (OC-C3), the completeness rule, and the **`VOICE_NEUTRAL` exclusion** from reference-pick membership [c11] — `CastLockV3` validates structure only |
+
+**Three things a caller must keep (each is a test, not a convention):**
+
+1. **The typed inserts take no lock** — the caller holds the documented sequence first (`CALLER_SEQUENCE` / `FK_PARENTS`
+   of each builder; note §9.2). A helper that locked would be caught by
+   `X/integration/v3/test_cast_v3_lock_order.py::test_the_c_tail_writes_are_clean_under_the_documented_sequence`; a
+   new foreign key on `reference_versions`, `identity_locks` or `identity_lock_assets` fails
+   `::test_the_documented_sequence_matches_the_actual_fk_definitions` until the sequence names it.
+2. **A record id is minted for one scope** (`v3_cast_record_id(slug, planning_scope_id, *key)`,
+   `S/contracts/v3_cast.py:125`), a reference's for one `(season, ref_kind, ref_key, version)` (`cast_reference_id`
+   `:342`), a lock's for one `(scope, season-wide version)` (`cast_lock_id` `:355`) — recomputed on every read.
+3. **Every reader is workflow-aware** and refuses the other version by name before any read or write (`WorkflowMismatch`
+   from `microdrama.core.workflow`) — `S/cast_v3/kinds.py:24`, `references.py:101`, `:168`, `locks.py:269`, `:402`,
+   `:412`, `:438`; `read_identity_lock` dispatches on the season's `workflow_version` and its V1 arm is the V1
+   reader's equal (`X/integration/v3/test_cast_v3_locks.py::test_the_v1_arm_of_the_workflow_aware_reader_equals_the_v1_reader`).
+
+## The seven migrations as built — and the migration tail re-audit
+
+Each file's DDL, its guards, every persistence-test site its package edited and its populated-upgrade result are in
+its own section above (P1–P7); this is the index. **Down path: none** (the repo's forward-only policy). **Every
+upgrade case is target-pinned [c1]** — `migrate(dsn, target="<00NN>") == ["00NN"]`, read at that target.
+
+| file | commit | what it does | cases in `X/integration/persistence/test_migrations.py` |
+|---|---|---|---|
+| `M/0085_v3_cast_documents_and_pick_items.sql` (C-1; OR-1 A) | `98b17f0` | creates `v3_cast_documents` (B1's document DDL; the four-slug CHECK; one-current partial unique index; identity immutable; no delete) and `cast_pick_items` (append-only; the twelve-kind CHECK and the class tie — CD8's first two extension points; the target pair; `UNIQUE (season_id, demand_id, pick_kind, item_key)`; `parent_pick_id` the only closure edge) | `test_c1_0085_populated_v1_v2_upgrade` (from a populated **0084**), `test_c1_0085_v3_cast_documents_ddl_guards`, `test_c1_0085_cast_pick_items_ddl_guards` |
+| `M/0086_v3_cast_pick_votes.sql` (C-2; **OR-4 B**) | `918ea11` | creates `cast_pick_votes` (append-only; `vote_seq` with its floor and `UNIQUE (pick_id, vote_seq)`; `candidate_id` text in three forms [c3]; CD8's third extension point, `candidate_kind`) | `test_c1_0086_populated_v1_v2_upgrade` (from 0085), `test_c1_0086_cast_pick_votes_ddl_guards` |
+| `M/0087_v3_botnoi_voice_catalog.sql` (C-4) | `2728217` | creates `botnoi_voice_catalog` — the one mutable C1 table (UPDATE allowed, DELETE and TRUNCATE refused); `UNIQUE NULLS NOT DISTINCT (source, voice_name, speaker_id)` — the first use in `M/` | `test_c1_0087_populated_v1_v2_upgrade` (from 0086), `test_c1_0087_botnoi_voice_catalog_ddl_guards` |
+| `M/0088_v3_provenance_records.sql` (C-5; OR-5 A(i)) | `2628720` | creates `provenance_records` (append-only; seven subject kinds; the nine-value `basis` CHECK; `UNIQUE (subject_kind, subject_ref, basis_version)`) | `test_c1_0088_populated_v1_v2_upgrade` (from 0087), `test_c1_0088_provenance_records_ddl_guards` |
+| `M/0089_v3_voice_uploads.sql` (C-6) | `79d6551` | creates `voice_uploads` (frozen columns immutable; five states; the `idempotency_key` UNIQUE; four FKs; no delete) | `test_c1_0089_populated_v1_v2_upgrade` (from 0088), `test_c1_0089_voice_uploads_ddl_guards` |
+| `M/0090_v3_cast_lock_relaxation.sql` (C-7) | `66e1ba6` | alters three applied V1 tables: `identity_locks.source_episode_id` / `.release_package_hash` nullable; the `ref_kind` and `asset_kind` CHECKs grown to nine kinds; three version-aware guard triggers; two write-once per-candidate columns on `reference_versions`. **Creates no table** | `test_c1_0090_populated_v1_v2_upgrade` (from 0089, with V1 lock, member and reference rows through the real path; the V1 `LockView` before and after), `test_c1_0090_v1_lock_shape_is_still_required`, `test_c1_0090_v1_kinds_are_still_five`, `test_c1_0090_the_nine_kinds_are_admitted_on_a_v3_season`, `test_c1_0090_a_mixed_workflow_membership_is_refused`, `test_c1_0090_v3_relaxes_and_requires_the_cast_lock_ref`, `test_c1_0090_candidate_binding_columns_are_immutable` |
+| `M/0091_v3_cast_queue_lanes.sql` (C-8; OR-6 A) | `691ec42` | the two `queue` CHECKs (`jobs`, `reservations`) grow from three lanes to six. **Creates no table** | `test_c1_0091_populated_v1_v2_upgrade` (from 0090, with V1 job and reservation rows), `test_c1_0091_queue_lanes` |
+| consolidated — `X/integration/persistence/test_c1_upgrade.py` | P14 | one populated 0084 database straight to 0091 | `test_c1_populated_v1_v2_upgrade_through_c1` |
+
+**Every persistence-test site C1 edited** (never a deletion, a skip or a weaker assertion):
+
+- `X/integration/persistence/test_migrations.py` — `EXPECTED_TABLES` gains the **six** new tables under `# C1
+  (0085-0089)` (`:145-151`); the ten applied-version lists, the two head asserts, the two checksum filters and B1's
+  populated-upgrade list each gain the seven numbers (their `"0091"` sites: `:235`, `:338`, `:429`, `:598`, `:781`,
+  `:985`, `:1205`, `:1401`, `:1678`, `:1852`, `:1998`, `:2230`, `:2260`, `:2445`, `:2473` at the final commit); B5's
+  upgrade case is **target-pinned at 0084** [c1] (its second `migrate` gets `target="0084"`; all `APPLIED` through 0084
+  and `PENDING` after it; the table set of 0084); seven `# --- C1 (00NN)` sections with their helpers (`:3085` onward).
+- `X/integration/persistence/test_season_owner_migration.py` (`:142`) and `X/integration/persistence/test_t045_finality_migration.py`
+  (`:107`, `:363`) — their applied-head lists.
+- `X/integration/v3/test_b_t5_planning_role.py:258-270` — the tail pin widened from five file names to twelve.
+- `X/integration/persistence/test_c1_upgrade.py` and `X/integration/persistence/test_c1_ddl_guards.py` (new, P14).
+
+**Every guard of the seven files is pinned**, and each was reverted alone on a scratch copy (the mutation section):
+for 0085–0089 the 141 generated blocks — 53 `NOT NULL`, 39 CHECK, 8 foreign-key, 6 primary-key, 26 trigger / index /
+unique-key blocks and 9 upgrade-case blocks — and for 0090 and 0091 the 15 hand-written ones.
+
+**The populated-upgrade results**, each on a populated database at the previous number, every pre-existing row
+byte-identical over the pre-existing columns and the earlier checksums unchanged: P1 `3 passed`; P2, P3, P4, P5 `2
+passed` each (the whole `tests/integration/persistence` after each package: 172 → 174 → 176 → 178 → 180 → 187 → 189
+passed); **P6 with the V1 `LockView` equal before and after 0090** (`ReferencesService.current_lock(season)`); P7 with
+the V1 job and reservation rows untouched; P14 straight from 0084 to 0091 — `migrate(dsn) == ["0085", …, "0091"]`, all
+`APPLIED`, the complete table set, the same `LockView`, the `QueueName`-named V1 jobs untouched.
+
+## The migration tail re-audit
+
+| when | check | result |
+|---|---|---|
+| Step 0 | `git ls-files microdrama \| grep -E 'migrations/[0-9]' \| sort \| tail -3` | ended `0082`, `0083`, `0084_v3_lock_approval_provenance.sql` — **nothing past 0084** (B6 owns no migration) |
+| after P7 and at the final commit | the same command | `… 0084_v3_lock_approval_provenance.sql`, `0085_v3_cast_documents_and_pick_items.sql`, `0086_v3_cast_pick_votes.sql`, `0087_v3_botnoi_voice_catalog.sql`, `0088_v3_provenance_records.sql`, `0089_v3_voice_uploads.sql`, `0090_v3_cast_lock_relaxation.sql`, `0091_v3_cast_queue_lanes.sql` — **seven added, no eighth file**; `C-3` is dropped and its number is not reused |
+| at the final commit | `git diff --name-status --no-renames C1_BASE -- migrations` | **only additions** — the seven files; 0001–0084 byte-identical (`test_c1_crossing_register.py::test_c1_applied_migrations_are_byte_identical`; each upgrade case's checksum comparison) |
+
+No C1 migration file was edited after its package commit (N1); no generated family other than `v3_cast` changed by
+a byte after P0.5 (1)'s one regenerated `v3_story` schema, which the 1 Dec ruling authorized.
+
+## The mutation checks (L27)
+
+**The discipline.** Each guard C1 adds was reverted **alone** in a **detached scratch worktree** of this repository
+(`git worktree add --detach <scratch> <the commit's tree>` — never `cp -a` plus `git init`: a fresh repository lacks
+the base object, so a pin would go red with `bad object` before any byte changed and prove nothing). The named tests
+**pass there first**; the guard is then reverted by an anchored replacement, committed, and the tests re-run — every
+named test must go red. The scratch is removed with `git worktree remove`. The `git diff` pins have **no behavioural
+red on the base** (they are green there by construction): their check is one byte appended to one file of each pinned
+path group — the pin passes first, then fails with a diff naming the mutated path.
+
+**A red must be for the right reason.** A collection error, a failed migration (a `SyntaxError`, a missing object) or
+an error at fixture setup is a **broken mutation, not a red line**. The closing sweep is where that rule earned its
+place: its first pass "caught" four trigger mutations that had merely broken their own SQL (P14's section tells it).
+The runner (`/tmp/claude-0/c1-scripts/pkg_mut2.py`) now reports those as BROKEN and prints each red's first exception
+line; every line below was read.
+
+| package | guards reverted alone | result | the table |
+|---|---|---|---|
+| P0.5 (2) | the V1 LO-1 correction reverted — the episode set locked after the member prelock | caught: the real two-episode approval fails as the tracer's own `LO-1` verdict in `IdentityLocks.create_lock` | P13's section, row 7 |
+| P1–P5 (0085–0089) | **every guard** — 141 blocks, generated (`ddl_mut_gen.py`): 53 `NOT NULL`, 39 CHECK, 8 foreign key, 6 primary key, 26 trigger / index / unique key, 9 upgrade-case | **138 caught; 3 survivors that are redundant guards, not gaps** (below) | this section |
+| P6, P7 (0090, 0091) | 15 blocks — the three C-7 guards each dropped, the binding-immutability trigger's column list, the kind guard's binding half [c4], the mixed-workflow refusal [c4], the shape guard's V3 arm, both relaxed `NOT NULL`s, both nine-kind CHECKs, the generation's floor, the 0090 upgrade, both queue CHECKs | **all 15 caught** (at the P14 commit) | this section |
+| P8 | the contract validators (each invalid example by its own rule); **the four `git diff` pins — one byte per pinned path group** (`schemas/v1/SeasonScope.schema.json`, `contracts/enums.py`, `schemas/v3/V3DecisionCommand.schema.json`, `examples/v3_cast/manifest.json`): `1 passed` → `1 failed`, naming the path | all caught | P8's section |
+| P9 | 12 — the savepoint rollback [c6], the recomputed identity (rule 4), the workflow guard on the scope (rule 3), the deterministic order (rule 6), the row/payload version and scope comparisons on read [c6], the scope in the read's own selection, the strict duplicate refusal, consecutive versions, the seal verified before a write, one scope per bundle, the typed `Conflict` for a schema-invalid stored payload — **and, from P13, rule 1: the store taking a lock of its own** | all caught | P9's section; P13's row 10 |
+| P10 | 7 — the builder's and the reader's `expected="v3"` guards, the kind vocabulary's `v1` arm, `cast_ref_key`'s colon refusal [c13] and namespace guard, the recomputed reference identity, the next-version allocation | all caught | P10's section |
+| P11 | 20 — **the lock builder's member comparison against the reference row**, each member's comparison with its document entry, the body's members being exactly the document's, a member of another season / of another workflow, the season-wide version and the derived lock id, one lock row per approval, `asset_kind = ref_kind`, the three comparisons re-run on read, the current-lock selection and its `v3` guard, A4's rule, the version-tagged reader's `v3` arm, `insert_cast_lock`'s `v3` guard, **and the three V1 lookups' checks** | all caught | P11's section |
+| P12 | 7 — a record's field renamed off its column, the `candidate_id` forms validator [c3], the pick item's class tie and target pair, two constants drifted from their CHECKs, the forecast's blocked-price rule [c10] | all caught | P12's section |
+| P13 | 10 — **all seven tracer rows or none** [c8] (a row left unranked; the LO-5 correction undone; a C table added to `L27_GUARDED_TABLES`), the documented sequence's three ways [c9], **the P0.5 correction reverted**, and the lock builder, the reference builder and the store each taking a lock of its own | all caught | P13's section |
+| P14 | 20 — one per CD row and the standing rule, the consolidated upgrade, and **six byte-appends for the three source pins' path groups** (`references/anchors.py`, `pipeline/runner.py`, `references/service.py`, `qa/comparison.py`, `references/identity_lock.py`, `core/workflow.py`) plus one on `migrations/0002` | all caught (at the commit) | P14's section |
+
+**L27's own "at least" list:** each of the three C-7 triggers dropped one at a time (below); the cast-binding
+immutability trigger's column list (below); the store's rule 4 (P9); the lock builder's member comparison (P11); each
+builder's `expected="v3"` guard (P10, P11); one byte of each pinned path group (P8's four; P14's seven).
+
+### The per-guard sweep of 0090 and 0091 (15 blocks, all caught)
+
+`p14-mut-pass3.out`, the scratch at the P14 commit `877457f`; the baseline there first (`8 passed in 26.08s`).
+
+| guard reverted (alone) | the case that went red | its line |
+|---|---|---|
+| **C-7 guard 1** — `reference_versions_v1_kind_guard` is not created | `test_c1_0090_v1_kinds_are_still_five` | `DID NOT RAISE Error` |
+| **C-7 guard 2** — `identity_locks_v1_shape_guard` is not created | `test_c1_0090_v1_lock_shape_is_still_required` | `DID NOT RAISE Error` |
+| **C-7 guard 3** — `identity_lock_assets_v1_kind_guard` is not created | `test_c1_0090_v1_kinds_are_still_five` | the refused `PROP` member was accepted, and the next attempt met `identity_lock_assets_pkey` |
+| the **cast-binding immutability trigger's column list** — the parent column left mutable | `test_c1_0090_candidate_binding_columns_are_immutable` | `DID NOT RAISE Error` |
+| the kind guard's binding half — a `v1` reference may carry a cast binding [c4] | the same case | `DID NOT RAISE Error` |
+| the mixed-workflow membership refusal [c4] | `test_c1_0090_a_mixed_workflow_membership_is_refused` | `a v1 season's lock member carries one of the five V1 kinds` |
+| the shape guard's V3 arm never runs — a `v3` lock needs no `cast_lock` object | `test_c1_0090_v3_relaxes_and_requires_the_cast_lock_ref` | the lock without its `cast_lock` was accepted; the next met `identity_locks_season_id_version_key` |
+| `source_episode_id` stays `NOT NULL` | `test_c1_0090_v1_lock_shape_is_still_required`, `::test_c1_0090_v3_relaxes_and_requires_the_cast_lock_ref` | `('source_episode_id', 'NO') == ('source_episode_id', 'YES')`; `NotNullViolation` |
+| `release_package_hash` stays `NOT NULL` | the same two | the catalog line; `NotNullViolation: … "release_package_hash"` |
+| `ref_kind`'s CHECK re-added with the five V1 kinds only | `test_c1_0090_the_nine_kinds_are_admitted_on_a_v3_season` | `CheckViolation: … "reference_versions_ref_kind_check"` |
+| `asset_kind`'s CHECK re-added with the five V1 kinds only | the same case | `CheckViolation: … "identity_lock_assets_asset_kind_check"` |
+| the invalidation generation has no floor | `test_c1_0090_candidate_binding_columns_are_immutable` | `DID NOT RAISE Error` |
+| the 0090 upgrade rewrites a pre-existing episode row | `test_c1_0090_populated_v1_v2_upgrade` | `episodes changed across the 0090 upgrade` |
+| 0091: the `jobs` queue CHECK is not re-added | `test_c1_0091_queue_lanes` | `TypeError: 'NoneType' object is not subscriptable` — the definition read is `None` |
+| 0091: the `reservations` queue CHECK is not re-added | the same case | the same |
+
+### The per-guard sweep of 0085–0089 (141 blocks: 138 caught, 3 redundant survivors)
+
+`p14-mut-pass2.out`, the scratch at `86a0b10` (the P14 commit but for the guards file's docstring); the baseline there
+first. Each block targets the case that owns the guard:
+
+| guards | blocks | the case that owns them | result |
+|---|---|---|---|
+| every `NOT NULL` column written in the DDL | 53 | `test_c1_ddl_guards.py::test_every_not_null_column_is_pinned` | **50 caught** (`DID NOT RAISE NotNullViolation`, or the catalog line naming the column); **3 survived — redundant**: `v3_cast_documents.contract_type`, `.record_id` and `.version` are the primary key's columns, so with the explicit `NOT NULL` removed the key still refuses the NULL and the catalog still prints `NO` |
+| every CHECK — column-level and table-level, named or not | 39 | `::test_every_check_definition_is_pinned` | **39 caught** (the printed definition is missing or moved) |
+| every foreign key | 8 | `::test_every_foreign_key_is_pinned` | **8 caught** (`('cast_pick_items', (('season_id', 'seasons'),))` — the missing pair) |
+| each primary key — `PRIMARY KEY` swapped for `UNIQUE`, so only its PK-ness changes | 6 | `::test_the_primary_key_is_pinned` | **6 caught** (`('cast_pick_votes', ())` — no primary key in the catalog) |
+| unique keys: the one-current index, four table `UNIQUE`s, `idempotency_key UNIQUE` | 6 | the file's DDL case | **6 caught** (`DID NOT RAISE UniqueViolation`) |
+| triggers: identity-immutable (and its column list), three append-only, two no-delete, binding-immutable (and its column list) | 10 | the file's DDL case | **10 caught** (`DID NOT RAISE Error`; the two binding-immutable ones reach `ForeignKeyViolation` — `season_id` became mutable and only its FK stops the row) |
+| the DO loop's two guards per table — no-truncate and the integer-numbers guard | 10 | the file's DDL case(s) | **10 caught** (`DID NOT RAISE Error` / `CheckViolation`, or the pinned trigger set) |
+| the upgrade case — a pre-existing episode row rewritten; a **later C1 table created early** | 9 | the file's populated-upgrade case | **9 caught** (`episodes changed across the 00NN upgrade`; `assert not (frozenset({'…later tables…'}) & {…})`) |
+
+**What the first pass found, and what it changed.** The same 141 guards against the cases as they stood
+(`p14-mut-pass1.out`): **61 survived** — 45 `NOT NULL` columns, `cast_pick_items.season_id`'s foreign key, two primary
+keys (the other three had broken later migrations instead), eight CHECK predicates, and five "an extra table the target
+does not own" mutations of the upgrade cases (an assertion the brief never asked for: it requires the tables created
+through the number present and the later C1 tables absent, which the two upgrade mutations above are). The survivors
+named what no case asserted; `X/integration/persistence/test_c1_ddl_guards.py` (P14) closes each one, and this table is
+the proof. The extra-table mutation was replaced, not the upgrade cases.
+
+## The end-of-build sweep and the clean-checkout regeneration
+
+**On the final commit `877457f`** (tree `017e9db`; the working tree clean), in the brief's order — `tests/unit` split by
+directory, `tests/integration/pipeline`, `tests/integration/v3`, `tests/integration/persistence`, `tests/contract`, and
+the rest of `tests/integration` (`validation`, `llm_gateway`, `scaffold`, `script_maker`) because the chain's verify
+runs the complete `tests/integration`. One bounded batch at a time under `systemd-run -p CPUQuota=45%` with the
+offline env, each batch its own log and a one-line summary (`/tmp/claude-0/c1-sweep/logs/SUMMARY.txt`); the batches
+were cut from B6's junit costs (`sweep_plan.py`), each under 400 s estimated, and run at most ~40 minutes per
+background command. A parametrized node id with spaces is quoted by the planner and split with `shlex`, so it stays one
+pytest argument (B6's runner split it).
+
+| chain — spec file under `/tmp/claude-0/c1-sweep/` | batches | passed | batch time | when (UTC) | result |
+|---|---|---|---|---|---|
+| `spec/spec-v3-1.txt` | 7 | 617 | 30 min | 23:15–23:45Z (2 Dec) | all green |
+| `spec/spec-v3-2.txt` | 6 | 314 | 29 min | 01:37–02:06Z | all green |
+| `spec/spec-v3-3.txt` | 8 | 124 | 28 min | 02:07–02:35Z | all green |
+| `spec/spec-v3-4.txt` | 7 | 606 | 31 min | 02:35–03:05Z | all green |
+| `spec/spec-v3-5.txt` + `spec/spec-pipeline-1.txt` | 3 + 3 | 69 + 53 | 5 + 13 min | 03:06–03:24Z | all green |
+| `spec/spec-unit-1.txt` | 7 | 1806 | 36 min | 03:24–04:00Z | all green |
+| `spec/spec-unit-2.txt` | 6 | 1717 | 29 min | 04:01–04:30Z | all green |
+| `spec/spec-validation-1.txt` | 4 | 70 | 19 min | 04:31–04:51Z | all green |
+| `spec2/spec-persistence-1.txt` (re-planned: the guards file and the consolidated upgrade in it) | 1 | 214 | 5 min | 04:51–04:56Z | all green |
+| `spec/spec-contract-1.txt` | 2 | 422 + 145 | 6 min | 04:56–05:03Z | all green |
+| `spec/spec-gateway-1.txt`, `spec/spec-scaffold-1.txt`, `spec/spec-script-1.txt` | 1 + 1 + 1 | 88 + 3 + 8 | 2 min | 05:03–05:04Z | all green |
+| `spec2/spec-register-1.txt` (the crossing register — see note 2) | 1 | 15 | 1 min | 05:05–05:06Z | green on its re-run (note 4) |
+
+**In all: 59 batch runs, 58 green — 6,271 passed, 0 failed, 0 errors — in 3.9 h of batch time** (the fifty-ninth
+is note 4's `rc=4`, which ran no test). By suite: `tests/unit` 3,523; `tests/integration/v3` 1,745 (1,730 in
+the five planned chains + the register's 15); `tests/integration/pipeline` 53; `tests/integration/persistence` 214;
+`tests/contract` 567; `tests/integration/validation` 70, `llm_gateway` 88, `scaffold` 3, `script_maker` 8. Not one
+batch went red, so nothing was re-run as a suspected load flake.
+
+**Four things about that table, said plainly:**
+
+1. **Chain `v3-1` ran on the P13 tree** (23:15–23:45Z, before P14's three test files existed). Every file in it is
+   byte-identical at the final commit — P14 added three files and changed none — so it is the final tree for those
+   files. It was put first and ordered lock-sensitive-file-first on purpose: ranking the seven C-tail tables put every
+   explicit lock on them under enforce mode for the first time, and the first 617 passes answered that question before
+   anything else ran. The other four v3 chains ran on `877457f`.
+2. **The plan was cut before P14's three files existed**, so the v3 and persistence chains hold the suites as they
+   stood at P13. The three ran in their own batches on the final commit: `register` (the crossing register) and
+   `persistence1-1` of `spec2/` (the persistence lane re-planned with the guards file and the consolidated upgrade in it).
+3. **`v3-1` was the only chain on an earlier tree; nothing was run twice** except the three P14 files, which each
+   ran in P14's own targeted runs before its commit (`16 passed`, then `40 passed` with the guards file) and once
+   more in the sweep.
+4. **The `register` batch's first run was `rc=4 — no tests ran in 0.00s`, and that was a slip in my own batch file,
+   not a test result.** The sweep runner takes `<name>|<targets>`; I wrote the other runner's
+   `<label>|<timeout>|<targets>` form, so pytest was handed `560|tests/…` as a path and found no file. The line
+   was corrected and the batch run on its own: `sw-register rc=0 seconds=67 :: 15 passed in 62.07s`. It is counted
+   once, as that run.
+
+**The gates, from their own output lines** (never `$?` after a pipe):
+
+| gate | its line at `877457f` |
+|---|---|
+| `make lint` | `ruff check src tests tools` → `All checks passed!`; `ruff format --check src tests tools` → `844 files already formatted` |
+| `make contracts-check` | `contracts 2.19.0: 153 schemas, 125 valid and 207 invalid examples; OK` — the note's §5.7 expects 153 / 125 / 197 or more; the base's own line was `146 / 118 / 190` |
+
+**The clean-checkout regeneration (C-T1 h — the report's half; the test's half is
+`test_generated_contracts.py::test_c1_clean_checkout_regeneration_is_byte_identical`):**
+
+```
+mkdir -p /tmp/claude-0/c1-basetemp/c1-regen
+git -C /root/AIVORA/drama-box/.scratch/c1-records archive HEAD microdrama | tar -x -C /tmp/claude-0/c1-basetemp/c1-regen
+make -C /tmp/claude-0/c1-basetemp/c1-regen/microdrama contracts \
+  PY=/root/AIVORA/drama-box/.scratch/c1-records/microdrama/.venv/bin/python
+```
+
+```
+contracts 2.19.0: 153 schemas, 125 valid and 207 invalid examples; OK
+```
+
+```
+diff -r /tmp/claude-0/c1-basetemp/c1-regen/microdrama/contracts \
+  /root/AIVORA/drama-box/.scratch/c1-records/microdrama/contracts
+```
+
+— **no output** (logs: `/tmp/claude-0/c1-logs/gate-contracts-check.log`, `gate-regen.log`, `gate-regen-diff.log` — 0
+lines). `HEAD` is `877457f`, Git is pointed at the repository root (the bare `git archive HEAD microdrama` fails from
+`microdrama/`), and the compare covers the complete `contracts/` tree.
+
+**Not run by this build** — the chain's verify runs them, as the brief says: `make check` as one command, V1
+`make pilot`, `make v3-pilot`. Every offline `make check` target's content ran above as the sweep.
+
+## Deviations, findings and pending-ruling items
+
+### Deviations from the brief (each recorded; none weakens a test)
+
+1. **OR-4 is built as ruled (B), not as the brief's open default** — 0086 carries `vote_seq bigint NOT NULL`,
+   `CHECK (vote_seq >= 1)` and `UNIQUE (pick_id, vote_seq)` (`DECISIONS.md`, 29 Nov; note §14 "Opus rulings"). The
+   brief's own text anticipated this: "if it is ruled (B) at Step 0, the file also carries …".
+2. **P0.5 is two commits, not one** — (1) `71cc7e3`, the B6 carry-over and `prop_states`; (2) `7d007c0`, the V1
+   LO-1 correction, which the brief names as "the one other way, only by a recorded ruling": `DECISIONS.md` says C1
+   carries it itself. `C1_SOURCE_BASE` is commit (2).
+3. **P8 — `IdentityLockView`'s runtime alias** lives in `S/cast_v3/locks.py` (P11), not in the contract module:
+   `S/contracts/` never imports `S/references/` (the contracts are the leaf every layer reads), so `v3_cast.py`
+   carries a `TYPE_CHECKING` alias only. The name is the note's.
+4. **P11 — the comparison guard's placement**: inside `_intent`, between the existence read and the missing-lock
+   `NotFound`, with a function-local import — so that both hunks start on their base side inside fact 28's
+   `:610-616`, and the missing-lock branch stays byte-identical. And one of the brief's cases is two cases
+   (`test_a_member_that_disagrees_with_its_reference_row_is_refused` — each of `ref_kind`, `version`, `asset_id`,
+   `content_sha256` — and `test_a_member_of_another_season_and_of_another_workflow_is_refused`).
+5. **P13 — one tests-only edit to P9's file** rides in P13's commit: the store's no-lock case had the same dead
+   `cast_v3` caller filter P13 found in its own test. The tracer names a caller by its short module name.
+6. **P14 — three files, not two.** The brief names the register and the consolidated upgrade. The closing per-guard
+   mutation sweep (L27, run for the first time at the close of this build) then reverted every guard of 0085–0091
+   alone on a scratch copy and found guards no case asserted: **45 of the new tables' 53 `NOT NULL` columns survived
+   their removal** (eight had a refusal case), as did `cast_pick_items.season_id`'s foreign key, each table's primary
+   key *as a primary key* (uniqueness alone was pinned), and eight CHECK predicates — while every unique key, trigger
+   and index went red. `X/integration/persistence/test_c1_ddl_guards.py` (24 cases) closes that from lists read from
+   the DDL: the catalog's `NOT NULL` set, primary key, foreign keys and every CHECK definition of each table equal
+   the DDL's, and the server refuses a NULL in each column (23502), a missing parent (23503) and a duplicate key
+   (23505).
+
+7. **P14's red lines are mutations, not a red run.** P14 adds tests only, so there is no implementation to precede;
+   on a pristine copy of `8e76a3b` its cases pass by construction. Each pin's red line is its mutation.
+8. **More cases than the brief lists, never fewer** — P9 (+ the stale seal refused before any write, the
+   schema-invalid stored payload as a typed `Conflict`, a database error inside the bundle rolling back to the
+   savepoint, an unregistered model); P12 (+ the pick item's model refusing what the DDL refuses); P2 (+ a
+   frozen-clock case: two votes at one instant, the later `vote_seq` the greater); P0.5 (2) (+ the episode set
+   locked in id order before the member prelock).
+9. **Not a deviation, said for completeness — the V1 `LockView`'s `identity_lock.py` anchors moved** by ten lines
+   after `:114` (P0.5 (2)) and **the tracer's anchors below `:76` moved by twelve** (P13); both are recorded in the
+   note's build log.
+
+### Findings — what later packages should know
+
+1. **The tracer names a statement's caller by its SHORT module name** (`_caller_path`, `X/lock_tracer.py:377-392`:
+   `locks.insert_cast_lock <- …`, `store.CastV3Store._save_one <- …`, `identity_lock.IdentityLocks.create_lock <- …`).
+   A test filter on a package name (`"cast_v3" in event.caller`) can never match. Two C1 tests carried that dead
+   assertion (corrected, P13); C2–C9's tracer tests should filter on the helper's qualname.
+2. **A mutation that breaks its own SQL is not a red line.** The closing sweep first "caught" four trigger mutations
+   with a `SyntaxError` — the replacement had left a dangling `FOR EACH ROW` line, so the migration failed and the
+   case errored at setup. The runner now reports an error at fixture setup as BROKEN and prints each red's first
+   exception line, so a red for the wrong reason is seen rather than counted (the report's mutation tables quote
+   them).
+3. **The new tables' structural guards were unpinned until P14** — 45 `NOT NULL` columns, one foreign key, the
+   primary-key-ness of each table and eight CHECK predicates (deviation 6). The DDL cases follow the brief's lists,
+   and those lists name one refusal per kind of guard, not one per guard. A later package's migration should either
+   assert each guard's refusal or carry the same catalog pin in its own package — and a per-guard mutation sweep at
+   the close is what finds the gap (`/tmp/claude-0/c1-scripts/ddl_mut_gen.py` writes the blocks for a `CREATE TABLE`
+   migration).
+
+4. **The P7 queue-lanes case reads the CHECK's definition with `fetchone()[0]`**, so a missing CHECK surfaces there as
+   `TypeError: 'NoneType' object is not subscriptable` rather than an assertion. It is still the missing guard's
+   red (the register's CD1 case asserts the lane list itself); left as it is.
+5. **`migrate(dsn, target=…)` and the full-head assertions**: only the fresh-head tests and P14's consolidated case
+   carry the full-head assertions (N7). A later package that adds 0092 extends every applied-head site by one number
+   and P14's `C1_FILES` expectation stays the seven.
+
+### Pending-ruling items
+
+| item | state |
+|---|---|
+| OR-1 … OR-6 | **none open** — all six ruled 29 Nov (`DECISIONS.md` `:821`; note §14); built as ruled |
+| the V1 LO-1 prerequisite [c8] | **ruled and built** — P0.5 commit (2) (`7d007c0`); the real two-episode approval is clean under the ranked tail (P13) |
+| a package stopped under NEEDS RULING | **none** — every package landed; nothing was waived |
+| the two post-pilot cards of `phase-c-v05-REPORT.md` cross-phase #7 (the live Botnoi refresh and CD6's global-maintenance exception, OC-C4; the ARISA-side recovery-admission protocol, OC-C2) | **they do not exist in Mission Control.** `mission_control.tasks`, read 2 Dec 2026 23:25Z (a read-only query): the newest `drama-box` task is #573 of 29 Nov; no task names Botnoi, the CD6 exception or the recovery-admission protocol. The brief makes them "the orchestrator's at accept"; this build filed nothing (the 30 Nov rule) |
+| the production worker's story lane (`production.py:564`, B6's fifth finding — "phase G; it stays an MC card", `DECISIONS.md` 1 Dec) | **no card exists** either (the same read). Not in C1; `api/worker.py` and `test_each_app_serves_every_b6_route[production]` untouched. Recorded here and in B6's `FIX1_FINAL.md` |
+| card #571 (a prop's states and holders per scene) | `deferred` in Mission Control (archived 30 Nov). **Built by P0.5 commit (1)**; the card's status was not changed by this build |
+| whether a cast **writer** role is needed (which tables it may open) | **C4's row** — C1 adds nothing to the planning role's scan (`S/story_v3/` only) and creates no role (fact 23) |
+| `LOCK-ORDER.md` | never edited; three proposals in the lock-audit section |
+
+## The brief's facts and how each was handled
+
+The brief's twenty-nine "facts at the base that shape C1", each with its handling as built:
+
+| # | the fact | the handling |
+|---|---|---|
+| 1 | B6 lands after the brief; its P0.5 may move the CD7 anchors | Step 0's scripted line check at `f61ed42`: every `file:line` anchor of the brief's tables held; three symbol anchors had moved (`resolve_approved_story_lock :690`, `register_casting_stub :1367`, `approve_setup :1105`) — fixed in the note. The register test asserts through symbols |
+| 2 | the tail should end at 0084 | confirmed at Step 0 and at the final commit: seven added, no eighth file |
+| 3 | every applied-head site gains C1's numbers; B5's upgrade case is target-pinned | fifteen sites in `test_migrations.py` + the two other persistence files + the role pin; B5's second `migrate` gets `target="0084"` and its assertions name the later files `PENDING` and the later tables absent; B1's case and every other site keep their bare `migrate(dsn)` |
+| 4 | the planning-role pin names the last files | widened from five names to twelve (`test_b_t5_planning_role.py:258-270`); the role's grants are catalog-wide, `FORBIDDEN` unchanged |
+| 5 | `EXPECTED_TABLES` gains six tables | under `# C1 (0085-0089)` (`test_migrations.py:145-151`); the catalog test needed no edit |
+| 6 | B1's and B5's cases compare `SELECT *` of every pre-existing table | they seed no `reference_versions` row and stayed green; C1's own cases seed V1 lock and reference rows **through the real path** and compare over the pre-existing columns, the two new columns NULL on every pre-existing row |
+| 7 | the real V1 lock path is the references lane's `World` | P6's and P14's upgrade cases use it over a `Database` on the DSN — the import idiom worked under `tests/integration/persistence/`, no direct SQL was needed |
+| 8 | `TrackService.create_extension` answers `NotAvailable` | the extension scope row is inserted by direct SQL (B7's flow is not built), in `X/integration/v3/c1_support.py` and the tests' own helpers; said in the docstrings |
+| 9 | the contract-count pins | `len(CORE_PAYLOADS) == 94` → `101`; the set equality subtracts `V3_CAST_VALID_BUILDERS`; `test_version_file` and B1's five tests unedited; `make contracts-check`: **153 / 125 / 207** |
+| 10 | B1's exact-surface pin forbids any change under `schemas/v3` and `examples/v3` | C1 grew no enum and bumped no version (OR-2 A, OR-3 A): `RevisionTargetKind` without `pick`, `QueueName` three |
+| 11 | `QueueName` is embedded in two published V1 schemas | only the two SQL `queue` CHECKs grew (0091); `QueueName` at three members and `_OWNED_CATEGORIES` at three keys are pinned as C3's flip (P7's case; CD1) |
+| 12 | `tests/contract` was in none of B5's re-run lists | every contract-touching package re-ran the WHOLE of it: P8, P12 and P14 (567 passed at the end) |
+| 13 | the tracer ranked none of the seven C-tail tables | P13 registered all seven; the one known inversion was corrected by P0.5 commit (2) before P1 |
+| 14 | `v3_cast_documents` has no row in LOCK-ORDER | not added to `L27_GUARDED_TABLES`; the store's discipline is proved by test; the §3 row is proposed |
+| 15 | K4 is fixed; LOCK-ORDER §5 still prints it open | no K4 entry; the erratum is proposed |
+| 16 | B5's absence pins on `cast_v3.*` and `CAST_LOCK`'s handlerless pin | green unedited — C1 registers no job type and no handler (P13's re-run of `test_v3_story_lock_decisions.py`; the sweep) |
+| 17 | three generated-contract tests constrain the models | every model is a `ContractModel`; no builder iterates an unordered set or dict into a payload; each invalid case is structural (P8) |
+| 18 | the integer guard covers jsonb | every example and row record carries integers and strings only; the Botnoi `price` cell is the string `"1.0"` (P3, P8) |
+| 19 | `UNIQUE NULLS NOT DISTINCT` is used here for the first time | P3's case proves it with two NULL-speaker rows |
+| 20 | the V1 lane is the oracle that V1 did not move | the whole `tests/unit/references/` after P6 (70 passed) and after P13 (73 passed), P11's listed files after the three lookup edits; `tests/integration/pipeline` after P6, P7 and P13 (53 each); V1 `make pilot` is the chain's verify, not this build's |
+| 21 | a 300 s per-test timeout | each migration's DDL case is its own test; the sweep's batches are cut under 400 s |
+| 22 | one scope per database, one scope per writing case | throughout: read-only cases share a module fixture's scope, a writing case owns its own |
+| 23 | the planning role's scan and the core-boundary scan | C1 adds nothing under `S/story_v3/` or `S/core/` and widens neither scan |
+| 24 | the C1 diff under `S/` is exactly the listed files | pinned against `C1_SOURCE_BASE` — five modified, seven added, nothing deleted (`test_c1_the_source_diff_is_exactly_the_listed_files`) |
+| 25 | the generated-contracts tests read `git` at `MODULE_ROOT` | the pins compare committed state; each mutation check ran in a detached scratch worktree that holds the baseline objects — P8's four path groups, P14's seven |
+| 26 | `make contracts` needs an interpreter | the clean-checkout regeneration passed the worktree's venv: `make … contracts PY=<worktree>/microdrama/.venv/bin/python` |
+| 27 | the anchors were checked by a script | the same job at this base: Step 0's scripted line check (420 anchored lines printed); the twelve-line shift P13 caused is recorded |
+| 28 | [c4] three V1 lookups follow a bare lock ID | each gained one `require_workflow(…, expected="v1")` on the lock's season (P11; five hunks, all inside fact 28's ranges); tested with V1 and V3 lock IDs on all three; a mixed-workflow membership is refused by 0090's member guard (P6) |
+| 29 | [c8] a V1 LO-1 inversion is known in the base | found on the base at Step 0, verbatim; the recorded ruling made it P0.5 commit (2) (`7d007c0` = `C1_SOURCE_BASE`); the real two-episode approval is clean under the ranked tail (P13), and reverting the correction alone on a scratch copy fails it as the tracer's own `LO-1` verdict |
+
+## The §2.1 mapping and the §2.2 crossing register as built — an index
+
+**The constants** (all in `S/contracts/v3_cast.py` unless named): `CAST_V3_NS` `:119`, `CAST_V3_SLUGS` `:122`,
+`v3_cast_record_id` `:125`, `CastPickKind` `:144`, `CAST_PICK_KINDS` `:163` (twelve), `CastPickSelectionMode` `:166`,
+`CAST_PICK_SELECTION_MODES` `:175`, `CAST_PICK_SELECTION_MODE` `:179`, `CastRefKindV3` `:195` (nine, `STYLE` included),
+`CastPickRefRule` `:216`, `CAST_PICK_REF_MAPPING` `:250`, `CAST_TARGET_REF_KINDS` `:274` (eight), `cast_ref_key` `:291`,
+`CastCandidateKind` `:330`, `CAST_CANDIDATE_KINDS` `:339`, `cast_reference_id` `:342`, `cast_lock_id` `:355`.
+**The mapping's proof:** `X/contract/contracts/test_v3_cast_contracts.py::test_the_mapping_matches_the_spec_table_row_by_row`
+— all twelve rows against an independent expected table written in the test, each with one exact rendered key [c13]
+(P8's section has the table).
+
+**The register** — one case per row in `X/integration/v3/test_c1_crossing_register.py` (P14's section has each case's
+assertions); "as it stands" names who owns the vocabulary today and who changes it next:
+
+| row | the enforced vocabulary, as it stands | owner today → the package that changes it | the pin |
+|---|---|---|---|
+| CD1 | two `queue` CHECKs at six lanes; `QueueName` three; `_OWNED_CATEGORIES` three | the CHECKs: C1 (0091); the enum and the policy: A1 → **C3** | `test_cd1_the_queue_lanes` |
+| CD2 | C-7's three version-aware guards, enabled; the nine-kind CHECKs; the V1 `IdentityLock`; the V3 lock contracts; the workflow-aware readers | C1 (0090, P8, P10, P11) | `test_cd2_the_relaxation_and_the_typed_contracts` |
+| CD3 | `RevisionTargetKind` — eleven values, no `pick` | A/B's contract module → **C9** (OR-2 A) | `test_cd3_the_revision_target_kind_has_no_pick` |
+| CD4 | `DeferReason`, the `jobs.defer_reason` CHECK and the `track_waits` view — eight reasons | A1 (0027; ruling OQ-3) → **C3** (OR-2 A) | `test_cd4_the_defer_reason_has_no_provider_lock_busy` |
+| CD5 | `CharacterProfileFields.visual_lock` is text; no `sheet_views` | B1's contract → the B owner (C2's fallback builds either way) | `test_cd5_the_visual_lock_is_still_text` |
+| CD6 | 0031's two work-scope CHECKs; no `cast_v3.*` job type | A1 (N1R-6) → **C4** registers the types; the live `botnoi_refresh` is post-pilot (OC-C4) | `test_cd6_no_cast_job_type_exists_at_c1` |
+| CD7 | the STORY LOCK Approve callback enqueues `cast_v3.enter_casting` — one job, on `production`, fenced at the post-Approve revision, after the bindings write | **B5** (`a0c8934`, OR-1 A) → **C4** registers the type and builds the handler | `test_cd7_the_callback_as_shipped`, `test_cd7_unregistered_the_approve_enqueues_nothing` |
+| CD8 | three plain CHECKs — `pick_kind`, the `selection_mode`↔`pick_kind` tie, `candidate_kind` — twelve kinds, two candidate kinds, no helper literal | C1 (0085, 0086) → **F** (FD1) extends them with `THUMBNAIL` and `ASSET` | `test_cd8_the_three_extension_points_are_plain_checks` |
+| CD9 | A4's amendment apply names no adoption helper; the public V1 wrapper keeps its shape | A4 → **C9** builds the helper (OC-C3, OC-8) | `test_cd9_the_amendment_seam_names_no_adoption_helper` |
+| CD10 | an unknown price is refused before the ledger | A/A2's budget policy → **C3** adds the provisional-price exception (the pilot season's initial batch only) | `test_cd10_an_unpriced_reservation_is_refused_before_the_ledger` |
+| the standing rule | the four document slugs are one vocabulary — DDL, derivations, the store's registry | C1 | `test_the_ddl_slugs_equal_the_store_registry` |
+
+## Fix round 1 (4 Dec 2026) — the review's seven BLOCKING findings
+
+**Scope — exactly the seven `[BLOCKING][prod]` findings of `chains/c1/REVIEW.md` (NO-GO on `d68a61f`), one round.** Three
+commits on `feat/c1-records` over the reviewed head: `308eaaa` (findings 1–3), `0c810ca` (finding 4), `59c60c7` (findings
+5–7). **HEAD `59c60c7`, the tree clean; not pushed, not merged.** One test per finding, each in the suite the build
+already used; no refactor and nothing else fixed.
+
+| # | finding (`chains/c1/REVIEW.md`) | what changed | its test | red on `d68a61f`, by |
+|---|---|---|---|---|
+| 1 | `store.py:271` — an exact-version lookup also matched the current row | `CastV3Store.read`: an exact `version` selects `version = %s` ALONE; a missing revision answers `None` (B1's store already did it this way — two clauses) | `X/integration/v3/test_cast_v3_locks.py::test_a_lock_body_naming_a_revision_that_does_not_stand_is_refused` | the lookup answered the current `CastLockV3` and the lock row was written |
+| 2 | `locks.py:337` — `read_cast_lock` validated the body before the workflow | `_view_of` (behind `read_cast_lock` and `current_cast_lock`) runs `require_workflow(expected="v3")` before it reads the body | `…test_cast_v3_locks.py::test_a_v1_lock_read_by_id_is_a_workflow_mismatch` | a valid V1 lock raised `Conflict: a stored V3 identity lock body is schema-invalid` |
+| 3 | `store.py:109` — the scope resolver required a track row before the season's workflow | `resolve_cast_scope`: an initial scope's season `workflow_version` is read first; the `season_tracks` row is asked for only after it (a `v1` season → `WorkflowMismatch` with or without a track row; a `v3` season without one, and a missing season, stay `NotFound`) | `X/integration/v3/test_cast_v3_store.py::test_a_v1_season_without_a_track_row_is_a_workflow_mismatch` | `NotFound: planning scope not found` |
+| 4 | `demand_list.py:524` — a prop held by a promoted extras role kept the old role's id | B5's `S/story_v3/demand_list.py`: `_prop_state_usage` resolves a promoted role's holder through the alias map the derivation already builds, and `check_demand_list` reads a prop's holder through `aliases` too | `X/integration/v3/test_v3_demand_list.py::test_a_prop_held_by_a_promoted_role_names_the_promoted_character_as_its_holder` | the holder was the role's id — the id of no demand in the list |
+| 5 | `v3_cast.py:893` — the duplicate-reference validator omitted voices | `CastLockV3._structure`: the `reference_version_id` rule runs over `picks`, `derived` AND `voices` | `X/contract/contracts/test_v3_cast_contracts.py::test_a_reference_version_is_named_once_however_it_contributes` | a voice tuple's reference named by a pick, a derived member or a second voice tuple sealed |
+| 6 | `v3_cast.py:814` — an audition with no casting sheet was accepted (P8 refuses it) | `VoiceCastingV3._audition_and_shortlist`: an audition requires its `casting_sheet` | `…test_v3_cast_contracts.py::test_an_audition_with_no_casting_sheet_is_refused` | `DID NOT RAISE ValidationError` |
+| 7 | `v3_cast.py:807` — an `other:` audition bypassed the reason under `REFERENCE_VERSION` | the same validator: "other" and "catalogue" are read from the tagged voice identity (PC5-3), never from `candidate_kind` | `…test_v3_cast_contracts.py::test_an_other_audition_carries_its_reason_whatever_its_candidate_kind` | `DID NOT RAISE ValidationError` |
+
+**The red lines.** Each of the seven tests is red on a pristine `git archive d68a61f` export with the final test files
+copied in (`microdrama.__file__` proved to be the export's) — seven failed, each for its finding's own reason (the
+table's last column; log `/tmp/claude-0/c1f1-basetemp/red-final.log`). **And each fix reverted ALONE** on a scratch copy
+of the fixed tree turns its own test red while the siblings' tests stay green (findings 5–7 share two validators; under
+each single revert the other two's tests pass) — `ALL OK` from `/tmp/claude-0/c1f1-basetemp/mutate.py`.
+
+**Two assertions that pinned the old behaviour are flipped, and nothing else in an existing test moved:**
+`test_a_sheet_or_an_upload_never_stands_before_an_audition` asserted that an audition WITHOUT a casting sheet seals
+(it is now refused — P8), and `test_the_lock_document_validates_structure_only` asserted that a voice tuple's reference
+named by a pick is not refused (it now is — finding 5; a pick naming a voice reference that no voice tuple carries is
+still C9's rule on the typed pick rows). `test_an_audition_is_an_other_one_with_a_reason_…` now carries a casting sheet
+in its sealed cases, as finding 6 requires.
+
+**Three invalid examples join the published `v3_cast` family** (`CastLockV3__voice_reference_named_twice`,
+`VoiceCastingV3__audition_without_a_casting_sheet`, `VoiceCastingV3__other_audition_without_a_reason_under_a_reference_candidate`),
+and `VoiceCastingV3__other_audition_without_a_reason` gains its casting sheet, so each is refused by the rule it names
+alone: `make contracts` **153 / 125 / 207 → 153 / 125 / 210**. No schema, no version and no V1/V2 or `v3`/`v3_story`
+byte moves (`make contracts-check`: `contracts 2.19.0: 153 schemas, 125 valid and 210 invalid examples; OK`).
+
+**One pin was widened, by necessity.** `S/story_v3/demand_list.py` was last touched by P0.5 commit (1), so it is outside
+C1's listed source diff; finding 4 names it. `C1_SOURCE_DIFF["M"]` (`X/integration/v3/test_c1_crossing_register.py`)
+now carries that one path with a comment naming the finding — the test still holds: against `C1_SOURCE_BASE` the diff
+under `src/` is exactly seven added and six modified paths.
+
+**The full suite, once, on `59c60c7`** (tree clean; every offline `make check` target's content, cut by the C1 build's
+own `sweep_plan.py` from its junit costs and run in four lanes side by side, each batch its own `--scope` unit under
+`systemd-run -p CPUQuota=45%`, logs and junit under `/tmp/claude-0/c1f1-sweep/`):
+
+| suite | passed | failed | errors | skipped | modules |
+|---|---|---|---|---|---|
+| `tests/unit` | 3,523 | 0 | 0 | 0 | 267 |
+| `tests/contract` | 573 | 0 | 0 | 0 | 41 |
+| `tests/integration` (all seven directories) | 2,185 | 0 | 0 | 0 | 133 |
+| **in all** | **6,281** | **0** | **0** | **0** | **441 of 441** |
+
+55 batch runs, 55 green (`rc=0`), 03:34:13Z–04:40:53Z (1 h 07 min wall, 248.7 min of test time). Read back from the
+junit XMLs, not from the summary lines: 441 test modules declared, 441 run, no node id run twice. The build's sweep
+was 6,271; the ten more are the seven new tests and the three new cases of
+`test_every_invalid_example_is_refused_by_its_own_rule`. `make lint`: `All checks passed!`, `844 files already
+formatted`. Not one batch went red, so nothing was re-run.
+
+**Each commit alone:** `308eaaa` exported and run on its two files — 64 passed; `0c810ca` exported and run on the
+demand list file — 14 passed, and its source diff against `C1_SOURCE_BASE` is the seven added and six modified paths;
+`59c60c7` touches only contract files (8), leaving the first two commits' files byte-identical.
+
+**Design-note edits (the note's build log, "Fix round 1 (4 Dec 2026)"; five inline notes):** §5.2 `VoiceCastingV3` —
+(a) an audition requires its casting sheet, (b) "other"/"catalogue" are read from the tagged voice identity;
+§5.2 `CastLockV3` — the `reference_version_id` rule covers voices; §6 rule 3 — the season's workflow is read before
+the track row; §6 `read` — `(current | version = %s)` is either clause alone; §7.3 — the readers check the workflow
+before the body; the P8 counts `153 / 125 / 207 → 153 / 125 / 210`.
+
+**Not run by the fix round, as by the build:** `make check` as one command, V1 `make pilot`, `make v3-pilot` and the
+chain's AT-8 waiver scripts — the chain's verify runs them after the Codex check.
+
+**For later packages, recorded and not acted on (none is a finding of this review):**
+
+1. **C6 (voice casting):** an audition is storable only WITH its casting sheet, and whatever its `candidate_kind` an
+   `other:` audition carries its reason and no catalogue entry while a `botnoi-catalog:` one carries a catalogue
+   entry and no reason — the rule reads `voice_identity`, so a `REFERENCE_VERSION`-candidate audition of a catalogue
+   voice must name its `catalogue_entry_id`.
+2. **C9 (CAST LOCK):** a `CastLockV3` naming one reference version in two of its three lists no longer seals; a pick
+   naming a voice reference that no voice tuple carries is still C9's rule, on the typed pick rows.
+3. **C5 (wardrobe plan) and any reader of `prop_states`:** a promoted extras role's holder now reads as the promoted
+   `CHARACTER` demand's id; an unpromoted role's holder stays its own `EXTRAS_ROLE` demand's id, as before.
+4. `current_cast_lock` now runs the workflow guard twice (its own, then `_view_of`'s) — one plain read more per call;
+   left as it is.
 

@@ -184,6 +184,58 @@ report is `c1-build-REPORT.md`, and every edit this build makes to this note is 
   `cast_v3` never matches one: this package's "no event from either helper" assertion and P9's
   `test_the_store_takes_no_lock_under_the_tracer` name the helper's own qualname instead (a dead assertion
   corrected in each by the mutation evidence — P13's commit carries that one tests-only edit to P9's file).
+- **P14 — the crossing register, the consolidated upgrade and the C1 source pins** (tests only:
+  `X/integration/v3/test_c1_crossing_register.py`, `X/integration/persistence/test_c1_upgrade.py`): built as §4.1,
+  §8.1 rows 5–6 and §10 stand. Pinned by the build:
+  (1) one case per CD row of §4.1, each reading the ENFORCED vocabulary — the two queue CHECKs and 0031's two
+  work-scope CHECKs from `pg_get_constraintdef`; the C-7 guards and the extension points' trigger sets from the
+  catalog; the `track_waits` view's definition; the allowlists and the two mappings from the contract module; and
+  CD8's "no pick-kind or candidate-kind literal of its own" by an AST scan of `S/cast_v3/`;
+  (2) CD7 is two cases — the control (the type registered nowhere: an Approve enqueues no `cast_v3.*` job) and the
+  callback as shipped (B5's offline stub through `b5_support.register_casting_stub`, `:1367`): exactly one job, on
+  `production`, `logical_work_id = enter-casting:<season_id>`, fenced at the post-Approve revision, enqueued after
+  the bindings write and the provenance row;
+  (3) §8.1 row 5's pin is two-sided [c12]: against `C1_SOURCE_BASE` the untouched modules are byte-identical
+  (`S/pipeline/runner.py`, `S/references/**` but `service.py`); against `C1_BASE` the three listed lookups' hunks
+  start inside fact 28's ranges and `identity_lock.py`'s inside `create_lock` (base `:102-273`) — P0.5 commit (2)'s
+  authorized difference;
+  (4) the consolidated upgrade case is, with the fresh-head tests, the only place the full-head assertions live:
+  `migrate(dsn) == ["0085", …, "0091"]` on ONE populated 0084 database carrying V1 lock, member, reference, job and
+  reservation rows — every pre-existing row byte-identical, the same `LockView`;
+  (5) P14 adds no implementation, so each pin's red line is a mutation on a detached scratch worktree at the
+  commit's tree, the baseline green there first (the report's table);
+  (6) **the per-guard mutation sweep of L27, run at the close for the first time** (each guard of 0085–0091
+  reverted alone on a scratch copy), found four kinds of guard no case asserted on their own: the new tables'
+  NOT NULL columns (45 of the 53 had no case; eight did), `cast_pick_items.season_id`'s foreign key, and
+  each table's PRIMARY KEY as a primary key (the cases pin uniqueness, which a UNIQUE constraint gives as well), and
+eight CHECK predicates no refusal exercises on its own.
+  `X/integration/persistence/test_c1_ddl_guards.py` (six tables × four cases) closes that from lists read from
+  the DDL: the catalog's NOT NULL set, primary key and foreign keys of each table equal the DDL's, and the server
+  refuses a NULL in each NOT NULL column (23502), a missing parent in each FK (23503) and a duplicate key (23505);
+  a fourth case pins all 39 CHECK definitions as `pg_get_constraintdef` prints them (P12's DDL-agreement case keeps
+  the name set alone).
+- **Fix round 1 (4 Dec 2026, GLM — `chains/c1/REVIEW.md`: the review's seven BLOCKING findings, one round).** Each
+  finding's test is red on `d68a61f` and on a scratch copy with its fix reverted alone; nothing else moved. The code
+  edits and what each changes in this note:
+  (1) finding 1 — `CastV3Store.read` with an exact `version` selects `version = %s` ALONE (the current row no longer
+  answers in a missing revision's place): §6's `(current | version = %s)` reads as either clause alone, and §7.3's
+  `_document_of` can no longer bind a revision that does not exist;
+  (2) finding 2 — `_view_of` (behind `read_cast_lock` and `current_cast_lock`) checks the season's workflow BEFORE it
+  reads the row's body: a `v1` season's lock row is `WorkflowMismatch`, never a schema `Conflict` (§7.3);
+  (3) finding 3 — `resolve_cast_scope` reads an initial scope's season `workflow_version` first and asks for the
+  `season_tracks` row only after it (§6 rule 3): a `v1` season with no track row is `WorkflowMismatch`, never
+  `NotFound`; a `v3` season with no track row, and a season that does not exist, stay `NotFound`;
+  (4) finding 4 — B5's `S/story_v3/demand_list.py` (P0.5's `prop_states`): a prop's holder named by a PROMOTED
+  extras role's id is resolved to the `CHARACTER` demand that stands for it, in `_prop_state_usage` and in
+  `check_demand_list`'s used set. It is the one path outside the C1 list this round edits: §8's source pin
+  (`C1_SOURCE_DIFF`, `X/integration/v3/test_c1_crossing_register.py`) names it;
+  (5) finding 5 — `CastLockV3._structure`'s `reference_version_id` rule runs over `picks`, `derived` AND `voices`
+  (§5.2);
+  (6) finding 6 — `VoiceCastingV3`: an audition requires its casting sheet (§5.2);
+  (7) finding 7 — `VoiceCastingV3`: "other" and "catalogue" are read from the tagged voice identity, whatever the
+  `candidate_kind` (§5.2).
+  Three invalid cases join the `v3_cast` family and one gains its casting sheet, so each is refused by its own rule
+  only: 153 / 125 / 207 → **153 / 125 / 210**; no schema, no version and no V1/V2 or `v3`/`v3_story` byte moves.
 
 **v0.2 critique applied (29 Nov 2026, GLM — the Codex critique of the C1 build brief and this note,
 [`codex-c1-brief-critique.md`](codex-c1-brief-critique.md): 12 BLOCKING, 1 SHOULD-FIX. Thirteen findings: twelve applied in
@@ -844,6 +896,14 @@ shortlist entry's `catalogue_entry_sha256` equals the canonical hash of its own 
 re-verifies the seal over the whole record, this field included). The ranking formula and the rights checks are
 **C6's** (C-T9).
 
+*Fix round 1 (4 Dec 2026, review findings 6 and 7) — three readings made explicit, no field changes:* (a) an audition is
+storable only WITH its casting sheet — phase-C §7 orders the sheet before the pick, and the build brief's P8 names "an
+audition with no casting sheet is refused": `audition` non-NULL requires `casting_sheet` non-NULL ("an audition never
+stands without its casting sheet"); (b) "other" and "catalogue" are read from the TAGGED voice identity (PC5-3:
+`other:<audition_vote_id>` versus `botnoi-catalog:<source>:<id>`), never from `candidate_kind` — an `other:` audition
+naming `REFERENCE_VERSION` as its candidate kind is refused without its reason exactly as a `CATALOG_ENTRY` one is;
+(c) `CastLockV3`'s `reference_version_id` rule runs over picks, derived members AND voice tuples (see below).
+
 **`CastLockV3`** (phase-C §8, step 1):
 
 | field | type | carries |
@@ -860,7 +920,10 @@ re-verifies the seal over the whole record, this field included). The ranking fo
 | `cast_lock_hash` | `Sha256Hex` | C9's preimage function computes it (phase-C §8, member class by member class); C1 ships the field |
 
 C1 ships the **structural** validator only [c11]: no duplicate `pick_id`, `reference_version_id` or
-`speaker_demand_id`. **`VOICE_NEUTRAL` is not excluded here:** a `CastLockPickV3` carries no `pick_kind` — it is a
+`speaker_demand_id`. One reference version is named ONCE, however it contributes — the `reference_version_id` rule
+runs over `picks`, `derived` AND `voices` (fix round 1, review finding 5: `CastLockBodyV3` admits one member per
+reference version, so a document naming one twice could be sealed but never locked). **`VOICE_NEUTRAL` is not excluded
+here:** a `CastLockPickV3` carries no `pick_kind` — it is a
 reference-pick tuple (`demand_id`, `pick_id`, `reference_version_id`, `content_sha256`) — so this model cannot tell a
 voice pick from an image pick. **C9 validates that reference-pick membership excludes `VOICE_NEUTRAL`** (phase-C §8,
 PC5-3: a voice contributes through its voice tuple, never a reference-pick tuple) against the typed pick rows, when it
@@ -964,7 +1027,10 @@ class CastV3Store:
 3. **The scope exists and is V3's** — it is a `season_tracks` row whose season's `workflow_version` is `v3`, or a
    `season_extensions` row whose `season_id` names such a season: plain reads. An unknown scope → `NotFound`; a `v1`
    season's → `WorkflowMismatch`; an extension id that belongs to **another** season → `Conflict` [c6]. **The store is
-   workflow-aware:** a cast document is never written for, nor read from, a V1 season. **A write requires the owning
+   workflow-aware:** a cast document is never written for, nor read from, a V1 season. (Fix round 1, review finding 3:
+   for an initial scope the SEASON's `workflow_version` is read first and the `season_tracks` row is asked for only
+   after it — a `v1` season with no track row is `WorkflowMismatch` too, never `NotFound`; a `v3` season with no track
+   row, and a season that does not exist, are `NotFound`.) **A write requires the owning
    season's track lock [c6]:** the caller holds rank 2a FOR UPDATE of the season that owns the scope (rule 1), and 2b
    for an extension scope — a documented precondition, taken by every writing test, which the proposed §3 guard row
    (§9.2) will let the tracer check.
@@ -984,7 +1050,11 @@ class CastV3Store:
 **`read` — scoped, re-validated, re-verified.** Rule 3's scope check runs first (a `v1` season's scope →
 `WorkflowMismatch`). The selection carries the scope — and [c6] selects the row's `version` column beside `payload` and
 `content_sha256`:
-`WHERE contract_type = %s AND record_id = %s AND planning_scope_id = %s AND (current | version = %s)`. A document
+`WHERE contract_type = %s AND record_id = %s AND planning_scope_id = %s AND (current | version = %s)` — either
+clause ALONE: `AND (current)` when no version is named, `AND (version = %s)` when one is. An exact version selects
+that revision's row alone, never the current row in its place: a revision that does not stand answers `None` (fix
+round 1, review finding 1 — the lock builder reads a body's document at exactly `(record_id, version)`, so it can
+never bind a revision that does not exist). A document
 therefore resolves **only in its own scope** — a record of another scope is not *this* scope's document and answers
 `None`. A found row is validated through its model, its seal and its column hash re-verified, its identity recomputed
 (rule 4), and **the selected row compared with the validated and re-sealed payload on four things [c6]**: its
@@ -1070,7 +1140,9 @@ requires the roundtrip "through the actual typed readers/builders", and because 
   season id itself, or a `season_extensions` row whose `season_id` is that season) and selects **only locks of that
   scope** — a `(tx, season_id)` signature alone could answer an extension lock to a caller resolving the initial scope.
   Among them it chooses the **newest effectively approved lock** (A4's rule, as `IdentityLocks.current_lock_row` applies
-  it — `S/references/identity_lock.py:305-314`); the body is validated through `CastLockBodyV3` and compared with its
+  it — `S/references/identity_lock.py:305-314`); the season's workflow is checked FIRST, before the row's body is
+  read at all, so a `v1` season's lock row is `WorkflowMismatch` and never a schema `Conflict` about a V1 body (fix
+  round 1, finding 2); the body is validated through `CastLockBodyV3` and compared with its
   columns; the members are resolved through `CastRefKindV3`, and **each persisted membership is compared with its
   `body.members` entry [c7]** — kind, key, version, asset and hash.
 - **`read_identity_lock(tx, *, season_id, planning_scope_id: UUID | None = None) -> LockView | CastLockViewV3 | None`**

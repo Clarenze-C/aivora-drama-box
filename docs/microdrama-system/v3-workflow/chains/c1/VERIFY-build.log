@@ -1,0 +1,533 @@
+
+== verify verify 2026-12-03T05:09:12Z HEAD 877457f762
+
+$ head -12 /root/AIVORA/drama-box/docs/microdrama-system/v3-workflow/c1-build-REPORT.md | grep -q 'C1: ALL PACKAGES DONE'
+[exit 0]
+
+$ cd microdrama && make lint
+.venv/bin/python -m ruff check src tests tools
+All checks passed!
+.venv/bin/python -m ruff format --check src tests tools
+844 files already formatted
+[exit 0]
+
+$ cd microdrama && make contracts-check
+.venv/bin/python -m microdrama.contracts.build --check
+contracts 2.19.0: 153 schemas, 125 valid and 207 invalid examples; OK
+[exit 0]
+
+$ cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/c1-chain-verify-unit-basetemp tests/unit
+........................................................................ [  2%]
+........................................................................ [  4%]
+........................................................................ [  6%]
+........................................................................ [  8%]
+........................................................................ [ 10%]
+........................................................................ [ 12%]
+........................................................................ [ 14%]
+........................................................................ [ 16%]
+........................................................................ [ 18%]
+........................................................................ [ 20%]
+........................................................................ [ 22%]
+........................................................................ [ 24%]
+........................................................................ [ 26%]
+........................................................................ [ 28%]
+........................................................................ [ 30%]
+........................................................................ [ 32%]
+........................................................................ [ 34%]
+........................................................................ [ 36%]
+........................................................................ [ 38%]
+........................................................................ [ 40%]
+........................................................................ [ 42%]
+........................................................................ [ 44%]
+........................................................................ [ 47%]
+........................................................................ [ 49%]
+........................................................................ [ 51%]
+........................................................................ [ 53%]
+........................................................................ [ 55%]
+........................................................................ [ 57%]
+........................................................................ [ 59%]
+........................................................................ [ 61%]
+........................................................................ [ 63%]
+........................................................................ [ 65%]
+........................................................................ [ 67%]
+........................................................................ [ 69%]
+........................................................................ [ 71%]
+........................................................................ [ 73%]
+........................................................................ [ 75%]
+........................................................................ [ 77%]
+........................................................................ [ 79%]
+........................................................................ [ 81%]
+........................................................................ [ 83%]
+........................................................................ [ 85%]
+........................................................................ [ 87%]
+........................................................................ [ 89%]
+........................................................................ [ 91%]
+........................................................................ [ 94%]
+........................................................................ [ 96%]
+........................................................................ [ 98%]
+...................................................................      [100%]
+=============================== warnings summary ===============================
+tests/unit/budget/test_t045_invoice_period.py::test_billed_zero_matches_an_empty_query_after_the_lag
+  /root/AIVORA/drama-box/.scratch/c1-records/microdrama/.venv/lib/python3.13/site-packages/pydantic/main.py:520: UserWarning: Pydantic serializer warnings:
+    PydanticSerializationUnexpectedValue(Expected `enum` - serialized value may not be as expected [field_name='result_state', input_value='EMPTY', input_type=str])
+    return self.__pydantic_serializer__.to_python(
+
+tests/unit/editing/test_creative_derivatives.py::test_poster_asset_persists_lineage_replays_and_projects_into_gate2
+  /root/AIVORA/drama-box/.scratch/c1-records/microdrama/.venv/lib/python3.13/site-packages/pydantic/main.py:520: UserWarning: Pydantic serializer warnings:
+    PydanticSerializationUnexpectedValue(Expected `ReleaseSlotPlan` - serialized value may not be as expected [field_name='release_scope', input_value={'slot': {'series_id': UU...'capability_version': 1}, input_type=dict])
+    PydanticSerializationUnexpectedValue(Expected `QASummary` - serialized value may not be as expected [field_name='qa', input_value={'blocking_finding_ids': ...ETIC: 'FAKE_SYNTHETIC'>}, input_type=dict])
+    return self.__pydantic_serializer__.to_python(
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+3523 passed, 2 warnings in 3639.53s (1:00:39)
+[exit 0]
+
+$ cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/c1-chain-verify-pipeline-basetemp tests/integration/pipeline
+.....................................................                    [100%]
+53 passed in 686.44s (0:11:26)
+[exit 0]
+
+$ cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/c1-chain-verify-persistence-basetemp tests/integration/persistence
+........................................................................ [ 33%]
+........................................................................ [ 67%]
+......................................................................   [100%]
+214 passed in 279.69s (0:04:39)
+[exit 0]
+
+$ cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/c1-chain-verify-integration-basetemp tests/integration/llm_gateway tests/integration/scaffold tests/integration/script_maker tests/integration/validation
+........................................................................ [ 42%]
+........................................................................ [ 85%]
+.........................                                                [100%]
+169 passed in 1070.03s (0:17:50)
+[exit 0]
+
+$ cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH make v3-pilot
+.venv/bin/python -m microdrama.pipeline.v3_pilot
+[v3-pilot] microdrama V3 shell pilot — OFFLINE_MOCK, test handlers
+[v3-pilot] season       {"ok": true, "season_id": "d3e4e4f8-8e93-5db3-b52a-3679dd833b10"} (HUMAN)
+[v3-pilot] story_lock   {"ok": true, "action": "APPROVE", "episodes_created": 4} (HUMAN)
+[v3-pilot] enqueue      {"ok": true, "jobs": 4} (auto)
+[v3-pilot] workers      {"ok": true} (auto)
+[v3-pilot] jobs         {"ok": true, "succeeded": 4, "failed": 0, "other": 0} (auto)
+[v3-pilot] scheduler    {"ok": true} (auto)
+[v3-pilot] outbox       {"ok": true, "dispatched": 24, "intents": 1, "delivered": 1} (auto)
+/root/AIVORA/drama-box/.scratch/c1-records/microdrama/.venv/lib/python3.13/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+  from starlette.testclient import TestClient as TestClient  # noqa
+[v3-pilot] shell        {"ok": true, "home_status": 200, "progress_status": 200} (auto)
+[v3-pilot] done: 8 stages, 0 failed
+[exit 0]
+
+$ cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH make pilot
+.venv/bin/python -m microdrama.pipeline.demo
+[mock] microdrama offline pilot demo — OFFLINE_MOCK, all providers fake
+[mock] W01   research               OK       (auto)
+[mock] GATE1 season_approval        APPROVED (HUMAN)
+[mock] W02   compile_season         OK       (auto)
+[mock] W03   write_episode          OK       (auto)
+[mock] W04   prepare_references     OK       (auto)
+[mock] W05   render_shots           OK       (auto)
+[mock] W06   assemble_and_variants  OK       (auto)
+[mock] W07   qa                     GREEN_WITH_UNKNOWNS (auto)
+[mock] W08   gate2_approval         APPROVED (HUMAN)
+[mock] W09   publish                OK       (auto)
+[mock] W10   community_and_membership OK       (auto)
+[mock] W11   analytics              OK       (auto)
+[mock] W12   janitors               OK       (auto)
+[mock] media exported: 16 file(s) -> out/pilot-demo/media
+[mock] report: out/pilot-demo/run-report.json
+[mock] settled micro-usd: 303000 (fake providers; no real money)
+[exit 0]
+
+$ cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/c1-chain-verify-basetemp tests/integration/v3 tests/contract
+........................................................................ [  3%]
+........................................................................ [  6%]
+........................................................................ [  9%]
+........................................................................ [ 12%]
+........................................................................ [ 15%]
+........................................................................ [ 18%]
+........................................................................ [ 21%]
+........................................................................ [ 24%]
+........................................................................ [ 28%]
+........................................................................ [ 31%]
+........................................................................ [ 34%]
+........................................................................ [ 37%]
+........................................................................ [ 40%]
+........................................................................ [ 43%]
+........................................................................ [ 46%]
+........................................................................ [ 49%]
+........................................................................ [ 52%]
+........................................................................ [ 56%]
+........................................................................ [ 59%]
+........................................................................ [ 62%]
+........................................................................ [ 65%]
+........................................................................ [ 68%]
+........................................................................ [ 71%]
+........................................................................ [ 74%]
+........................................................................ [ 77%]
+......[exit -15 after timeout]
+
+== verify verify 2026-12-03T16:32:53Z HEAD 877457f762
+
+$ head -12 /root/AIVORA/drama-box/docs/microdrama-system/v3-workflow/c1-build-REPORT.md | grep -q 'C1: ALL PACKAGES DONE'
+[exit 0]
+
+$ cd microdrama && make lint
+.venv/bin/python -m ruff check src tests tools
+All checks passed!
+.venv/bin/python -m ruff format --check src tests tools
+844 files already formatted
+[exit 0]
+
+$ cd microdrama && make contracts-check
+.venv/bin/python -m microdrama.contracts.build --check
+contracts 2.19.0: 153 schemas, 125 valid and 207 invalid examples; OK
+[exit 0]
+
+$ cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/c1-chain-verify-unit-basetemp tests/unit
+........................................................................ [  2%]
+........................................................................ [  4%]
+........................................................................ [  6%]
+........................................................................ [  8%]
+........................................................................ [ 10%]
+........................................................................ [ 12%]
+........................................................................ [ 14%]
+........................................................................ [ 16%]
+........................................................................ [ 18%]
+........................................................................ [ 20%]
+........................................................................ [ 22%]
+........................................................................ [ 24%]
+........................................................................ [ 26%]
+........................................................................ [ 28%]
+........................................................................ [ 30%]
+........................................................................ [ 32%]
+........................................................................ [ 34%]
+........................................................................ [ 36%]
+........................................................................ [ 38%]
+........................................................................ [ 40%]
+........................................................................ [ 42%]
+........................................................................ [ 44%]
+........................................................................ [ 47%]
+........................................................................ [ 49%]
+........................................................................ [ 51%]
+........................................................................ [ 53%]
+........................................................................ [ 55%]
+........................................................................ [ 57%]
+........................................................................ [ 59%]
+........................................................................ [ 61%]
+........................................................................ [ 63%]
+........................................................................ [ 65%]
+........................................................................ [ 67%]
+........................................................................ [ 69%]
+........................................................................ [ 71%]
+........................................................................ [ 73%]
+........................................................................ [ 75%]
+........................................................................ [ 77%]
+........................................................................ [ 79%]
+........................................................................ [ 81%]
+........................................................................ [ 83%]
+........................................................................ [ 85%]
+........................................................................ [ 87%]
+........................................................................ [ 89%]
+........................................................................ [ 91%]
+........................................................................ [ 94%]
+........................................................................ [ 96%]
+........................................................................ [ 98%]
+...................................................................      [100%]
+=============================== warnings summary ===============================
+tests/unit/budget/test_t045_invoice_period.py::test_billed_zero_matches_an_empty_query_after_the_lag
+  /root/AIVORA/drama-box/.scratch/c1-records/microdrama/.venv/lib/python3.13/site-packages/pydantic/main.py:520: UserWarning: Pydantic serializer warnings:
+    PydanticSerializationUnexpectedValue(Expected `enum` - serialized value may not be as expected [field_name='result_state', input_value='EMPTY', input_type=str])
+    return self.__pydantic_serializer__.to_python(
+
+tests/unit/editing/test_creative_derivatives.py::test_poster_asset_persists_lineage_replays_and_projects_into_gate2
+  /root/AIVORA/drama-box/.scratch/c1-records/microdrama/.venv/lib/python3.13/site-packages/pydantic/main.py:520: UserWarning: Pydantic serializer warnings:
+    PydanticSerializationUnexpectedValue(Expected `ReleaseSlotPlan` - serialized value may not be as expected [field_name='release_scope', input_value={'slot': {'series_id': UU...'capability_version': 1}, input_type=dict])
+    PydanticSerializationUnexpectedValue(Expected `QASummary` - serialized value may not be as expected [field_name='qa', input_value={'blocking_finding_ids': ...ETIC: 'FAKE_SYNTHETIC'>}, input_type=dict])
+    return self.__pydantic_serializer__.to_python(
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+3523 passed, 2 warnings in 3783.26s (1:03:03)
+[exit 0]
+
+$ cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/c1-chain-verify-pipeline-basetemp tests/integration/pipeline
+.....................................................                    [100%]
+53 passed in 729.29s (0:12:09)
+[exit 0]
+
+$ cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/c1-chain-verify-persistence-basetemp tests/integration/persistence
+........................................................................ [ 33%]
+........................................................................ [ 67%]
+......................................................................   [100%]
+214 passed in 304.41s (0:05:04)
+[exit 0]
+
+$ cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/c1-chain-verify-integration-basetemp tests/integration/llm_gateway tests/integration/scaffold tests/integration/script_maker tests/integration/validation
+........................................................................ [ 42%]
+........................................................................ [ 85%]
+.........................                                                [100%]
+169 passed in 1097.25s (0:18:17)
+[exit 0]
+
+$ cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH make v3-pilot
+.venv/bin/python -m microdrama.pipeline.v3_pilot
+[v3-pilot] microdrama V3 shell pilot — OFFLINE_MOCK, test handlers
+[v3-pilot] season       {"ok": true, "season_id": "d3e4e4f8-8e93-5db3-b52a-3679dd833b10"} (HUMAN)
+[v3-pilot] story_lock   {"ok": true, "action": "APPROVE", "episodes_created": 4} (HUMAN)
+[v3-pilot] enqueue      {"ok": true, "jobs": 4} (auto)
+[v3-pilot] workers      {"ok": true} (auto)
+[v3-pilot] jobs         {"ok": true, "succeeded": 4, "failed": 0, "other": 0} (auto)
+[v3-pilot] scheduler    {"ok": true} (auto)
+[v3-pilot] outbox       {"ok": true, "dispatched": 24, "intents": 1, "delivered": 1} (auto)
+/root/AIVORA/drama-box/.scratch/c1-records/microdrama/.venv/lib/python3.13/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+  from starlette.testclient import TestClient as TestClient  # noqa
+[v3-pilot] shell        {"ok": true, "home_status": 200, "progress_status": 200} (auto)
+[v3-pilot] done: 8 stages, 0 failed
+[exit 0]
+
+$ cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH make pilot
+.venv/bin/python -m microdrama.pipeline.demo
+[mock] microdrama offline pilot demo — OFFLINE_MOCK, all providers fake
+[mock] W01   research               OK       (auto)
+[mock] GATE1 season_approval        APPROVED (HUMAN)
+[mock] W02   compile_season         OK       (auto)
+[mock] W03   write_episode          OK       (auto)
+[mock] W04   prepare_references     OK       (auto)
+[mock] W05   render_shots           OK       (auto)
+[mock] W06   assemble_and_variants  OK       (auto)
+[mock] W07   qa                     GREEN_WITH_UNKNOWNS (auto)
+[mock] W08   gate2_approval         APPROVED (HUMAN)
+[mock] W09   publish                OK       (auto)
+[mock] W10   community_and_membership OK       (auto)
+[mock] W11   analytics              OK       (auto)
+[mock] W12   janitors               OK       (auto)
+[mock] media exported: 16 file(s) -> out/pilot-demo/media
+[mock] report: out/pilot-demo/run-report.json
+[mock] settled micro-usd: 303000 (fake providers; no real money)
+[exit 0]
+
+$ cd microdrama && env MICRODRAMA_EXECUTION_MODE=OFFLINE_MOCK MICRODRAMA_PAID_REQUESTS_ENABLED=false MICRODRAMA_CLOUD_RESOURCES_ENABLED=false MICRODRAMA_PUBLIC_ACTIONS_ENABLED=false PATH=/usr/sbin:$PATH .venv/bin/python -m pytest -q -p no:cacheprovider --basetemp=/tmp/claude-0/c1-chain-verify-basetemp tests/integration/v3 tests/contract
+........................................................................ [  3%]
+........................................................................ [  6%]
+................................F....................................... [  9%]
+........................................................................ [ 12%]
+........................................................................ [ 15%]
+........................................................................ [ 18%]
+........................................................................ [ 21%]
+........................................................................ [ 24%]
+........................................................................ [ 28%]
+........................................................................ [ 31%]
+........................................................................ [ 34%]
+........................................................................ [ 37%]
+........................................................................ [ 40%]
+........................................................................ [ 43%]
+........................................................................ [ 46%]
+........................................................................ [ 49%]
+........................................................................ [ 52%]
+........................................................................ [ 56%]
+........................................................................ [ 59%]
+........................................................................ [ 62%]
+........................................................................ [ 65%]
+........................................................................ [ 68%]
+........................................................................ [ 71%]
+........................................................................ [ 74%]
+........................................................................ [ 77%]
+........................................................................ [ 80%]
+........................................................................ [ 84%]
+........................................................................ [ 87%]
+........................................................................ [ 90%]
+........................................................................ [ 93%]
+........................................................................ [ 96%]
+........................................................................ [ 99%]
+........                                                                 [100%]
+=================================== FAILURES ===================================
+___________ test_reserve_races_amendment_raise_between_two_reserves ____________
+
+world = PipelineWorld(settings=Settings(execution_mode=<ExecutionMode.OFFLINE_MOCK: 'OFFLINE_MOCK'>, paid_requests_enabled=Fal...mentService object at 0x7033643d9910>, story_v3=<microdrama.story_v3.commands.StoryV3Service object at 0x70333972b2f0>)
+db = <microdrama.persistence.db.Database object at 0x703364176f90>
+
+    def test_reserve_races_amendment_raise_between_two_reserves(world, db: Database) -> None:
+        """A raise lands between two reserves: R1 fills the envelope exactly, then
+        the amendment and R2 race for the season mutex. Whichever wins is legal
+        (§10: the second admits against the new effective cap, or refuses against
+        the old one — never a deadlock); a fresh R3 admits against the raised cap
+        either way, and a stale-revision amendment refuses with StaleRevision."""
+        principal = _principal(world)
+        season_id, episodes = _locked_season(world, principal, count=10, setup_amount=5_000_000)
+        kinds = _accounts(db, season_id)
+        season_account = kinds["SEASON"][0]["id"]
+        # R1 fills the 100M envelope exactly (5M setup + 10 episodes × 9.5M, each
+        # spread over steps 5-9 exactly like the A-T9 arithmetic)
+        _setup_hold(world, season_id, 5_000_000, "t10-amd-setup")
+        for episode in episodes:
+            _spread_hold(world, episode, 9_500_000, f"t10-amd-r1-{episode}")
+    
+        racers = Racers(
+            amend=lambda: world.budget.amend_account_cap(
+                principal,
+                account_id=season_account,
+                expected_old_effective=100_000_000,
+                expected_revision=0,
+                new_effective=110_000_000,
+                category_deltas={},
+                step_deltas=None,
+                reason="T10 raise between reserves",
+                idempotency_key=f"t10-raise-{uuid.uuid4().hex[:8]}",
+            ),
+            r2=lambda: _reserve(world, episode_id=episodes[0], worst=200_000, key="t10-amd-r2"),
+        )
+        racers.start()
+        racers.join()
+        errors = racers.errors()
+        _assert_no_deadlock(errors)
+        assert "amend" not in errors, errors  # the amendment always completes
+        if "r2" in errors:  # R2 decided against the OLD cap: the typed level-4 refusal
+            assert isinstance(errors["r2"], BudgetExhausted), errors
+        # against the raised cap a fresh request admits
+>       r3 = _reserve(world, episode_id=episodes[0], worst=200_000, key="t10-amd-r3")
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/integration/v3/test_budget_concurrency.py:615: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/integration/v3/test_budget_concurrency.py:228: in _reserve
+    return world.budget.reserve(
+src/microdrama/budget/service.py:525: in reserve
+    return self.reserve_in_transaction(tx, request)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <microdrama.budget.service.BudgetService object at 0x7033395b2f50>
+tx = <lock_tracer.TracingTx object at 0x703365ada510>
+request = BudgetReservationRequest(schema_version='1.0', request_id=UUID('3811e057-8f5b-4f4c-98e5-93a6d3897e3b'), semantic_key='...wn_or_cleanup=False, step_key='step_05', expires_at=datetime.datetime(2027, 1, 18, 0, 0, tzinfo=datetime.timezone.utc))
+
+    def reserve_in_transaction(self, tx: Tx, request: BudgetReservationRequest) -> Reservation:
+        """Canonical admission inside the caller-owned transaction; all guards remain.
+    
+        V3 admission order (A2 §3.3, AC-13/AC-12): unit price/ceiling → hierarchy
+        (mutex → SEASON) → child → step → categories → blocked/replay/expiry/scope
+        → step cap → child cap (effective) → recovery headroom + spill feasibility
+        → season aggregate → one atomic tail. Every check completes before any
+        write (N2-14). Authorized V3 cleanup (``cleanup_exempt``) is exempt from
+        the exhausted step, category, child-cap and season-aggregate refusals and
+        from spill feasibility — and performs no allocation transfer (N2R2-5); its
+        overrun is recorded truthfully at admission (N2-6). V1 keeps today's
+        behaviour byte-for-byte (fit-the-cap cleanup included, OQ-7).
+        """
+        policy.check_queue_may_reserve(request.queue, request.category)
+        policy.check_price_admissible(request, self._settings)
+        if request.scope_kind is BudgetScopeKind.SEASON_RESEARCH and request.episode_id is not None:
+            raise SchemaInvalid("season research reservations must not name an episode")
+        request_hash = reservation_request_hash(request)  # A2R-3: historical form for stepless v1
+        # One rule for both the shutdown floor and the blocked-account bypass (PolicyDenied when the
+        # flag is set outside production GPU/recovery/storage categories).
+        cleanup = policy.shutdown_grant(
+            request.queue,
+            request.category,
+            request.operation_kind,
+            request.is_shutdown_or_cleanup,
+        )
+        if request.provider.casefold() == "runpod" and not cleanup:
+            unresolved_recovery = tx.fetchval(
+                "SELECT EXISTS (SELECT 1 FROM runpod_billing_allocations a "
+                "LEFT JOIN runpod_billing_recovery_resolutions r USING (allocation_id) "
+                "WHERE a.owner_kind='RECOVERY' AND a.delta_micro_usd>0 AND r.allocation_id IS NULL)"
+            )
+            if unresolved_recovery:
+                raise BudgetExhausted(
+                    "Runpod paid dispatch is blocked by unresolved provider billing recovery exposure",
+                    provider="runpod",
+                )
+        account_id = resolve_reservation_account(tx, request)  # §3.1 (explicit lookup)
+        parent = lock_budget_hierarchy(tx, account_id)  # §3.2 — mutex → SEASON (N2-1)
+        acct = lock_account(tx, account_id)  # the child (ledger.py lock)
+        v3 = acct.scope_kind == "SEASON_SETUP" or parent is not None
+        cleanup_exempt = v3 and cleanup  # authorized V3 cleanup only; V1 is never exempt
+        step: StepRow | None = None
+        envelope: StepRow | None = None
+        if v3:
+            if request.step_key is None:
+                raise SchemaInvalid(
+                    "v3 reservations must name a budget step", account_id=str(acct.id)
+                )
+            step = lock_step(tx, acct.season_id, request.step_key)  # 0033 row
+            if step is None:
+                # no step row: an unbudgeted season (pre-approval) has a zero step
+                # cap — admission refuses as exhausted, never as a silent pass
+                raise BudgetExhausted(
+                    "step budget exhausted",
+                    account_id=str(acct.id),
+                    step_key=request.step_key,
+                    step_cap_micro_usd=0,
+                    step_committed_micro_usd=0,
+                    requested_micro_usd=request.worst_case_micro_usd,
+                )
+            if step.step_key in PRODUCTION_STEP_KEYS:
+                envelope = lock_envelope(tx, acct.season_id)  # the §2.2 mirror
+        cats = lock_categories(tx, account_id)
+        ledger = self._ledger(
+            tx,
+            acct,
+            cats,
+            steps={step.step_key: step} if step is not None else None,
+            envelope=envelope,
+            parent=parent,
+        )
+        # An observed overrun stops all new paid work; shutdown/cleanup is exempt from this
+        # flag but still bound by the cap check below.
+        if acct.blocked and not cleanup:
+            raise BudgetExhausted(
+                "paid dispatch is blocked by an observed overrun",
+                account_id=str(acct.id),
+                blocked_reason=acct.blocked_reason,
+            )
+        if v3 and parent is not None and parent.blocked and not cleanup_exempt:
+            raise BudgetExhausted(  # 3.3 truthfulness: a season overrun blocks every child
+                "paid dispatch is blocked by a season overrun",
+                account_id=str(parent.id),
+                blocked_reason=parent.blocked_reason,
+            )
+        if request.season_id is not None and request.season_id != acct.season_id:
+            raise Conflict("reservation season does not match its budget account")
+        existing = reservations_matching(tx, request.request_id, request.semantic_key)
+        if existing:
+            if (
+                len(existing) == 1
+                and existing[0].account_id == acct.id
+                and existing[0].request_hash == request_hash
+            ):
+                return _as_reservation(existing[0], replayed=True)
+            raise IdempotencyConflict(
+                "semantic key or request id was reused with different content",
+                semantic_key=request.semantic_key,
+            )
+        if request.expires_at <= ledger.now:
+            raise SchemaInvalid("reservation expiry must be in the future")
+    
+        worst = request.worst_case_micro_usd
+        floor = 0 if cleanup else acct.shutdown_reserve
+        # 2. step cap — no spill between steps (refuse, never borrow; N2-7):
+        if v3 and step is not None and step.committed + worst > step.cap and not cleanup_exempt:
+            raise BudgetExhausted(
+                "step budget exhausted",
+                account_id=str(acct.id),
+                step_key=step.step_key,
+                step_cap_micro_usd=step.cap,
+                step_committed_micro_usd=step.committed,
+                requested_micro_usd=worst,
+            )
+        # 3. child account cap (effective; equals the base cap without amendments):
+        if acct.committed + worst + floor > acct.effective_cap and not cleanup_exempt:
+>           raise BudgetExhausted(
+                "episode allowance exhausted",
+                account_id=str(acct.id),
+                cap_micro_usd=acct.effective_cap,
+                committed_micro_usd=acct.committed,
+                requested_micro_usd=worst,
+                shutdown_reserve_micro_usd=floor,
+            )
+E           microdrama.contracts.errors.BudgetExhausted: episode allowance exhausted
+
+src/microdrama/budget/service.py:644: BudgetExhausted
+=========================== short test summary info ============================
+FAILED tests/integration/v3/test_budget_concurrency.py::test_reserve_races_amendment_raise_between_two_reserves
+1 failed, 2311 passed in 7554.43s (2:05:54)
+[exit 1]
