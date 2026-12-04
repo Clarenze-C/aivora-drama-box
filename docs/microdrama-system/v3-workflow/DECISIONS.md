@@ -937,3 +937,27 @@ marked `load_waived` in the chain state. The post-fix AT-8 waiver is re-armed. C
   - Pipeline: `c2-pipe.sh`, GLM draft (`c2-brief-draft-brief.md`) → `codex-c2-brief-critique.md` → GLM revise
     under the standing ruling → `pkg-next.sh c1 c2` (now knows `[c2]=c2-items`).
   - C2 builds from `59c60c7` in `.scratch/c2-items`, with `verify_timeout_s = 14400`.
+
+## 4 Dec 2026 19:35Z — C2's eight open rulings: the built defaults stand (Opus, operator full autonomy)
+
+- The C2 critique (`codex-c2-brief-critique.md`, 17:22Z) was NO-GO with 13 BLOCKING and 1 SHOULD-FIX. The revise
+  applied all 14 (none rejected, none under ruling); the note is v0.2. `dramabox-c2` started 18:39Z from `59c60c7`.
+- `C2-design-note.md` §15 leaves eight questions open, and the builder builds each default. Opus rules that every
+  default stands. The operator may overrule any of them on return; a change after the build is a C3/C4 P0.5 item.
+  - **OR-C2-1 (A):** an outfit or state owned by an unpromoted extras role takes the role's `EXTRAS_LOOK` as its
+    parent. No paid image is generated unbound.
+  - **OR-C2-2 (B):** the spec's sentence literally. Only an absent demand (its own or its parent's) makes an item not
+    required. Leftovers under a standing demand stay required and are priced. This fails closed. The note's (A)
+    (required = what the current list derives) is a post-pilot option, not a default.
+  - **OR-C2-3 (A):** every step-4 line lands on `BudgetCategory.REFERENCES_DIALOGUE`. V-21 prices `GPU_GENERATION`
+    per GPU second, so it cannot charge per image. C3 or C8 may split the libraries off by their own ruling.
+  - **OR-C2-4 (A):** three config prices behind `cast_unit_prices(settings)`. An unknown library price BLOCKS like an
+    unknown image price and is never zero-filled. Voices are 0 in the pilot (O-C1).
+  - **OR-C2-5 (A)+(B):** C2 ships rerun-safe functions plus `derivation_is_current`. C4's note names the trigger and
+    C9's note names the list that is current at Approve.
+  - **OR-C2-6 (B):** the capacity line shows setup after the step-4 proposal when READY, and committed setup only when
+    BLOCKED.
+  - **OR-C2-7 (A):** one default recipe per library kind (`CAST_LIBRARY_RECIPES`). C8 owns the constant.
+  - **OR-C2-8 (A):** expression keys are the slot names `neutral` / `signature` / `extreme`. C3's castkit decides
+    what each slot depicts.
+- The "defaults under a spec delegation" list in §15 also stands as written.

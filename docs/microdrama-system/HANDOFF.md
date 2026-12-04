@@ -4,7 +4,7 @@
 
 Everything below this section is history. This section is the live state.
 
-### RESUME HERE: 4 Dec 16:55Z (Opus session 2d47642d; operator away until ~06:00Z 5 Dec, FULL AUTONOMY)
+### RESUME HERE: 4 Dec 19:40Z (Opus session 2d47642d; operator away until ~06:00Z 5 Dec, FULL AUTONOMY)
 
 **State.** Phase C is building, one package at a time, on the autonomy rule (ship and card; a data-loss path gets one
 extra round).
@@ -12,25 +12,40 @@ extra round).
 | Package | Head | Shipped | Open findings carried forward |
 |---|---|---|---|
 | B6 | `feat/b6-tabs` @ `f61ed42` | 2 Dec 06:28Z, ship-and-card | 5 BLOCKING → C1 P0.5 (4 fixed in `71cc7e3`; `production.py:564` stays phase G) |
-| C1 | `feat/c1-records` @ `59c60c7` | 4 Dec 08:44Z, ship-and-card | 1 BLOCKING in `chains/c1/CHECK.md` (`cast_v3/store.py:116`: `Conflict` where rule 3 wants `NotFound`) → C2 P0.5 |
-| C2 | `feat/c2-items` in `.scratch/c2-items` (made by `pkg-next.sh c1 c2`) | drafting since 16:50Z | — |
+| C1 | `feat/c1-records` @ `59c60c7` | 4 Dec 08:44Z, ship-and-card | 1 BLOCKING (`cast_v3/store.py:116`) → C2 P0.5, fixed in `c9c0fee` |
+| C2 | `feat/c2-items` in `.scratch/c2-items` | building since 18:39Z (chain `dramabox-c2`) | — |
+| C3 | `feat/c3-runtime` in `.scratch/c3-runtime` (made by `pkg-next.sh c2 c3`) | brief waits for C2's review | — |
 
 C1's route: build 2 Dec 06:28Z → 3 Dec 05:09Z (`877457f`). Verify stopped on its 2 h cap, which was raised to 4 h. The
 re-run had one red, a test race that predates C1 (T10); the operator waived it once and the oracle was fixed
 (`d68a61f`). Review NO-GO with 7 BLOCKING; the fix (`308eaaa`, `0c810ca`, `59c60c7`) closed all 7. verify2 was green
 with no waiver (v3+contract 2322 passed in 2:12). Check 08:43Z: 1 new BLOCKING, from the fix (DECISIONS 4 Dec 16:45Z).
 
-**Running.** Unit `c2-pipe` (`c2-pipe.sh`): GLM drafts `C2-design-note.md`, `c2-build-brief.md` and `chains/c2.toml`
-→ one Codex critique → GLM revise → `pkg-next.sh c1 c2` builds C2 (L) from `59c60c7`. Read the log with
-`journalctl -u c2-pipe -o cat | grep '^\['`.
+C2's brief: GLM draft 17:17Z → Codex critique 17:22Z NO-GO (13 BLOCKING, 1 SHOULD-FIX) → revise 18:39Z applied all
+14 (note v0.2). Its eight open rulings keep the built defaults (DECISIONS 4 Dec 19:35Z). At 19:30Z the build had
+committed P0.5 and P1 (2 of 7 steps).
+
+**Running.**
+- Unit `c2-pipe` (`pkg-next.sh c1 c2`) runs `dramabox-c2`: build → verify → scope → review → fix → verify2 → check.
+- Unit `c3-pipe` (`c3-pipe.sh`) waits for `chains/c2/REVIEW.md` (or C2's end). Then:
+  1. GLM drafts `C3-design-note.md`, `c3-build-brief.md` and `chains/c3.toml` (`c3-brief-draft-brief.md`).
+  2. One Codex critique (`codex-c3-brief-critique-brief.md`; C3 is "Critiqued first": money, locks).
+  3. GLM revise (`c3-brief-revise-brief.md`).
+  4. `pkg-next.sh c2 c3` builds C3 once C2 ships or ends with exit 3.
+
+  C3's briefs forbid touching ARISA's real `vertex-generation.lock` or anything under `arisa/`, and forbid any live or
+  paid call.
+- Logs: `journalctl -u c2-pipe -o cat | grep '^\['` (same for `c3-pipe`).
 
 **Next.**
-1. When `dramabox-c2` ends: accept-read `c2-build-REPORT.md` and `chains/c2/REPORT.md`; exit 3 → ship-and-card into
-   C3's P0.5. C3 is "Critiqued first" (money, locks): its note gets the Codex critique before the build.
-2. C1 report item (b): three LOCK-ORDER documentation proposals (a §3 row for `v3_cast_documents`, the stale K4 text in
+1. When `dramabox-c2` ends: accept-read `c2-build-REPORT.md` and `chains/c2/REPORT.md`. On exit 3, apply ship-and-card;
+   C3's P0.5 reads `chains/c2/CHECK.md` itself.
+2. If `c3-pipe` exits 4 ("orchestrator decides": a draft not DONE, a critique with no VERDICT, or the revise under
+   NEEDS RULING), rule, then relaunch.
+3. C1 report item (b): three LOCK-ORDER documentation proposals (a §3 row for `v3_cast_documents`, the stale K4 text in
    §5, the `voices`/`characters` UPDATE note for rank 4). Apply them in a doc round. Items (a) and (c) asked for MC
    cards; none filed (operator rule 30 Nov). They stay recorded in `phase-c-v05-REPORT.md` and B6's `FIX1_FINAL.md`.
-3. Host: disk 88% (24 GB free) on 4 Dec. systemd logs "Failed to add … inotify watch descriptor … No space left on
+4. Host: disk 88% (24 GB free) on 4 Dec. systemd logs "Failed to add … inotify watch descriptor … No space left on
    device" for transient units (1,424 in 24 h): an inotify limit, not the disk. The units still ran.
 
 **Housekeeping:** as in the 2 Dec section below. The `.bak*` copies, the stray `v3/workflow/` folder and the 24 Nov
